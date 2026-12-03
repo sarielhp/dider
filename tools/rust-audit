@@ -1,0 +1,248 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require 'optparse'
+require_relative 'rust_function_scanner'
+
+MAX_LINES = 1100
+SOFT_LIMIT = 800
+MAX_FUNC_LINES = 110
+BUILDER_FUNC_LIMIT = 160
+DISPATCHER_FUNC_LIMIT = 200
+TEST_FUNC_LIMIT = 250
+MAX_DEPTH = 4
+MAX_BRANCHES = 15
+BUILDER_BRANCHES = 20
+
+options = {
+  max: MAX_LINES,
+  soft: SOFT_LIMIT,
+  max_func: MAX_FUNC_LINES,
+  builder_max: BUILDER_FUNC_LIMIT,
+  dispatcher_max: DISPATCHER_FUNC_LIMIT,
+  test_func_max: TEST_FUNC_LIMIT,
+  max_depth: MAX_DEPTH,
+  max_branches: MAX_BRANCHES,
+  builder_branches: BUILDER_BRANCHES,
+  quiet: false,
+  strict: false,
+  include_tests: false,
+  check_unwraps: true
+}
+
+OptionParser.new do |opts|
+  opts.banner = 'Usage: rust-audit [options] [directory]'
+  opts.on('-m', '--max LINES', Integer, "Hard limit for file lines (default: #{MAX_LINES})") { |v| options[:max] = v }
+  opts.on('-s', '--soft LINES', Integer, "Warning threshold for file lines (default: #{SOFT_LIMIT})") { |v| options[:soft] = v }
+  opts.on('-f', '--max-func LINES', Integer, "Hard limit for function lines (default: #{MAX_FUNC_LINES})") { |v| options[:max_func] = v }
+  opts.on('--builder-max LINES', Integer, "Limit for low-complexity builder/CLI functions (default: #{BUILDER_FUNC_LIMIT})") { |v| options[:builder_max] = v }
+  opts.on('--dispatcher-max LINES', Integer, "Limit for flat match/event dispatchers (default: #{DISPATCHER_FUNC_LIMIT})") { |v| options[:dispatcher_max] = v }
+  opts.on('--test-func-max LINES', Integer, "Limit for test functions (default: #{TEST_FUNC_LIMIT})") { |v| options[:test_func_max] = v }
+  opts.on('--max-depth DEPTH', Integer, "Hard limit for control-flow nesting depth (default: #{MAX_DEPTH})") { |v| options[:max_depth] = v }
+  opts.on('--max-branches BRANCHES', Integer, "Hard limit for function branch complexity (default: #{MAX_BRANCHES})") { |v| options[:max_branches] = v }
+  opts.on('--include-tests', 'Apply production function limit to test functions and test files') { options[:include_tests] = true }
+  opts.on('--no-unwrap-check', 'Disable checks for unwrap/expect in production code') { options[:check_unwraps] = false }
+  opts.on('--strict', 'Exit with error code if any file or function exceeds hard limit') { options[:strict] = true }
+  opts.on('-q', '--quiet', 'Show only warnings and violations') { options[:quiet] = true }
+  opts.on('-h', '--help', 'Show this help') do
+    puts opts
+    exit 0
+  end
+end.parse!
+
+target_dir = ARGV[0] ? File.expand_path(ARGV[0]) : Dir.pwd
+unless File.directory?(target_dir)
+  warn "Error: Target directory not found: #{target_dir}"
+  exit 1
+end
+
+def clean_code_line(line, in_block_comment)
+  l = line.dup
+  if in_block_comment
+    return ['', true] unless l =~ %r{\*/}
+
+    l = l.sub(%r{^.*?\*/}, '')
+    in_block_comment = false
+
+  end
+  l = l.gsub(%r{/\*.*?\*/}, '')
+  if l =~ %r{/\*}
+    l = l.sub(%r{/\*.*$}, '')
+    in_block_comment = true
+  end
+  l = l.sub(%r{//.*$}, '')
+  # Strip raw string literals r#"..."# or r"..."
+  l = l.gsub(/r#*".*?"#*/, '""')
+  # Strip regular string literals
+  l = l.gsub(/"(?:[^"\\]|\\.)*"/, '""')
+  # Strip character literals
+  l = l.gsub(/'(?:[^'\\]|\\.)'/, "''")
+  [l, in_block_comment]
+end
+
+def count_branches(lines)
+  branches = 0
+  in_block_comment = false
+  lines.each do |line|
+    l, in_block_comment = clean_code_line(line, in_block_comment)
+    next if l.strip.empty?
+
+    # Count branching keywords
+    branches += l.scan(/\b(?:if|for|while|loop|match)\b/).size
+  end
+  branches
+end
+
+def check_style_issues(func_lines, is_test, check_unwraps)
+  issues = []
+  in_block_comment = false
+  has_safety_doc = false
+
+  func_lines.each_with_index do |line, idx|
+    # Look for safety documentation before unsafe
+    if line =~ %r{//\s*SAFETY:}i
+      has_safety_doc = true
+      next
+    end
+
+    l, in_block_comment = clean_code_line(line, in_block_comment)
+    next if l.strip.empty?
+
+    # Else after terminal statement check
+    issues << "else after terminal statement at line #{idx + 1}" if terminal_else?(l, func_lines[0...idx])
+
+    # Bare unsafe check
+    if l =~ /\bunsafe\s*(?:\{|fn\b)/
+      issues << "bare unsafe without // SAFETY: proof at line #{idx + 1}" unless has_safety_doc
+      has_safety_doc = false
+    end
+
+    # Unwrap / expect in production code check
+    if !is_test && check_unwraps && unchecked_unwrap?(l, func_lines, idx)
+      issues << "production unwrap/expect without // INVARIANT: at line #{idx + 1}"
+    end
+
+    has_safety_doc = false if l =~ /;/
+  end
+  issues
+end
+
+def terminal_else?(clean, preceding)
+  return false unless clean.match?(/\}\s*else\b/)
+
+  previous = preceding.reverse.find { |line| !line.match?(%r{^\s*(?://|/\*|\*|$)}) }
+  previous&.match?(/^\s*(?:return\b|break\b|continue\b|panic!\b|bail!\b|todo!\b)/)
+end
+
+def unchecked_unwrap?(clean, lines, index)
+  return false unless clean.match?(/\.(?:unwrap|expect)\s*\(/)
+  return false if lines[index].include?('// INVARIANT:') || (index.positive? && lines[index - 1].include?('// INVARIANT:'))
+  return false if clean.match?(/\.(?:lock|read|write)\s*\([^)]*\)\s*\.(?:unwrap|expect)\s*\(/)
+
+  lines.none? { |line| line.match?(/\b(?:LazyLock|lazy_static)\b/) }
+end
+
+def scan_functions(lines, file_is_test, options)
+  RustFunctionScanner.new(lines, file_is_test, options).scan
+end
+
+rust_files = Dir.glob(File.join(target_dir, '**', '*.rs')).reject do |f|
+  f.include?('/target/') || f.include?('/vendor/') || f.include?('/.git/') || f.include?('/.work/')
+end.sort
+
+violations = []
+warnings = []
+passed = []
+long_funcs = []
+
+def audit_rust_file(file, target_dir, options)
+  lines = File.readlines(file)
+  rel_path = file.sub("#{target_dir}/", '')
+  is_test = rel_path.end_with?('_tests.rs') || rel_path.start_with?('tests/') || rel_path.include?('/tests/')
+  file_max = is_test && !options[:include_tests] ? [options[:max], 1600].max : options[:max]
+  file_soft = is_test && !options[:include_tests] ? [options[:soft], 1200].max : options[:soft]
+
+  # Check for embedded tests in production files
+  test_line_count = 0
+  unless is_test
+    test_start = lines.index { |l| l =~ /^\s*(?:#\[cfg\(test\)\]\s*)?mod\s+tests\b/ }
+    test_line_count = test_start ? (lines.size - test_start) : 0
+  end
+
+  entry = { path: rel_path, lines: lines.size, test_lines: test_line_count }
+
+  if lines.size > file_max
+    if !is_test && test_line_count > 150
+      entry[:reason] =
+        "exceeds #{file_max} lines (has #{test_line_count} test lines — extract to companion #{rel_path.sub(/\.rs$/, '_tests.rs')})"
+    else
+      entry[:reason] = "exceeds #{file_max} lines"
+    end
+    category = :violations
+  elsif lines.size > file_soft
+    if !is_test && test_line_count > 150
+      entry[:reason] =
+        "over #{file_soft} lines (has #{test_line_count} test lines — recommend companion #{rel_path.sub(/\.rs$/, '_tests.rs')})"
+    else
+      entry[:reason] = "over #{file_soft} lines"
+    end
+    category = :warnings
+  else
+    category = :passed
+  end
+
+  functions = scan_functions(lines, is_test, options).map { |function| function.merge(path: rel_path) }
+  [category, entry, functions]
+end
+
+rust_files.each do |file|
+  category, entry, functions = audit_rust_file(file, target_dir, options)
+  { violations: violations, warnings: warnings, passed: passed }.fetch(category) << entry
+  long_funcs.concat(functions)
+end
+
+puts "\e[1m=== Rust Sizing & Cognitive Audit (#{File.basename(target_dir)}) ===\e[0m"
+puts "Functions: hard limit #{options[:max_func]} lines (builders: #{options[:builder_max]}, " \
+     "dispatchers: #{options[:dispatcher_max]}, tests: #{options[:test_func_max]})"
+puts "Complexity: max depth #{options[:max_depth]} | max branches #{options[:max_branches]} " \
+     "(builders/dispatchers: #{options[:builder_branches]})"
+puts "Files: warn over #{options[:soft]} lines | hard limit #{options[:max]} lines (tests: 1600 lines)\n\n"
+
+puts "\e[1mFunctions\e[0m"
+if long_funcs.empty?
+  puts "  \e[32m[PASS]\e[0m all functions meet sizing and cognitive complexity limits"
+else
+  long_funcs.sort_by { |f| -f[:lines] }.each do |f|
+    detail = f[:issues].join(', ')
+    puts format("  \e[31m[FAIL]\e[0m %<lines>4d lines  %<path>s:%<line>d %<name>s() [%<detail>s]", f.merge(detail: detail))
+  end
+  puts "\n  Decompose in place — extract named cohesive helpers into the same module."
+  puts '  Do not insert .clone() or pass &mut self across helpers to appease the borrow checker.'
+end
+
+puts "\n\e[1mFiles\e[0m"
+unless options[:quiet]
+  passed.each do |e|
+    puts format("  \e[32m[PASS]\e[0m %<lines>4d lines  %<path>s", e)
+  end
+end
+
+warnings.each do |e|
+  puts format("  \e[33m[WARN]\e[0m %<lines>4d lines  %<path>s (%<reason>s)", e)
+end
+
+violations.each do |e|
+  puts format("  \e[31m[FAIL]\e[0m %<lines>4d lines  %<path>s (%<reason>s)", e)
+end
+
+puts "  \e[32m[PASS]\e[0m no file exceeds #{options[:soft]} lines" if warnings.empty? && violations.empty? && options[:quiet]
+
+puts "\n\e[1mSummary:\e[0m #{rust_files.size} files — #{passed.size} pass, " \
+     "#{warnings.size} over #{options[:soft]}, #{violations.size} over #{options[:max]}; " \
+     "#{long_funcs.size} function(s) with notices/violations"
+
+if options[:strict] && (violations.any? || long_funcs.any?)
+  warn "\n\e[31mError: #{violations.size} file(s) and #{long_funcs.size} function(s) exceed their hard limit in strict mode.\e[0m"
+  exit 1
+end
+exit 0

@@ -1,0 +1,301 @@
+use clap::builder::styling::{AnsiColor, Effects, Styles};
+use clap::{Parser, Subcommand};
+
+use crate::commands;
+use crate::examples;
+
+pub fn cli_styles() -> Styles {
+    Styles::styled()
+        .header(AnsiColor::Green.on_default() | Effects::BOLD)
+        .usage(AnsiColor::Green.on_default() | Effects::BOLD)
+        .literal(AnsiColor::Cyan.on_default() | Effects::BOLD)
+        .placeholder(AnsiColor::Yellow.on_default())
+        .error(AnsiColor::Red.on_default() | Effects::BOLD)
+        .valid(AnsiColor::Green.on_default() | Effects::BOLD)
+}
+
+#[derive(Parser, Debug)]
+#[command(name = "dider")]
+#[command(
+    about = "A unified CLI tool for BibTeX bibliographies",
+    long_about = "dider is a high-performance command-line utility for working with BibTeX bibliography files and LaTeX manuscripts.\n\nIt provides unified workflows for:\n  - Configuration management (default bibliography, shortcuts, API keys)\n  - Bibliography & entry management (adding, searching, merging, and entry stats)\n  - Indentation, column alignment, canonical field ordering, and deterministic key generation\n  - 3-tier progressive metadata enrichment and full-text PDF paper downloading\n  - LaTeX manuscript synchronization (citation checking, extraction, and key renaming)\n  - Strict syntactic, structural, and venue macro linting"
+)]
+#[command(version, disable_help_subcommand = true, disable_help_flag = true)]
+#[command(styles = cli_styles())]
+pub struct Cli {
+    #[arg(
+        short = 'h',
+        global = true,
+        action = clap::ArgAction::Help,
+        help = "Print help"
+    )]
+    help_short: Option<bool>,
+
+    #[arg(
+        id = "help",
+        short = 'H',
+        long = "help",
+        global = true,
+        action = clap::ArgAction::HelpLong,
+        help = "Print detailed help"
+    )]
+    help_long: Option<bool>,
+
+    #[arg(
+        short = 'E',
+        long = "examples",
+        global = true,
+        help = "Show practical usage examples"
+    )]
+    pub examples: bool,
+
+    #[arg(long, help = "Parser engine: biblatex or nom", env = "DIDER_PARSER")]
+    pub parser: Option<String>,
+
+    #[arg(
+        long = "cache",
+        help = "Enable persistent query and OCR cache",
+        conflicts_with = "no_cache"
+    )]
+    pub cache: bool,
+
+    #[arg(long = "no-cache", help = "Bypass persistent network cache")]
+    pub no_cache: bool,
+
+    #[arg(
+        long = "refresh-cache",
+        help = "Refresh cached responses from upstream"
+    )]
+    pub refresh_cache: bool,
+
+    #[command(subcommand)]
+    pub command: Option<Commands>,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Commands {
+    #[command(
+        name = "audit",
+        about = "Audit and triage bibliography",
+        long_about = "Comprehensive bibliography audit: normalizes syntax, removes duplicate entries (same DOI, or same title, type, and year), verifies DOIs/arXiv IDs against academic registries, flags fabricated citations and semantic mismatches, enriches verified entries, and partitions the file into Verified, Unverified, and Quarantined blocks.\n\nModifies the file in place by default while preserving a pre-dider original in <file>.bak."
+    )]
+    Audit(commands::audit::AuditArgs),
+
+    #[command(
+        name = "bibfile",
+        about = "Bibliography & entry management commands",
+        long_about = "Commands for managing entries in your primary bibliography and external .bib files.\n\nSupports adding entries by DOI/arXiv/URL, searching entries by keywords, generating database statistics, and merging bibliographies."
+    )]
+    Bibfile {
+        #[command(subcommand)]
+        action: commands::bib::BibAction,
+    },
+
+    #[command(
+        name = "config",
+        about = "Configuration & persistent preferences",
+        long_about = "Manage user configuration stored at ~/.config/dider/config.toml.\n\nConfigure primary bibliography files, venue shortcut dictionaries, AI feature toggles, web search providers, and citation key formatting patterns."
+    )]
+    Config {
+        #[command(subcommand)]
+        action: commands::config::ConfigAction,
+    },
+
+    #[command(
+        name = "enrich",
+        override_usage = "dider enrich [OPTIONS] <FILE>\n       dider enrich [OPTIONS] <COMMAND>",
+        about = "Metadata enrichment and PDF asset fetching",
+        long_about = "Commands for enriching incomplete BibTeX entries with missing fields and downloading full-text PDF papers.\n\nRunning 'dider enrich <file>' directly is shorthand for 'dider enrich metadata <file>'. It inspects each entry in <file>, queries online academic databases (DBLP, Crossref, arXiv, OpenAlex) to discover missing metadata (DOIs, URLs, publication venues, volume, issue, and pages), and prints the enriched BibTeX to stdout (or overwrites the file in place with -i).\n\nUses a 3-tier progressive enrichment architecture combining direct academic APIs, web search DOI discovery, and AI semantic disambiguation."
+    )]
+    Enrich {
+        #[command(subcommand)]
+        action: commands::enrich::EnrichAction,
+    },
+
+    #[command(
+        name = "latex",
+        about = "LaTeX synchronization & citation auditing",
+        long_about = "Commands for synchronizing LaTeX manuscripts with BibTeX bibliographies.\n\nAudits \\cite citations for missing entries, extracts minimal self-contained bibliographies, and updates LaTeX \\cite references following citation key changes."
+    )]
+    Latex {
+        #[command(subcommand)]
+        action: commands::latex::LatexAction,
+    },
+}
+
+pub async fn run_cli() -> anyhow::Result<()> {
+    let raw_args: Vec<String> = std::env::args().collect();
+    run_cli_with_args(&raw_args).await
+}
+
+pub async fn run_cli_with_args(raw_args: &[String]) -> anyhow::Result<()> {
+    let processed_args = preprocess_args(raw_args);
+
+    let has_examples_flag = raw_args.iter().any(|a| a == "-E" || a == "--examples");
+
+    let cli = match Cli::try_parse_from(&processed_args) {
+        Ok(c) => c,
+        Err(e) => {
+            if has_examples_flag {
+                run_examples_from_args(&processed_args);
+                return Ok(());
+            }
+            e.exit();
+        }
+    };
+
+    if cli.examples {
+        run_examples_from_args(&processed_args);
+        return Ok(());
+    }
+
+    if cli.cache {
+        crate::transport::set_global_no_cache(false);
+    }
+    if cli.no_cache {
+        crate::transport::set_global_no_cache(true);
+    }
+    if cli.refresh_cache {
+        crate::transport::set_global_refresh_cache(true);
+    }
+
+    apply_parser_engine(cli.parser.as_deref());
+
+    match cli.command {
+        Some(cmd) => dispatch_command(cmd).await,
+        None => {
+            use clap::CommandFactory;
+            Cli::command().print_help()?;
+            std::process::exit(2);
+        }
+    }
+}
+
+pub fn run_examples_from_args(args: &[String]) {
+    // Keep only command-path tokens: drop flags and the value that follows a
+    // bare `--parser` (`--parser=nom` is a single token and needs no skip).
+    let mut tokens: Vec<&str> = Vec::new();
+    let mut skip_value = false;
+    for a in args.iter().skip(1).map(String::as_str) {
+        if skip_value {
+            skip_value = false;
+            continue;
+        }
+        if a == "--parser" {
+            skip_value = true;
+            continue;
+        }
+        if !a.starts_with('-') {
+            tokens.push(a);
+        }
+    }
+
+    if !examples::dispatch(&tokens) {
+        examples::run_root();
+    }
+}
+
+pub fn preprocess_args(raw_args: &[String]) -> Vec<String> {
+    if raw_args.len() < 3 {
+        return raw_args.to_vec();
+    }
+
+    let mut new_args = Vec::with_capacity(raw_args.len() + 1);
+    new_args.push(raw_args[0].clone());
+
+    let mut i = 1;
+    while i < raw_args.len() {
+        let curr = &raw_args[i];
+        new_args.push(curr.clone());
+
+        // Only a token in the subcommand slot may receive a default
+        // subcommand: `enrich` directly after the binary, `format` directly
+        // after a leading `bibfile`. A positional that merely equals one of
+        // these words (e.g. `bibfile find enrich`) must pass through intact.
+        let in_subcommand_slot = (curr == "enrich" && i == 1)
+            || (curr == "format" && i == 2 && raw_args[1] == "bibfile");
+        if in_subcommand_slot && i + 1 < raw_args.len() {
+            let next = &raw_args[i + 1];
+            if should_insert_default_subcmd(curr, next) {
+                let sub = if curr == "format" { "file" } else { "metadata" };
+                new_args.push(sub.to_string());
+            }
+        } else if (curr == "bibfile") && i + 3 < raw_args.len() {
+            let subcmd = &raw_args[i + 3];
+            let accepts_file = matches!(subcmd.as_str(), "add" | "find" | "stats" | "merge");
+            if (raw_args[i + 1] == "-f" || raw_args[i + 1] == "--file")
+                && !subcmd.starts_with('-')
+                && accepts_file
+            {
+                let file_flag = raw_args[i + 1].clone();
+                let file_val = raw_args[i + 2].clone();
+                let subcmd_str = raw_args[i + 3].clone();
+                new_args.push(subcmd_str);
+                i += 4;
+                while i < raw_args.len() {
+                    new_args.push(raw_args[i].clone());
+                    i += 1;
+                }
+                new_args.push(file_flag);
+                new_args.push(file_val);
+                break;
+            }
+        }
+        i += 1;
+    }
+
+    new_args
+}
+
+pub fn is_meta_flag(arg: &str) -> bool {
+    matches!(
+        arg,
+        "-h" | "-H" | "--help" | "help" | "-V" | "--version" | "-E" | "--examples"
+    )
+}
+
+pub fn should_insert_default_subcmd(cmd: &str, next_arg: &str) -> bool {
+    if is_meta_flag(next_arg) {
+        return false;
+    }
+    if cmd == "format" && (next_arg == "file" || next_arg == "keys") {
+        return false;
+    }
+    if cmd == "enrich"
+        && (next_arg == "metadata" || next_arg == "download" || next_arg == "versions")
+    {
+        return false;
+    }
+    true
+}
+
+fn apply_parser_engine(parser_opt: Option<&str>) {
+    if let Some(p) = parser_opt {
+        if let Ok(engine) = crate::parser::Engine::from_str(p) {
+            crate::parser::set_engine(engine);
+        } else {
+            eprintln!(
+                "Warning: Unknown parser '{}'. Defaulting to auto engine.",
+                p
+            );
+        }
+    }
+}
+
+async fn dispatch_command(cmd: Commands) -> anyhow::Result<()> {
+    match cmd {
+        Commands::Audit(args) => commands::audit::run(args).await,
+        Commands::Bibfile { action } => commands::bib::run(action).await,
+        Commands::Config { action } => commands::config::run(action).await,
+        Commands::Enrich { action } => commands::enrich::run(action).await,
+        Commands::Latex { action } => commands::latex::run(action).await,
+    }
+}
+
+#[cfg(test)]
+#[path = "cli_tests.rs"]
+mod tests;
+
+#[cfg(test)]
+#[path = "cli_invariants_tests.rs"]
+mod invariants_tests;

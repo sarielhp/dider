@@ -1,0 +1,256 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require 'fileutils'
+
+begin
+  require 'colorize'
+rescue LoadError
+  class String
+    def bold; "\e[1m#{self}\e[0m"; end
+    def red; "\e[31m#{self}\e[0m"; end
+    def green; "\e[32m#{self}\e[0m"; end
+    def yellow; "\e[33m#{self}\e[0m"; end
+    def cyan; "\e[36m#{self}\e[0m"; end
+  end
+end
+
+class FallbackBib
+  attr_reader :keys, :data
+  def initialize(file)
+    @keys = []
+    @data = {}
+    return unless File.exist?(file)
+    current_key = nil
+    current_fields = {}
+    File.read(file).each_line do |line|
+      if line =~ /@\w+\s*\{\s*([^,]+),/
+        if current_key
+          @data[current_key] = Entry.new(current_fields)
+          @keys << current_key
+        end
+        current_key = $1.strip
+        current_fields = {}
+      elsif current_key && line =~ /^\s*([a-zA-Z_-]+)\s*=\s*(.+)$/
+        field = $1.strip.downcase.to_sym
+        val = $2.strip.sub(/,\s*$/, '').sub(/^["{]/, '').sub(/["}]$/, '')
+        current_fields[field] = val unless val.empty?
+      end
+    end
+    if current_key
+      @data[current_key] = Entry.new(current_fields)
+      @keys << current_key
+    end
+  end
+  def [](k); @data[k]; end
+  class Entry
+    def initialize(f); @f = f; end
+    def has_field?(f); !@f[f.to_sym].nil? && !@f[f.to_sym].to_s.strip.empty?; end
+    def [](f); @f[f.to_sym]; end
+  end
+end
+
+class FallbackTable
+  def initialize(header:, rows:)
+    @header = header
+    @rows = rows
+  end
+  def render(*_args)
+    widths = @header.map.with_index do |h, col|
+      ([h.to_s.length] + @rows.map { |r| r[col].to_s.gsub(/\e\[\d+m/, '').length }).max + 2
+    end
+    sep = '+' + widths.map { |w| '-' * w }.join('+') + '+'
+    head = '|' + @header.map.with_index { |h, col| " #{h.to_s.ljust(widths[col] - 1)}" }.join('|') + '|'
+    body = @rows.map do |row|
+      '|' + row.map.with_index do |cell, col|
+        visible_len = cell.to_s.gsub(/\e\[\d+m/, '').length
+        pad = widths[col] - 1 - visible_len
+        " #{cell}#{' ' * [pad, 0].max}"
+      end.join('|') + '|'
+    end.join("\n")
+    [sep, head, sep, body, sep].join("\n")
+  end
+end
+
+# Benchmark comparing dider (Rust) enrich against btac
+# Usage: ./tools/benchmark [input.bib] [--rust-only]
+
+REPO_ROOT = File.expand_path('..', __dir__)
+RUST_DIR = REPO_ROOT
+DEFAULT_INPUT = File.join(REPO_ROOT, 'test_fixtures/benchmark_sample.bib')
+
+class BenchmarkRunner
+  def self.run(input_file = DEFAULT_INPUT, rust_only: false)
+    new(input_file, rust_only: rust_only).run
+  end
+
+  def initialize(input_file, rust_only: false)
+    @input_file = File.expand_path(input_file)
+    @rust_only = rust_only
+    @scratch_dir = File.join(REPO_ROOT, 'scratch')
+    FileUtils.mkdir_p(@scratch_dir)
+    @btac_out = File.join(@scratch_dir, 'btac_output.bib')
+    @rust_out = File.join(@scratch_dir, 'rust_output.bib')
+    @dider_bin = File.join(RUST_DIR, 'target/release/dider')
+  end
+
+  def run
+    validate_prerequisites
+    puts "\n#{'=' * 70}"
+    title = @rust_only ? 'BENCHMARK: dider Rust (Fast Mode)' : 'BENCHMARK: dider (Rust) vs btac (10 test entries)'
+    puts title.bold.cyan
+    puts "#{'=' * 70}\n"
+
+    time_btac = @rust_only ? nil : run_btac
+    time_rust = run_rust
+
+    if @rust_only
+      show_rust_results(time_rust)
+    else
+      compare_results(time_btac, time_rust)
+    end
+  end
+
+  private
+
+  def validate_prerequisites
+    abort 'Input bib file not found.' unless File.exist?(@input_file)
+    ensure_rust_binary
+    return if @rust_only
+
+    abort 'btac binary not found in PATH.' unless system('command -v btac >/dev/null 2>&1')
+  end
+
+  def ensure_rust_binary
+    return if File.exist?(@dider_bin)
+
+    puts '==> Building dider release binary...'.yellow
+    Dir.chdir(RUST_DIR) do
+      success = system('cargo', 'build', '--release')
+      abort 'Failed to build dider binary.' unless success
+    end
+  end
+
+  def run_btac
+    FileUtils.rm_f(@btac_out)
+    puts '==> Running btac (Python)...'.yellow
+    start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    success = system('btac', @input_file, '-o', @btac_out, '--silent')
+    duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start
+
+    abort 'btac failed to execute.' unless success && File.exist?(@btac_out)
+    puts "    btac completed in #{duration.round(2)}s\n"
+    duration
+  end
+
+  def run_rust
+    FileUtils.rm_f(@rust_out)
+    puts '==> Running dider enrich (Rust)...'.yellow
+    start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    cmd = [@dider_bin, 'enrich', @input_file, '-o', @rust_out]
+    success = system(*cmd)
+    duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start
+
+    abort 'dider failed.' unless success && File.exist?(@rust_out)
+    puts "    dider completed in #{duration.round(2)}s\n"
+    duration
+  end
+
+  def show_rust_results(time_rust)
+    puts "\n#{'-' * 70}"
+    puts "COMPLETED IN: #{time_rust.round(2)}s".bold.green
+    puts "#{'-' * 70}\n"
+
+    orig_bib = FallbackBib.new(@input_file)
+    rust_bib = FallbackBib.new(@rust_out)
+    keys = orig_bib.keys
+
+    rows = keys.map do |k|
+      e = rust_bib[k]
+      [
+        k,
+        e&.has_field?(:doi) ? 'YES'.green : 'NO'.red,
+        e&.has_field?(:url) ? 'YES'.green : 'NO'.red,
+        e&.has_field?(:pages) ? 'YES'.green : 'NO'.red,
+        e&.has_field?(:volume) ? 'YES'.green : 'NO'.red
+      ]
+    end
+
+    table = FallbackTable.new(header: ['Citation Key', 'DOI', 'URL', 'Pages', 'Volume'], rows: rows)
+    puts table.render
+  end
+
+  def compare_results(time_btac, time_rust)
+    puts "\n#{'-' * 70}"
+    puts 'PERFORMANCE COMPARISON'.bold
+    puts('-' * 70)
+    speedup = (time_btac / time_rust).round(2)
+    puts "  btac time:        #{time_btac.round(2)} seconds"
+    puts "  dider time (Rust): #{time_rust.round(2)} seconds"
+    puts "  Result:           #{"dider was #{speedup}x FASTER".green.bold}\n\n"
+
+    orig_bib = FallbackBib.new(@input_file)
+    btac_bib = FallbackBib.new(@btac_out)
+    rust_bib = FallbackBib.new(@rust_out)
+    keys = orig_bib.keys
+
+    render_breakdown_table(btac_bib, rust_bib, keys)
+    render_summary_table(btac_bib, rust_bib, keys)
+  end
+
+  def render_breakdown_table(btac_bib, rust_bib, keys)
+    rows = keys.map do |k|
+      b = btac_bib[k]
+      r = rust_bib[k]
+      [
+        k,
+        b&.has_field?(:doi) ? 'YES'.green : 'NO'.red,
+        r&.has_field?(:doi) ? 'YES'.green : 'NO'.red,
+        b&.has_field?(:pages) ? 'YES'.green : 'NO'.red,
+        r&.has_field?(:pages) ? 'YES'.green : 'NO'.red
+      ]
+    end
+
+    puts 'PER-ENTRY COMPLETION BREAKDOWN:'
+    table = FallbackTable.new(header: ['Citation Key', 'btac DOI', 'Rust DOI', 'btac Pages', 'Rust Pages'], rows: rows)
+    puts table.render
+  end
+
+  def render_summary_table(btac_bib, rust_bib, keys)
+    stats = { btac: count_fields(btac_bib, keys), rust: count_fields(rust_bib, keys) }
+    puts "\nQUALITY & METADATA TOTALS:"
+    summary_table = FallbackTable.new(
+      header: ['Metric', 'btac (Python)', 'dider (Rust)'],
+      rows: [
+        ['DOIs Found', stats[:btac][:doi], stats[:rust][:doi]],
+        ['URLs Added', stats[:btac][:url], stats[:rust][:url]],
+        ['Pages Filled', stats[:btac][:pages], stats[:rust][:pages]],
+        ['Volumes Filled', stats[:btac][:volume], stats[:rust][:volume]],
+        ['Total Fields Enriched', stats[:btac][:total], stats[:rust][:total]]
+      ]
+    )
+    puts summary_table.render
+  end
+
+  def count_fields(bib, keys)
+    counts = { doi: 0, url: 0, pages: 0, volume: 0, total: 0 }
+    keys.each do |k|
+      entry = bib[k]
+      next unless entry
+
+      %i[doi url pages volume].each do |field|
+        if entry.has_field?(field) && !entry[field].to_s.strip.empty?
+          counts[field] += 1
+          counts[:total] += 1
+        end
+      end
+    end
+    counts
+  end
+end
+
+if __FILE__ == $PROGRAM_NAME
+  rust_only = ARGV.delete('--rust-only') || ARGV.delete('--ruby-only') || ARGV.delete('--skip-btac') || ARGV.delete('--fast')
+  input = ARGV[0] || DEFAULT_INPUT
+  BenchmarkRunner.run(input, rust_only: !rust_only.nil?)
+end

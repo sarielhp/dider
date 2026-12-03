@@ -1,0 +1,95 @@
+use crate::config::Config;
+use crate::formatter;
+use crate::key_generator::KeyGenerator;
+
+use std::path::Path;
+
+pub async fn run(file_path: &str, in_place: bool, key_style: Option<String>) -> anyhow::Result<()> {
+    if file_path.is_empty() {
+        eprintln!("Usage: dider bibfile format keys <file.bib> [-i] [-s <style>]");
+        std::process::exit(1);
+    }
+
+    let path = Path::new(file_path);
+    if !path.exists() {
+        eprintln!(
+            "{}",
+            crate::ui::error(&format!("file not found: {}", file_path))
+        );
+        std::process::exit(1);
+    }
+
+    let resolved_path = crate::fs_utils::resolved_write_target(path)?;
+    let _lock = if in_place {
+        Some(crate::fs_utils::lock_file_exclusive(&resolved_path)?)
+    } else {
+        None
+    };
+
+    let bib = crate::parser::load_bib_file(&resolved_path)
+        .map_err(|e| anyhow::anyhow!("Failed to parse bib file: {:#}", e))?;
+
+    let style = key_style.unwrap_or_else(Config::key_style_resolved);
+    let (new_bib, fix_log) = KeyGenerator::rewrite_database(bib, &style);
+    let formatted = formatter::format_bibliography(&new_bib);
+
+    if in_place {
+        crate::fs_utils::replace_atomically(&resolved_path, formatted.as_bytes())?;
+        println!("Formatted {} in place.", file_path);
+        let lines = crate::commands::format::rename_lines(&fix_log);
+        lines.iter().for_each(|l| println!("{l}"));
+    } else {
+        print!("{}", formatted);
+        let lines = crate::commands::format::rename_lines(&fix_log);
+        lines.iter().for_each(|l| eprintln!("{l}"));
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_format_keys_does_not_create_fix_bibliography() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let sub_dir = temp_dir.path().join("nested_bib");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+
+        let bib_path = sub_dir.join("entries.bib");
+        let initial_content = "@article{legacy_key,\n  title = {Another Paper},\n  author = {Bob Jones},\n  year = {2021}\n}\n";
+        std::fs::write(&bib_path, initial_content).unwrap();
+
+        let result = run(bib_path.to_str().unwrap(), true, Some("specs".to_string())).await;
+        assert!(result.is_ok());
+
+        assert!(
+            !sub_dir.join(".fix_bibliography").exists(),
+            ".fix_bibliography should no longer be created"
+        );
+        assert!(
+            !sub_dir.join(".fix_bibliography.pending").exists(),
+            ".fix_bibliography.pending should no longer be created"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_format_keys_writes_former_key_comment_in_bib() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let bib_path = temp_dir.path().join("entries.bib");
+        let initial_content = "@article{knuth1984,\n  title = {Literate Programming},\n  author = {Donald E. Knuth},\n  year = {1984}\n}\n";
+        std::fs::write(&bib_path, initial_content).unwrap();
+
+        let result = run(bib_path.to_str().unwrap(), true, Some("specs".to_string())).await;
+        assert!(result.is_ok());
+
+        let formatted = std::fs::read_to_string(&bib_path).unwrap();
+        assert!(
+            formatted.contains("% former-key: knuth1984"),
+            "Expected former-key comment in formatted bib, found:\n{}",
+            formatted
+        );
+        assert!(formatted.contains("@article{k-lp-84,"));
+    }
+}

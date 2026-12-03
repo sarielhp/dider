@@ -1,0 +1,811 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# tools/eval_examples
+#
+# Systematic test and evaluation runner for dider across example papers.
+# Executes layered testing according to level of effort:
+#   1. Offline: Heuristic parsing without external network queries or AI
+#   2. Online: Registry resolution (CrossRef, DBLP, arXiv) without AI
+#   3. Online+AI: Full registry resolution + Gemini AI citation extraction
+#
+# Generates an individual Markdown report with a Final Score (% verified refs)
+# for every paper, plus an aggregate SUMMARY.md.
+# Supports clean interruption cleanup and seamless resumption.
+
+require 'fileutils'
+require 'json'
+require 'open3'
+require 'optparse'
+require 'pathname'
+require 'time'
+
+# Helper for ANSI color output with fallback
+module TermColor
+  def self.colorize(str, code)
+    $stdout.tty? ? "\e[#{code}m#{str}\e[0m" : str
+  end
+
+  def self.bold(str)
+    colorize(str, 1)
+  end
+
+  def self.green(str)
+    colorize(str, 32)
+  end
+
+  def self.cyan(str)
+    colorize(str, 36)
+  end
+
+  def self.yellow(str)
+    colorize(str, 33)
+  end
+
+  def self.red(str)
+    colorize(str, 31)
+  end
+end
+
+# Holds configuration options parsed from CLI
+class EvalConfig
+  DEFAULT_LAYERS = %w[offline online online_ai].freeze
+
+  attr_accessor :dir, :report_dir, :layers, :resume, :force,
+                :limit, :filter, :dider_bin, :timeout, :verbose,
+                :clean, :clean_paper, :clean_partial, :custom_targets,
+                :cache
+
+  def initialize
+    @dir = default_paper_dir
+    @report_dir = File.join(repo_root, 'examples', 'reports')
+    @layers = DEFAULT_LAYERS.dup
+    @resume = true
+    @force = false
+    @limit = nil
+    @filter = nil
+    @dider_bin = default_dider_bin
+    @timeout = 300
+    @verbose = false
+    @clean = false
+    @clean_paper = nil
+    @clean_partial = false
+    @custom_targets = []
+    @cache = true
+  end
+
+  def repo_root
+    File.expand_path('..', __dir__)
+  end
+
+  def default_paper_dir
+    candidates = [
+      File.join(repo_root, 'examples', 'pdfs'),
+      File.join(repo_root, 'examples'),
+      'examples/pdfs',
+      'examples'
+    ]
+    candidates.find { |d| Dir.exist?(d) } || File.join(repo_root, 'examples', 'pdfs')
+  end
+
+  def default_dider_bin
+    system_bin = `which dider 2>/dev/null`.strip
+    return system_bin unless system_bin.empty?
+
+    user_bin = File.expand_path('~/bin/dider')
+    return user_bin if File.exist?(user_bin)
+
+    local = File.expand_path('~/.local/bin/dider')
+    return local if File.exist?(local)
+
+    cargo = File.expand_path('~/.cargo/bin/dider')
+    return cargo if File.exist?(cargo)
+
+    target = File.join(repo_root, 'target', 'release', 'dider')
+    return target if File.exist?(target)
+
+    'dider'
+  end
+end
+
+# Represents the outcome of running one effort layer on a paper
+class LayerResult
+  attr_accessor :layer_key, :label, :description, :flags, :duration,
+                :status, :error_message, :total_refs, :verified_refs,
+                :unverified_refs, :verification_rate, :paper_title,
+                :paper_doi, :paper_verified, :bib_file,
+                :verified_entries, :unverified_entries
+
+  def initialize(key, label, desc, flags)
+    @layer_key = key
+    @label = label
+    @description = desc
+    @flags = flags
+    @duration = 0.0
+    @status = 'pending'
+    @error_message = nil
+    @total_refs = 0
+    @verified_refs = 0
+    @unverified_refs = 0
+    @verification_rate = 0.0
+    @paper_title = nil
+    @paper_doi = nil
+    @paper_verified = false
+    @bib_file = nil
+    @verified_entries = []
+    @unverified_entries = []
+  end
+
+  def success?
+    @status == 'success' || @status == 'no_references'
+  end
+end
+
+# Minimal lightweight parser for generated .bib files to extract reference details
+class BibSummaryParser
+  def self.parse(bib_path, target_pdf)
+    return { verified: [], unverified: [] } unless File.exist?(bib_path)
+
+    verified = []
+    unverified = []
+    current_key = nil
+    current_type = nil
+    current_fields = {}
+
+    target_pdf_name = File.basename(target_pdf)
+
+    File.foreach(bib_path) do |line|
+      if line =~ /@(\w+)\s*\{\s*([^,]+),/i
+        record_entry(verified, unverified, current_key, current_type, current_fields, target_pdf_name) if current_key
+        current_type = Regexp.last_match(1).downcase
+        current_key = Regexp.last_match(2).strip
+        current_fields = {}
+      elsif current_key && line =~ /^\s*([a-zA-Z0-9_-]+)\s*=\s*(.+)$/
+        name = Regexp.last_match(1).strip.downcase
+        val = Regexp.last_match(2).strip.sub(/,\s*$/, '').sub(/^["{]/, '').sub(/["}]$/, '')
+        current_fields[name] = val unless val.empty?
+      end
+    end
+    record_entry(verified, unverified, current_key, current_type, current_fields, target_pdf_name) if current_key
+
+    { verified: verified, unverified: unverified }
+  end
+
+  def self.record_entry(verified_list, unverified_list, key, type, fields, target_pdf_name)
+    file_field = fields['file'].to_s
+    is_paper_entry = !file_field.empty? && File.basename(file_field) == target_pdf_name
+
+    return if is_paper_entry
+
+    entry = {
+      key: key,
+      type: type,
+      title: fields['title'] || '(No title extracted)',
+      author: fields['author'] || fields['editor'] || '(Unknown author)',
+      year: fields['year'] || fields['date'] || 'n.d.',
+      doi: fields['doi'],
+      url: fields['url'],
+      note: fields['dider_note'] || fields['note']
+    }
+
+    is_unverified = key.start_with?('UNVERIFIED-') || fields['keywords'].to_s.include?('unverified')
+    if is_unverified
+      unverified_list << entry
+    else
+      verified_list << entry
+    end
+  end
+end
+
+# Generates individual Markdown reports and aggregate summaries
+class ReportGenerator
+  def self.build_paper_report(pdf_path, stem, results, final_layer_key)
+    best = results[final_layer_key] || results.values.last
+    file_size_kb = (File.size(pdf_path) / 1024.0).round(1) rescue 0.0
+    now = Time.now.utc.strftime('%Y-%m-%d %H:%M:%S UTC')
+
+    score_str = best.total_refs.positive? ? "#{best.verification_rate}%" : 'N/A'
+    score_desc = if best.total_refs.positive?
+                   "#{best.verified_refs} / #{best.total_refs} cited references verified"
+                 else
+                   'No references detected in source document'
+                 end
+
+    lines = []
+    lines << "# Reference Verification Report: `#{stem}`"
+    lines << ''
+    lines << "- **Paper Source**: `#{pdf_path}`"
+    lines << "- **File Size**: #{file_size_kb} KB"
+    lines << "- **Evaluation Date**: #{now}"
+    lines << "- **Detected Title**: #{best.paper_title || '*(Not resolved)*'}"
+    lines << "- **Detected DOI**: #{best.paper_doi ? "`#{best.paper_doi}`" : '*(None)*'}"
+    lines << "- **Paper Verified In Registry**: #{best.paper_verified ? 'Yes' : 'No'}"
+    lines << ''
+    lines << '---'
+    lines << ''
+    lines << '## Final Score'
+    lines << ''
+    lines << "### **Final Score: #{score_str}**"
+    lines << "> **#{score_desc}** (Effort Tier: `#{best.label}`)"
+    lines << ''
+    lines << '| Metric | Result |'
+    lines << '| :--- | :--- |'
+    lines << "| **Total Cited References** | #{best.total_refs} |"
+    lines << "| **Verified References** | #{best.verified_refs} |"
+    lines << "| **Unverified References** | #{best.unverified_refs} |"
+    lines << "| **Verification Rate** | **#{score_str}** |"
+    lines << "| **Evaluation Status** | `#{best.status}` |"
+    lines << ''
+    lines << '---'
+    lines << ''
+    lines << '## Layered Results Comparison'
+    lines << ''
+    lines << '| Layer | Effort Level | Total Refs | Verified | Unverified | Rate | Duration | Status |'
+    lines << '| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :--- |'
+
+    results.each_value do |res|
+      rate_s = res.total_refs.positive? ? "#{res.verification_rate}%" : 'N/A'
+      dur_s = "#{res.duration}s"
+      lines << "| **#{res.label}** | #{res.description} | #{res.total_refs} | #{res.verified_refs} | " \
+               "#{res.unverified_refs} | #{rate_s} | #{dur_s} | `#{res.status}` |"
+    end
+
+    lines << ''
+    lines << '---'
+    lines << ''
+    lines << '## Layer Details & Diagnostics'
+    lines << ''
+
+    results.each_value do |res|
+      lines << "### Layer: #{res.label}"
+      lines << "- **Effort Description**: #{res.description}"
+      lines << "- **CLI Flags**: `#{res.flags.empty? ? '(default)' : res.flags.join(' ')}`"
+      lines << "- **Duration**: #{res.duration}s"
+      lines << "- **Status**: `#{res.status}`"
+      lines << "- **Error**: `#{res.error_message}`" if res.error_message
+      lines << "- **Generated BibTeX**: `#{res.bib_file}`" if res.bib_file && File.exist?(res.bib_file)
+      lines << ''
+    end
+
+    lines << '---'
+    lines << ''
+    lines << "## Reference Breakdown (`#{best.label}`)"
+    lines << ''
+    lines << "### Verified References (#{best.verified_entries.size})"
+    if best.verified_entries.empty?
+      lines << '*(No references verified in this tier)*'
+    else
+      best.verified_entries.each_with_index do |ent, idx|
+        lines << "#{idx + 1}. **`#{ent[:key]}`** — *#{ent[:title]}*"
+        lines << "   - **Authors**: #{ent[:author]}"
+        lines << "   - **Year**: #{ent[:year]}"
+        lines << "   - **DOI**: `#{ent[:doi]}`" if ent[:doi]
+        lines << "   - **URL**: #{ent[:url]}" if ent[:url] && !ent[:doi]
+      end
+    end
+
+    lines << ''
+    lines << "### Unverified References (#{best.unverified_entries.size})"
+    if best.unverified_entries.empty?
+      lines << '*(Zero unverified references — 100% verified)*'
+    else
+      best.unverified_entries.each_with_index do |ent, idx|
+        lines << "#{idx + 1}. **`#{ent[:key]}`** — *#{ent[:title]}*"
+        lines << "   - **Authors**: #{ent[:author]}"
+        lines << "   - **Year**: #{ent[:year]}"
+        lines << "   - **Note / Raw**: `#{ent[:note]}`" if ent[:note]
+      end
+    end
+
+    lines << ''
+    lines.join("\n") + "\n"
+  end
+
+  def self.build_aggregate_summary(report_dir, paper_summaries)
+    now = Time.now.utc.strftime('%Y-%m-%d %H:%M:%S UTC')
+    total_papers = paper_summaries.size
+    total_refs = paper_summaries.sum { |s| s[:total_refs] }
+    total_verified = paper_summaries.sum { |s| s[:verified_refs] }
+    overall_rate = total_refs.positive? ? ((total_verified.to_f / total_refs) * 100.0).round(1) : 0.0
+    total_duration = paper_summaries.sum { |s| s[:duration] }.round(1)
+    avg_duration = total_papers.positive? ? (total_duration / total_papers).round(1) : 0.0
+
+    lines = []
+    lines << '# Systematic Evaluation Summary'
+    lines << ''
+    lines << "- **Generated**: #{now}"
+    lines << "- **Total Papers Evaluated**: #{total_papers}"
+    lines << "- **Total Cited References**: #{total_refs}"
+    lines << "- **Total Verified References**: #{total_verified}"
+    lines << "- **Overall Verification Rate**: **#{overall_rate}%**"
+    lines << "- **Total Processing Time**: #{total_duration}s (Avg: #{avg_duration}s / paper)"
+    lines << ''
+    lines << '## Scoreboard'
+    lines << ''
+    lines << '| Paper | Final Score | Offline % | Online % | Online+AI % | Refs (Ver/Tot) | Time | Report |'
+    lines << '| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |'
+
+    paper_summaries.each do |s|
+      off_s = s[:offline_rate] ? "#{s[:offline_rate]}%" : '—'
+      on_s = s[:online_rate] ? "#{s[:online_rate]}%" : '—'
+      ai_s = s[:ai_rate] ? "#{s[:ai_rate]}%" : '—'
+      score_s = s[:final_score] ? "**#{s[:final_score]}%**" : 'N/A'
+      counts_s = "#{s[:verified_refs]}/#{s[:total_refs]}"
+      time_s = "#{s[:duration]}s"
+      report_link = "[Report](#{s[:report_rel_path]})"
+      lines << "| `#{s[:stem]}` | #{score_s} | #{off_s} | #{on_s} | #{ai_s} | #{counts_s} | #{time_s} | #{report_link} |"
+    end
+
+    lines << ''
+    lines.join("\n") + "\n"
+  end
+end
+
+# Main orchestration engine
+class EvalRunner
+  LAYER_SPECS = {
+    'offline' => {
+      label: 'Offline Heuristics',
+      desc: 'Local regex & layout parsing without network or AI',
+      flags: ['--offline', '--no-ai']
+    },
+    'online' => {
+      label: 'Online (No AI)',
+      desc: 'External registry resolution (CrossRef, DBLP, arXiv) without AI models',
+      flags: ['--no-ai']
+    },
+    'online_ai' => {
+      label: 'Online + AI',
+      desc: 'Registry resolution + Gemini AI citation extraction & disambiguation',
+      flags: []
+    }
+  }.freeze
+
+  attr_reader :config, :active_pid, :current_tmp_dir, :paper_summaries
+
+  def initialize(config)
+    @config = config
+    @active_pid = nil
+    @current_tmp_dir = nil
+    @paper_summaries = []
+    @interrupted = false
+    setup_traps
+  end
+
+  def run
+    handle_cleaning_actions if config.clean || config.clean_paper || config.clean_partial
+
+    FileUtils.mkdir_p(config.report_dir)
+    FileUtils.mkdir_p(File.join(config.report_dir, 'bibs'))
+
+    papers = discover_papers
+    if papers.empty?
+      puts TermColor.yellow("No PDF papers found to evaluate in #{config.dir}.")
+      return
+    end
+
+    print_startup_banner(papers)
+    process_all_papers(papers)
+    write_summary_report unless @interrupted
+    print_final_scoreboard unless @interrupted
+  end
+
+  private
+
+  def setup_traps
+    %w[INT TERM].each do |sig|
+      trap(sig) do
+        @interrupted = true
+        handle_interrupt
+      end
+    end
+  end
+
+  def handle_interrupt
+    puts ''
+    puts TermColor.red("\n==> [INTERRUPT] Received signal to stop testing. Cleaning up...")
+    if @active_pid
+      begin
+        Process.kill('TERM', @active_pid)
+      rescue StandardError
+        nil
+      end
+    end
+    cleanup_temp_dir
+    puts TermColor.yellow('==> [CLEANUP] In-flight temporary files successfully removed.')
+    puts TermColor.cyan('==> [INFO] You can safely resume where you left off by running with --resume.')
+    exit 130
+  end
+
+  def cleanup_temp_dir
+    return unless @current_tmp_dir && Dir.exist?(@current_tmp_dir)
+
+    FileUtils.rm_rf(@current_tmp_dir)
+    @current_tmp_dir = nil
+  end
+
+  def handle_cleaning_actions
+    if config.clean
+      clean_all_reports
+      exit 0
+    elsif config.clean_paper
+      clean_single_paper(config.clean_paper)
+      exit 0
+    elsif config.clean_partial
+      clean_partial_artifacts
+      exit 0
+    end
+  end
+
+  def clean_all_reports
+    puts TermColor.yellow("==> Cleaning all reports and test bibs in #{config.report_dir}...")
+    count = 0
+    Dir.glob(File.join(config.report_dir, '*_report.md')).each do |f|
+      File.delete(f)
+      count += 1
+    end
+    summary_file = File.join(config.report_dir, 'SUMMARY.md')
+    File.delete(summary_file) if File.exist?(summary_file)
+    FileUtils.rm_rf(File.join(config.report_dir, 'bibs'))
+    clean_partial_artifacts
+    puts TermColor.green("==> Cleaned #{count} report file(s) and associated bibliography outputs.")
+  end
+
+  def clean_single_paper(stem)
+    puts TermColor.yellow("==> Cleaning test artifacts for paper '#{stem}'...")
+    rep = File.join(config.report_dir, "#{stem}_report.md")
+    File.delete(rep) if File.exist?(rep)
+    Dir.glob(File.join(config.report_dir, 'bibs', "#{stem}_*.bib")).each { |b| File.delete(b) }
+    puts TermColor.green("==> Removed reports and bibs for '#{stem}'.")
+  end
+
+  def clean_partial_artifacts
+    Dir.glob(File.join(config.report_dir, '.tmp_*')).each do |d|
+      FileUtils.rm_rf(d)
+    end
+    Dir.glob(File.join(config.report_dir, '*.md.tmp')).each do |f|
+      File.delete(f)
+    end
+  end
+
+  def discover_papers
+    if !config.custom_targets.empty?
+      files = config.custom_targets.map { |t| File.expand_path(t) }.select { |f| File.exist?(f) }
+    else
+      files = Dir.glob(File.join(File.expand_path(config.dir), '**', '*.pdf'), File::FNM_CASEFOLD)
+                 .reject { |f| f.split(File::SEPARATOR).include?('.git') }
+    end
+
+    files = files.sort_by do |f|
+      base = File.basename(f)
+      num = base =~ /^0*(\d+)\.pdf$/i ? Regexp.last_match(1).to_i : nil
+      [num || Float::INFINITY, base.downcase]
+    end
+
+    if config.filter
+      regex = Regexp.new(config.filter, Regexp::IGNORECASE)
+      files.select! { |f| File.basename(f) =~ regex }
+    end
+
+    files = files.first(config.limit) if config.limit && config.limit.positive?
+    files
+  end
+
+  def print_startup_banner(papers)
+    puts TermColor.bold('=' * 72)
+    puts TermColor.bold('             dider Systematic Example Papers Evaluation')
+    puts TermColor.bold('=' * 72)
+    puts "  Target Papers:    #{papers.size} PDF file(s)"
+    puts "  Source Directory: #{config.dir}"
+    puts "  Report Directory: #{config.report_dir}"
+    puts "  Effort Layers:    #{config.layers.join(' -> ')}"
+    puts "  Resume Mode:      #{config.resume ? 'ON (skipping completed)' : 'OFF (forcing re-run)'}"
+    puts "  Query/OCR Cache:  #{config.cache ? 'ON (--cache)' : 'OFF (--no-cache)'}"
+    puts "  Dider Binary:     #{config.dider_bin}"
+    puts TermColor.bold('=' * 72)
+    puts ''
+  end
+
+  def process_all_papers(papers)
+    total = papers.size
+    papers.each_with_index do |pdf, idx|
+      break if @interrupted
+
+      stem = File.basename(pdf, '.*')
+      report_file = File.join(config.report_dir, "#{stem}_report.md")
+
+      if config.resume && !config.force && File.exist?(report_file) && File.size(report_file).positive?
+        puts format_progress(idx + 1, total, stem, :skipped, 'Report exists; skipping (--force to overwrite)')
+        record_existing_report_summary(stem, report_file)
+        next
+      end
+
+      evaluate_single_paper(pdf, stem, idx + 1, total)
+    end
+  end
+
+  def evaluate_single_paper(pdf, stem, index, total)
+    puts format_progress(index, total, stem, :starting, "Beginning #{config.layers.size}-layer evaluation...")
+    paper_start = Time.now
+
+    @current_tmp_dir = File.join(config.report_dir, ".tmp_#{stem}_#{Process.pid}")
+    FileUtils.mkdir_p(@current_tmp_dir)
+
+    results = {}
+    config.layers.each do |layer_key|
+      break if @interrupted
+
+      results[layer_key] = run_layer(pdf, stem, layer_key)
+    end
+
+    return if @interrupted
+
+    final_layer_key = config.layers.last
+    report_content = ReportGenerator.build_paper_report(pdf, stem, results, final_layer_key)
+
+    # Atomic write to avoid leaving half-written files if interrupted
+    report_file = File.join(config.report_dir, "#{stem}_report.md")
+    tmp_report = "#{report_file}.tmp"
+    File.write(tmp_report, report_content)
+    File.rename(tmp_report, report_file)
+
+    cleanup_temp_dir
+
+    elapsed = (Time.now - paper_start).round(1)
+    best = results[final_layer_key] || results.values.last
+    rate_str = best.total_refs.positive? ? "#{best.verification_rate}%" : 'N/A'
+
+    layer_progression = config.layers.map do |l|
+      r = results[l]
+      r && r.total_refs.positive? ? "#{r.verification_rate}%" : '0%'
+    end.join(' -> ')
+
+    msg = "Final Score: #{rate_str} (#{best.verified_refs}/#{best.total_refs} refs) [#{layer_progression}] in #{elapsed}s"
+    puts format_progress(index, total, stem, :ok, msg)
+
+    record_summary_item(stem, results, best, elapsed, File.basename(report_file))
+  end
+
+  def run_layer(pdf, stem, layer_key)
+    spec = LAYER_SPECS[layer_key] || { label: layer_key, desc: layer_key, flags: [] }
+    res = LayerResult.new(layer_key, spec[:label], spec[:desc], spec[:flags])
+
+    dest_bib = File.join(config.report_dir, 'bibs', "#{stem}_#{layer_key}.bib")
+    dest_log = File.join(@current_tmp_dir, "#{layer_key}.jsonl")
+
+    cmd = [config.dider_bin, 'bibfile', 'refs', pdf, '--output', dest_bib, '--log', dest_log]
+    cmd << '--cache' if config.cache
+    cmd += spec[:flags]
+
+    start_time = Time.now
+    stdout, stderr, status = execute_command(cmd)
+    res.duration = (Time.now - start_time).round(2)
+    res.bib_file = dest_bib
+
+    if status.success?
+      res.status = 'success'
+      populate_metrics_from_log(res, dest_log)
+      populate_entries_from_bib(res, dest_bib, pdf)
+    else
+      res.status = 'error'
+      res.error_message = stderr.lines.reject(&:empty?).last || stdout.lines.reject(&:empty?).last || 'Unknown error'
+      warn "    [WARN] #{layer_key} failed for #{stem}: #{res.error_message}" if config.verbose
+    end
+
+    res
+  end
+
+  def execute_command(cmd)
+    stdout = ''
+    stderr = ''
+    status = nil
+
+    Open3.popen3(*cmd) do |_stdin, out, err, wait_thr|
+      @active_pid = wait_thr.pid
+      out_reader = Thread.new { stdout = out.read }
+      err_reader = Thread.new { stderr = err.read }
+      out_reader.join
+      err_reader.join
+      status = wait_thr.value
+    end
+    @active_pid = nil
+
+    [stdout, stderr, status]
+  end
+
+  def populate_metrics_from_log(res, log_file)
+    return unless File.exist?(log_file)
+
+    line = File.readlines(log_file, chomp: true).last
+    return unless line
+
+    data = JSON.parse(line) rescue nil
+    return unless data
+
+    res.total_refs = data['total_refs'].to_i
+    res.verified_refs = data['verified_refs'].to_i
+    res.unverified_refs = data['unverified_refs'].to_i
+    res.verification_rate = (data['verification_rate'].to_f * 100.0).round(1)
+    res.paper_title = data['paper_title']
+    res.paper_doi = data['paper_doi']
+    res.paper_verified = !!data['paper_verified']
+    res.status = data['status'] if data['status']
+  end
+
+  def populate_entries_from_bib(res, bib_file, target_pdf)
+    parsed = BibSummaryParser.parse(bib_file, target_pdf)
+    res.verified_entries = parsed[:verified]
+    res.unverified_entries = parsed[:unverified]
+  end
+
+  def record_summary_item(stem, results, best, elapsed, report_filename)
+    @paper_summaries << {
+      stem: stem,
+      final_score: best.total_refs.positive? ? best.verification_rate : nil,
+      total_refs: best.total_refs,
+      verified_refs: best.verified_refs,
+      offline_rate: results['offline']&.verification_rate,
+      online_rate: results['online']&.verification_rate,
+      ai_rate: results['online_ai']&.verification_rate,
+      duration: elapsed,
+      report_rel_path: report_filename
+    }
+  end
+
+  def record_existing_report_summary(stem, report_file)
+    content = File.read(report_file)
+    score_match = content.match(/Final Score:\s*([\d.]+)%/)
+    total_match = content.match(/\*\*Total Cited References\*\*\s*\|\s*(\d+)/)
+    ver_match = content.match(/\*\*Verified References\*\*\s*\|\s*(\d+)/)
+
+    off_match = content.match(/\|\s*\*\*Offline Heuristics\*\*.*?\|\s*([\d.]+)%\s*\|\s*([\d.]+)s/m)
+    on_match = content.match(/\|\s*\*\*Online \(No AI\)\*\*.*?\|\s*([\d.]+)%\s*\|\s*([\d.]+)s/m)
+    ai_match = content.match(/\|\s*\*\*Online \+ AI\*\*.*?\|\s*([\d.]+)%\s*\|\s*([\d.]+)s/m)
+
+    dur = 0.0
+    dur += off_match[2].to_f if off_match
+    dur += on_match[2].to_f if on_match
+    dur += ai_match[2].to_f if ai_match
+
+    @paper_summaries << {
+      stem: stem,
+      final_score: score_match ? score_match[1].to_f : nil,
+      total_refs: total_match ? total_match[1].to_i : 0,
+      verified_refs: ver_match ? ver_match[1].to_i : 0,
+      offline_rate: off_match ? off_match[1].to_f : nil,
+      online_rate: on_match ? on_match[1].to_f : nil,
+      ai_rate: ai_match ? ai_match[1].to_f : nil,
+      duration: dur.round(1),
+      report_rel_path: File.basename(report_file)
+    }
+  end
+
+  def write_summary_report
+    summary_path = File.join(config.report_dir, 'SUMMARY.md')
+    content = ReportGenerator.build_aggregate_summary(config.report_dir, @paper_summaries)
+    File.write(summary_path, content)
+    puts TermColor.green("\n==> Aggregate summary updated: #{summary_path}")
+  end
+
+  def print_final_scoreboard
+    tot_papers = @paper_summaries.size
+    tot_refs = @paper_summaries.sum { |s| s[:total_refs] }
+    tot_ver = @paper_summaries.sum { |s| s[:verified_refs] }
+    overall_pct = tot_refs.positive? ? ((tot_ver.to_f / tot_refs) * 100.0).round(1) : 0.0
+
+    puts ''
+    puts TermColor.bold('=' * 72)
+    puts TermColor.bold('                  EVALUATION COMPLETE')
+    puts TermColor.bold('=' * 72)
+    puts format('  Total Papers Evaluated:     %d', tot_papers)
+    puts format('  Total Cited References:     %d', tot_refs)
+    puts format('  Total Verified References:  %d', tot_ver)
+    puts format('  OVERALL FINAL SCORE:        %s', TermColor.bold(TermColor.green("#{overall_pct}%")))
+    puts format('  Reports Directory:          %s', config.report_dir)
+    puts format('  Master Summary:             %s', File.join(config.report_dir, 'SUMMARY.md'))
+    puts TermColor.bold('=' * 72)
+  end
+
+  def format_progress(index, total, stem, type, message)
+    pct = total.positive? ? ((index.to_f / total) * 100).round(1) : 0.0
+    idx_str = "[#{index.to_s.rjust(total.to_s.length)}/#{total}] (#{pct.to_s.rjust(5)}%)"
+
+    tag = case type
+          when :ok       then TermColor.green('[OK]   ')
+          when :skipped  then TermColor.cyan('[SKIP] ')
+          when :starting then TermColor.yellow('[RUN]  ')
+          when :fail     then TermColor.red('[FAIL] ')
+          else                '[INFO] '
+          end
+
+    "#{idx_str} #{tag} #{TermColor.bold(stem)}: #{message}"
+  end
+end
+
+# CLI Option Parser
+def parse_options
+  config = EvalConfig.new
+
+  parser = OptionParser.new do |opts|
+    opts.banner = "Usage: #{File.basename($PROGRAM_NAME)} [options] [PDF_or_DIR...]"
+    opts.separator ''
+    opts.separator 'Systematically evaluates dider bibfile refs across papers with layered effort:'
+    opts.separator '  1. offline   : Heuristic regex parsing'
+    opts.separator '  2. online    : Academic registry queries (CrossRef, DBLP, arXiv)'
+    opts.separator '  3. online_ai : Full registry queries + Gemini AI extraction'
+    opts.separator ''
+    opts.separator 'Generates individual Markdown reports with a Final Score (% verified refs)'
+    opts.separator 'and an aggregate SUMMARY.md.'
+    opts.separator ''
+    opts.separator 'Options:'
+
+    opts.on('-d', '--dir DIR', 'Directory containing PDF papers (default: examples/pdfs)') do |d|
+      config.dir = d
+    end
+
+    opts.on('-o', '--report-dir DIR', 'Directory for reports (default: examples/reports)') do |r|
+      config.report_dir = r
+    end
+
+    opts.on('-l', '--layers L1,L2,L3', Array,
+            'Comma-separated effort layers (offline, online, online_ai; default: all)') do |layers|
+      config.layers = layers.map(&:strip).map(&:downcase)
+    end
+
+    opts.on('-r', '--[no-]resume', 'Skip already-evaluated papers having reports (default: true)') do |res|
+      config.resume = res
+    end
+
+    opts.on('-f', '--force', 'Re-evaluate and overwrite existing reports') do
+      config.force = true
+      config.resume = false
+    end
+
+    opts.on('-n', '--limit N', Integer, 'Process at most N papers') do |n|
+      config.limit = n
+    end
+
+    opts.on('--filter REGEX', 'Filter papers by filename pattern') do |pat|
+      config.filter = pat
+    end
+
+    opts.on('--clean', 'Remove all reports and test bibs in report directory') do
+      config.clean = true
+    end
+
+    opts.on('--clean-paper STEM', 'Remove reports and test bibs for a specific paper') do |stem|
+      config.clean_paper = stem
+    end
+
+    opts.on('--clean-partial', 'Remove orphaned .tmp directories/files') do
+      config.clean_partial = true
+    end
+
+    opts.on('--bin PATH', 'Path to dider binary') do |path|
+      config.dider_bin = path
+    end
+
+    opts.on('--[no-]cache', 'Enable persistent query and OCR cache in dider (default: true)') do |c|
+      config.cache = c
+    end
+
+    opts.on('-v', '--verbose', 'Show verbose error and command details') do
+      config.verbose = true
+    end
+
+    opts.on('-h', '--help', 'Show this help message') do
+      puts opts
+      exit 0
+    end
+  end
+
+  parser.parse!
+  config.custom_targets = ARGV unless ARGV.empty?
+  config
+end
+
+if __FILE__ == $PROGRAM_NAME
+  config = parse_options
+  runner = EvalRunner.new(config)
+  runner.run
+end

@@ -1,0 +1,26 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require_relative 'tooling'
+
+Tooling.entry do
+  valid = ARGV.empty? || [%w[--fast], %w[--medium], %w[--full]].include?(ARGV)
+  abort 'Usage: tools/check_tooling [--fast|--medium|--full]' unless valid
+  paths = %w[tools/tooling.rb tools/language.rb tools/settings.rb tools/rust_function_scanner.rb tools/rust-audit
+             tools/build tools/lint tools/test tools/gate tools/check tools/snapshot tools/commit tools/bump
+             tools/install tools/release tools/check_tooling tools/test_light] +
+          Dir.glob('test/tooling*.rb')
+  ENV['RUBOCOP_CACHE_ROOT'] ||= Tooling.contained_path('target/rubocop-cache')
+  case ARGV.first
+  when '--fast'
+    Tooling.run(Tooling.executable('ruby-audit'), '--strict', '--include-tests', *paths)
+    Tooling.run(Tooling.executable('ruby-static-analysis'), '--syntax', *paths)
+  when '--medium'
+    Tooling.run(Tooling.executable('ruby-static-analysis'), '--rubocop', *paths)
+  when '--full'
+    Tooling.run(Tooling.executable('ruby-static-analysis'), '--dups', *paths)
+  else
+    Tooling.run(Tooling.executable('ruby-audit'), '--strict', '--include-tests', *paths)
+    Tooling.run(Tooling.executable('ruby-static-analysis'), '--syntax', '--rubocop', *paths)
+  end
+end

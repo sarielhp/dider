@@ -1,0 +1,6 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Light test runner: Fast unit tests and quick daemon lint check
+# Runs in ~2.5 seconds.
+exec File.expand_path('gate', __dir__)

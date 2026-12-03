@@ -1,0 +1,8 @@
+{
+  "target": "src/",
+  "gate_cmd": "tools/gate",
+  "build_cmd": "tools/install",
+  "audit_cmd": "tools/audit",
+  "guidelines": "Adhere strictly to AGENTS.md guidelines",
+  "max_diff_lines": 800
+}

@@ -1,0 +1,37 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Runs Tier 3 slow/deep integration tests (live LaTeX/PDF toolchains, external compilers)
+# Usage: ./tools/test_deep
+
+REPO_ROOT = File.expand_path('..', __dir__)
+
+begin
+  require 'colorize'
+rescue LoadError
+  class String
+    def bold; "\e[1m#{self}\e[0m"; end
+    def red; "\e[31m#{self}\e[0m"; end
+    def green; "\e[32m#{self}\e[0m"; end
+    def yellow; "\e[33m#{self}\e[0m"; end
+    def cyan; "\e[36m#{self}\e[0m"; end
+  end
+end
+
+puts '=' * 70
+puts 'RUNNING TIER 3 DEEP INTEGRATION TESTS (EXTERNAL TOOLCHAINS)'.bold.cyan
+puts '=' * 70
+
+t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+Dir.chdir(REPO_ROOT) do
+  puts '--> Executing ignored toolchain tests (latexmk, pdflatex, biber, tesseract)...'.cyan
+  success = system('cargo', 'test', '--', '--ignored', '--skip', 'network')
+  unless success
+    puts '❌ Tier 3 deep integration tests failed.'.red.bold
+    exit 1
+  end
+end
+
+elapsed = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0).round(2)
+puts "\nTier 3 deep tests passed in #{elapsed}s!".green.bold

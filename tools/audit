@@ -1,0 +1,478 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require 'net/http'
+require 'uri'
+require 'json'
+require 'open3'
+require 'optparse'
+require 'fileutils'
+
+PROFILES = {
+  'systems' => {
+    name: 'Systems Architecture, Concurrency & Soundness',
+    description: 'Concurrency, deadlocks, race conditions, async task cancellation, atomic file replacement, slice panics, unsafe invariants.',
+    mandate: <<~MANDATE
+      Focus exclusively on Systems Architecture, Concurrency & Soundness:
+      1. Concurrency, Synchronization & Memory Ordering: Race conditions, deadlocks, lock inversions, holding locks across `.await`, atomic orderings.
+      2. Async & Runtime Safety: Leaked tasks on cancellation, missing `JoinSet` cleanup, blocking I/O on async worker threads without `spawn_blocking`.
+      3. Data Integrity & File Atomicity: Torn writes, non-atomic multi-file transitions, lost updates on concurrent CLI invocations.
+      4. Memory Safety & Panic Hazards: Slice indexing panics, out-of-bounds access, overflow in release mode, incomplete state transitions.
+    MANDATE
+  },
+  'security' => {
+    name: 'Application Security & Attack Surface',
+    description: 'Path traversal, arbitrary command execution, LaTeX macro injection, ReDoS, unsafe file permissions, untrusted stream bounds.',
+    mandate: <<~MANDATE
+      Focus exclusively on Application Security & Attack Surface:
+      1. Path Traversal & Filesystem Boundaries: Citation keys or input strings escaping target directories, symlink traversal attacks, TOCTOU.
+      2. Injection Vulnerabilities: Shell command injection (`Command::new`), LaTeX/macro injection via BibTeX entries, ReDoS (untrusted input in regex engines).
+      3. Permissions & Credential Handling: Insecure file creation modes (`0644` vs `0600` for config/cache with API keys), token exposure in logs/errors.
+      4. Resource Exhaustion & Denial of Service: Unbounded payload buffers from network streams, memory exhaustion from cyclic includes, file descriptor leaks.
+    MANDATE
+  },
+  'correctness' => {
+    name: 'Domain Correctness, Specifications & Data Integrity',
+    description: 'SPECS.md key generation edge cases, macro preservation, format idempotency, lossy field conversions.',
+    mandate: <<~MANDATE
+      Focus exclusively on Domain Correctness, Specifications & Data Integrity:
+      1. Specification Conformance: Strict alignment with `SPECS.md` key generation rules (author parsing, surname particles, institution fallbacks, year extraction).
+      2. Format Idempotency & Reversibility: Idempotency invariants ($f(f(x)) == f(x)$), key fix journal reversibility, recovery journal consistency.
+      3. Syntax & Character Fidelity: Accented character handling, LaTeX macro escaping, balanced braces, string macro preservation (`@string`, `@preamble`).
+      4. Lossy Field Conversions: Ensuring unparsed or unrecognized fields, comments, and entries are preserved verbatim rather than silently dropped.
+    MANDATE
+  },
+  'resilience' => {
+    name: 'Network Resilience, Error Handling & Observability',
+    description: 'Network timeouts, HTTP 429/503 retry backoff with jitter, error swallowing (.ok()), contextual error tracing.',
+    mandate: <<~MANDATE
+      Focus exclusively on Network Resilience, Error Handling & Observability:
+      1. Network Degradation: HTTP 429 Rate Limiting, HTTP 503/504 backoff with jitter, missing per-request timeouts (indefinite hangs on stalled sockets).
+      2. Silent Error Swallowing: Anti-patterns like `.ok()`, `.unwrap_or_default()`, or `let _ = ...` that silently discard I/O, network, or authentication failures.
+      3. Partial Failure Recovery: Transactional rollbacks when multi-stage pipelines fail mid-execution.
+      4. Observability & Context: Missing context in error messages (`anyhow::Context` / `thiserror`), inability to trace which entry, file, or field failed.
+    MANDATE
+  },
+  'performance' => {
+    name: 'Algorithmic Complexity, Allocations & Resource Efficiency',
+    description: 'O(N^2) cross-entry comparisons, excessive heap allocations in hot loops, missing buffered I/O, cache reuse.',
+    mandate: <<~MANDATE
+      Focus exclusively on Algorithmic Complexity, Allocations & Resource Efficiency:
+      1. Algorithmic Bottlenecks: $O(N^2)$ cross-entry comparisons without indexing or blocking, repeated full-file re-parsing in hot loops.
+      2. Allocation Hotspots: Redundant `.clone()`, `to_string()`, or intermediate `Vec` allocations in inner loops where zero-copy `&str` or `Cow<str>` would suffice.
+      3. I/O Efficiency: Missing buffered I/O (`BufReader` / `BufWriter`), repeated redundant stat/canonicalize syscalls.
+      4. Caching & Reuse: Missing caching for expensive network fetches or key transformations.
+    MANDATE
+  },
+  'cli' => {
+    name: 'Command-Line Interface, Ergonomics & Help System',
+    description: 'One canonical interface, anti-alias-bloat, concise -h (<= 21 lines), -h vs -E symmetry, visual styling, discoverability.',
+    mandate: <<~MANDATE
+      Focus exclusively on Command-Line Interface, Ergonomics & Help System:
+      1. One Canonical Interface (Anti-Alias Bloat): Every command and option must have exactly one obvious, canonical primary form. Discourage and flag gratuitous synonym aliases (e.g. having --dest, --target, and --output is a defect that creates user confusion and API bloat). Aliases are permitted ONLY as hidden, unadvertised shims for backwards compatibility during deprecation/normalization transitions. Help text (-h/--help) must never advertise aliases.
+      2. Non-Breaking Evolution: Existing workflows must not break silently. When standardizing an inconsistent flag name, make the standard form canonical and retain the legacy form as a hidden alias.
+      3. Information Density & Brevity: Subcommand short help (-h) must be dense and concise (strictly <= 21 lines), keeping field and command summaries <= 45 characters and reserving verbose prose for long help (--help). Omit inherited parent boilerplate.
+      4. Symmetry & Discoverability: Strict -h (syntax & options) vs -E/--examples (practical workflows & copy-pasteable snippets) symmetry across all commands and subcommands at any depth.
+      5. Terminal Visual Styling: Consistent terminal visual hierarchy using styling primitives (.valid(), .header(), .usage(), .literal(), .placeholder(), .error()), clean stdout/stderr stream separation, and actionable error messages with hint suggestions.
+    MANDATE
+  }
+}.freeze
+
+PROFILE_BACKEND_AFFINITY = {
+  'security' => :claude,
+  'correctness' => :claude,
+  'systems' => :codex,
+  'performance' => :codex,
+  'resilience' => :claude,
+  'cli' => :claude
+}.freeze
+
+PROFILE_MODULE_PATTERNS = {
+  'resilience' => %w[
+    src/ai.rs src/downloader.rs src/enricher.rs src/fetcher.rs src/fs_utils.rs
+    src/importer.rs src/resolvers.rs src/web_search.rs src/commands/add.rs
+    src/commands/download.rs src/commands/enrich.rs
+  ],
+  'security' => %w[
+    src/ai.rs src/downloader.rs src/fetcher.rs src/fs_utils.rs src/importer.rs
+    src/key_generator.rs src/latex_parser.rs src/linter.rs src/web_search.rs
+    src/config.rs src/commands/add.rs src/commands/download.rs
+    src/commands/enrich.rs src/commands/latex.rs
+  ],
+  'correctness' => %w[
+    src/key_generator.rs src/parser.rs src/formatter.rs src/matcher.rs
+    src/merger.rs src/config.rs src/commands/fix_keys.rs
+    src/commands/format.rs src/commands/format_keys.rs
+  ],
+  'cli' => %w[
+    src/main.rs src/commands/
+  ],
+  'systems' => %w[
+    src/fs_utils.rs src/downloader.rs src/enricher.rs src/fetcher.rs
+    src/key_generator.rs src/config.rs src/main.rs src/commands/format.rs
+    src/commands/fix_keys.rs
+  ],
+  'performance' => %w[
+    src/key_generator.rs src/matcher.rs src/merger.rs src/parser.rs
+    src/formatter.rs src/enricher.rs src/fetcher.rs src/commands/format.rs
+    src/commands/fix_keys.rs
+  ]
+}.freeze
+
+def parse_cli_options
+  options = {
+    profile: 'systems',
+    backend: ENV.fetch('AUDIT_BACKEND', 'auto'),
+    tier: ENV.fetch('AUDIT_TIER', 'standard'),
+    model: ENV['AUDIT_MODEL'],
+    all_files: false,
+    include_tests: false,
+    target: nil
+  }
+
+  parser = OptionParser.new do |opts|
+    opts.banner = 'Usage: ./tools/audit [options] [files/directories...]'
+
+    opts.on('-p', '--profile PROFILE', "Audit profile (#{PROFILES.keys.join('|')}|random, default: systems)") do |p|
+      options[:profile] = p
+    end
+
+    opts.on('-b', '--backend BACKEND', 'Execution backend (auto|gemini|claude|codex|openai_api, default: auto)') do |b|
+      options[:backend] = b.downcase
+    end
+
+    opts.on('-t', '--tier TIER', 'Model capability tier (tier0|standard|deep, default: standard)') do |t|
+      options[:tier] = t.downcase
+    end
+
+    opts.on('-m', '--model MODEL', 'Explicit model identifier override') do |m|
+      options[:model] = m
+    end
+
+    opts.on('--all-files', 'Audit all source files without profile-specific lens pruning') do
+      options[:all_files] = true
+    end
+
+    opts.on('--include-tests', 'Include #[cfg(test)] modules in audit payload (default: stripped)') do
+      options[:include_tests] = true
+    end
+
+    opts.on('-l', '--list-profiles', 'List available audit profiles and descriptions') do
+      puts "\nAvailable Audit Profiles:"
+      PROFILES.each do |key, prof|
+        puts "  * #{key.ljust(12)} - #{prof[:name]}"
+        puts "    #{prof[:description]}"
+      end
+      puts "  * random       - Randomly pick one of the above profiles\n\n"
+      exit 0
+    end
+
+    opts.on('-h', '--help', 'Show this help message') do
+      puts opts
+      exit 0
+    end
+  end
+
+  remaining = parser.parse(ARGV)
+  options[:target] = remaining
+  options
+end
+
+def resolve_profile(requested)
+  if requested == 'random'
+    chosen = PROFILES.keys.sample
+    warn "Profile selected randomly: #{chosen} (#{PROFILES[chosen][:name]})"
+    [chosen, PROFILES[chosen]]
+  elsif PROFILES.key?(requested)
+    [requested, PROFILES[requested]]
+  else
+    warn "Unknown profile '#{requested}'. Falling back to 'systems'. Available: #{PROFILES.keys.join(', ')}"
+    ['systems', PROFILES['systems']]
+  end
+end
+
+def resolve_backend(backend_opt, tier_opt, profile_key)
+  has_claude = system('which claude > /dev/null 2>&1')
+  has_codex = system('which codex > /dev/null 2>&1')
+  has_api = !ENV['OPENAI_API_KEY'].to_s.strip.empty?
+  has_gemini = system('which bws > /dev/null 2>&1')
+
+  return :gemini if tier_opt == 'tier0' && (backend_opt == 'auto' || backend_opt == 'gemini' || backend_opt == 'flash')
+
+  case backend_opt
+  when 'gemini', 'flash'
+    abort_missing('gemini', '`bws` or `agy-run-wild` is not installed.') unless has_gemini
+    :gemini
+  when 'claude'
+    abort_missing('claude', 'Claude CLI (`claude`) is not installed or not in PATH.') unless has_claude
+    :claude
+  when 'codex'
+    abort_missing('codex', 'Codex CLI (`codex`) is not installed or not in PATH.') unless has_codex
+    :codex
+  when 'openai_api', 'api'
+    abort_missing('openai_api', 'OPENAI_API_KEY is not set in environment.') unless has_api
+    :openai_api
+  when 'auto'
+    select_auto_backend(profile_key, has_claude, has_codex, has_api, has_gemini)
+  else
+    warn "Unknown backend '#{backend_opt}'. Defaulting to auto selection."
+    resolve_backend('auto', tier_opt, profile_key)
+  end
+end
+
+def select_auto_backend(profile_key, has_claude, has_codex, has_api, has_gemini)
+  preferred = PROFILE_BACKEND_AFFINITY.fetch(profile_key, :claude)
+  if preferred == :claude && has_claude
+    :claude
+  elsif preferred == :codex && has_codex
+    :codex
+  elsif has_claude
+    :claude
+  elsif has_codex
+    :codex
+  elsif has_gemini
+    :gemini
+  elsif has_api
+    :openai_api
+  else
+    abort_missing('auto', 'Neither `claude`, `codex`, `bws`, nor OPENAI_API_KEY is available.')
+  end
+end
+
+def abort_missing(backend, msg)
+  warn "Error [backend: #{backend}]: #{msg}"
+  exit 1
+end
+
+def resolve_model(backend, tier, explicit_model)
+  return explicit_model if explicit_model && !explicit_model.strip.empty?
+
+  case backend
+  when :gemini
+    'gemini-3.8-flash-high'
+  when :claude
+    tier == 'deep' || tier == 'tier2' ? 'opus' : 'sonnet'
+  when :codex
+    ENV.fetch('CODEX_MODEL', 'gpt-5.6-sol')
+  when :openai_api
+    ENV.fetch('OPENAI_MODEL', (tier == 'deep' || tier == 'tier2') ? 'o3-mini' : 'gpt-4o')
+  end
+end
+
+def strip_test_code(code)
+  idx = code.index(/\n\s*#\[cfg\(test\)\]/)
+  idx ? (code[0...idx] + "\n") : code
+end
+
+def filter_files_for_profile(files, profile_key)
+  patterns = PROFILE_MODULE_PATTERNS[profile_key]
+  return files unless patterns
+
+  scoped = files.select do |f|
+    patterns.any? { |pat| pat.end_with?('/') ? f.start_with?(pat) : f == pat }
+  end
+  scoped.empty? ? files : scoped
+end
+
+def resolve_target_files(args, profile_key, all_files, backend)
+  files = args.flat_map do |path|
+    File.directory?(path) ? Dir.glob(File.join(path, '**', '*.rs')) : path
+  end.uniq
+
+  is_whole_tree = args.size == 1 && %w[src src/].include?(args[0])
+  if is_whole_tree
+    files = files.reject { |f| f.include?('/examples/') }
+    # Gemini has cheap 1M context: provide full codebase for cross-module traces.
+    # For expensive backends (Claude/Codex/OpenAI), prune to domain lens modules.
+    files = filter_files_for_profile(files, profile_key) if !all_files && backend != :gemini
+  end
+  files
+end
+
+def collect_payload(args, profile_key: nil, backend: nil, all_files: false, include_tests: false)
+  if args.any?
+    files = resolve_target_files(args, profile_key, all_files, backend)
+    if files.empty?
+      puts 'NO CRITICAL DEFECTS FOUND (No matching files found).'
+      exit 0
+    end
+
+    payload = files.map do |file|
+      next unless File.file?(file)
+      content = File.read(file)
+      content = strip_test_code(content) unless include_tests
+      "// --- FILE: #{file} ---\n#{content}\n"
+    end.compact.join("\n")
+    ['source code', payload]
+  elsif $stdin.stat.pipe?
+    ['diff', $stdin.read]
+  elsif Dir.exist?('src')
+    collect_payload(['src'], profile_key: profile_key, backend: backend, all_files: all_files, include_tests: include_tests)
+  else
+    ['diff', $stdin.read]
+  end
+end
+
+def developer_prompt(profile_key, profile_info)
+  <<~PROMPT
+    You are a Principal Systems Engineer and Rust code auditor conducting a rigorous, adversarial code review.
+    Audit Lens: #{profile_info[:name]} (#{profile_key})
+
+    Assume all code strictly compiles, passes standard type checking, and has 0 warnings under `cargo clippy --all-targets -- -D warnings`. Do not comment on formatting, variable naming, or trivial style preferences.
+
+    Your mandate is to detect deep architectural, domain, and systems defects within your specific focus area:
+    #{profile_info[:mandate]}
+
+    Review Format:
+    For every valid issue found, output:
+    [SEVERITY]: Critical, Major, or Moderate
+    [LOCATION]: File path and exact line/block reference
+    [ROOT CAUSE]: Technical explanation of invariant breakdown
+    [FAILURE TRACE]: Interleaving sequence, input pattern, or runtime conditions required to trigger the bug
+    [REMEDIATION]: Minimal, idiomatic code snippet resolving the defect
+
+    If no severe defects exist for this focus area, return: "NO CRITICAL DEFECTS FOUND." Do not manufacture non-issues.
+  PROMPT
+end
+
+def audit_via_claude(dev_prompt, input_payload, payload_type, profile_key, model, tier)
+  warn "Auditing via Claude CLI (#{model}, tier: #{tier}) [Profile: #{profile_key}]..."
+  prompt = "Review the following Rust #{payload_type}:"
+  cmd = [
+    'claude',
+    '-p', prompt,
+    '--system-prompt', dev_prompt,
+    '--tools', '',
+    '--no-session-persistence',
+    '--model', model
+  ]
+
+  stdout, stderr, status = Open3.capture3(*cmd, stdin_data: input_payload)
+  if status.success?
+    puts stdout
+  else
+    warn stderr unless stderr.strip.empty?
+    exit status.exitstatus || 1
+  end
+end
+
+def audit_via_codex(dev_prompt, input_payload, payload_type, profile_key, model, tier)
+  warn "Auditing via Codex CLI (#{model}, tier: #{tier}) [Profile: #{profile_key}]..."
+  prompt = "#{dev_prompt}\n\nReview the following Rust #{payload_type}:"
+  cmd = ['codex', 'exec', '-s', 'read-only', '--ephemeral', '--color', 'never']
+  cmd += ['-m', model] if model && model != 'default'
+  cmd << prompt
+
+  stdout, stderr, status = Open3.capture3(*cmd, stdin_data: input_payload)
+  if status.success?
+    puts stdout
+  else
+    warn stderr unless stderr.strip.empty?
+    exit status.exitstatus || 1
+  end
+end
+
+def audit_via_api(api_key, dev_prompt, input_payload, payload_type, profile_key, model, tier)
+  reasoning_effort = ENV.fetch('REASONING_EFFORT', tier == 'deep' ? 'high' : 'medium')
+  warn "Auditing via OpenAI API (#{model}, tier: #{tier}, reasoning: #{reasoning_effort}) [Profile: #{profile_key}]...\n"
+
+  user_prompt = "Review the following Rust #{payload_type}:\n\n```rust\n#{input_payload}\n```"
+  uri = URI.parse('https://api.openai.com/v1/chat/completions')
+  http = Net::HTTP.new(uri.host, uri.port)
+  http.use_ssl = true
+  http.read_timeout = 300
+
+  payload = {
+    model: model,
+    reasoning_effort: reasoning_effort,
+    messages: [
+      { role: 'developer', content: dev_prompt },
+      { role: 'user', content: user_prompt }
+    ]
+  }
+
+  request = Net::HTTP::Post.new(uri.request_uri, {
+    'Content-Type' => 'application/json',
+    'Authorization' => "Bearer #{api_key}"
+  })
+  request.body = payload.to_json
+
+  begin
+    response = http.request(request)
+  rescue StandardError => e
+    warn "Network error contacting OpenAI API: #{e.message}"
+    exit 1
+  end
+
+  if response.is_a?(Net::HTTPSuccess)
+    body = JSON.parse(response.body)
+    puts body.dig('choices', 0, 'message', 'content')
+  else
+    warn "API Error (#{response.code}): #{response.body}"
+    exit 1
+  end
+end
+
+def audit_via_gemini(dev_prompt, input_payload, payload_type, profile_key, _model, _tier)
+  warn "Auditing via Gemini Flash (bws run) [Profile: #{profile_key}]..."
+  clean_prompt = dev_prompt
+    .gsub(/adversarial code review/i, 'rigorous reliability code review')
+    .gsub(/detect deep architectural, domain, and systems defects/i, 'detect software reliability, robustness, and invariant defects')
+
+  temp_payload = nil
+  prompt = if input_payload.bytesize > 32_000
+             temp_filename = ".audit_payload_#{Process.pid}_#{Time.now.to_i}.rs"
+             temp_payload = File.join(Dir.pwd, temp_filename)
+             File.write(temp_payload, input_payload)
+             "#{clean_prompt}\n\nReview the Rust #{payload_type} provided in #{temp_filename} (which contains source code with `// FILE: <path>` headers). Cite the original source file locations in findings, not #{temp_filename}."
+           else
+             "#{clean_prompt}\n\nReview the following Rust #{payload_type}:\n\n```rust\n#{input_payload}\n```"
+           end
+
+  cmd = ['bws', 'run', '-f', '--', 'agy-run-wild', '-p', prompt]
+
+  stdout, stderr, status = Open3.capture3(*cmd)
+  if status.success?
+    clean_out = stdout.lines.reject { |l| l =~ /Successfully trusted workspace/ }.join
+    puts clean_out
+  else
+    warn stderr unless stderr.strip.empty?
+    exit status.exitstatus || 1
+  end
+ensure
+  FileUtils.rm_f(temp_payload) if temp_payload
+end
+
+def main
+  opts = parse_cli_options
+  profile_key, profile_info = resolve_profile(opts[:profile])
+  backend = resolve_backend(opts[:backend], opts[:tier], profile_key)
+  model = resolve_model(backend, opts[:tier], opts[:model])
+
+  payload_type, input_payload = collect_payload(
+    opts[:target],
+    profile_key: profile_key,
+    backend: backend,
+    all_files: opts[:all_files],
+    include_tests: opts[:include_tests]
+  )
+  if input_payload.nil? || input_payload.strip.empty?
+    puts 'NO CRITICAL DEFECTS FOUND (No input received).'
+    exit 0
+  end
+
+  dev_prompt = developer_prompt(profile_key, profile_info)
+
+  case backend
+  when :gemini
+    audit_via_gemini(dev_prompt, input_payload, payload_type, profile_key, model, opts[:tier])
+  when :claude
+    audit_via_claude(dev_prompt, input_payload, payload_type, profile_key, model, opts[:tier])
+  when :codex
+    audit_via_codex(dev_prompt, input_payload, payload_type, profile_key, model, opts[:tier])
+  when :openai_api
+    audit_via_api(ENV['OPENAI_API_KEY'], dev_prompt, input_payload, payload_type, profile_key, model, opts[:tier])
+  end
+end
+
+main if __FILE__ == $PROGRAM_NAME

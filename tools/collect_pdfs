@@ -1,0 +1,108 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require 'fileutils'
+require 'optparse'
+require 'pathname'
+
+options = {
+  dry_run: false,
+  verbose: true
+}
+
+parser = OptionParser.new do |opts|
+  opts.banner = "Usage: #{File.basename($PROGRAM_NAME)} [options] <source_directory> [destination_directory]"
+  opts.separator ''
+  opts.separator 'Recursively collects all PDF files from source_directory into destination_directory'
+  opts.separator '(defaulting to current directory), renaming them sequentially to %04d.pdf without'
+  opts.separator 'overwriting existing files.'
+  opts.separator ''
+  opts.separator 'Options:'
+
+  opts.on('-n', '--dry-run', 'Show what would be copied without performing copying') do
+    options[:dry_run] = true
+  end
+
+  opts.on('-q', '--quiet', 'Suppress per-file copy announcements') do
+    options[:verbose] = false
+  end
+
+  opts.on('-h', '--help', 'Show this help message') do
+    puts opts
+    exit 0
+  end
+end
+
+parser.parse!
+
+if ARGV.empty?
+  warn 'Error: source directory is required.'
+  warn parser
+  exit 1
+end
+
+source_dir = File.expand_path(ARGV[0])
+dest_dir = File.expand_path(ARGV[1] || Dir.pwd)
+
+unless Dir.exist?(source_dir)
+  warn "Error: source directory not found: #{source_dir}"
+  exit 1
+end
+
+FileUtils.mkdir_p(dest_dir) unless Dir.exist?(dest_dir)
+
+# Find all PDF files recursively, excluding .git
+pdf_files = Dir.glob(File.join(source_dir, '**', '*'), File::FNM_DOTMATCH)
+               .select { |f| File.file?(f) && f =~ /\.pdf$/i }
+               .reject { |f| f.split(File::SEPARATOR).include?('.git') }
+               .sort_by { |f| [File.dirname(f), File.basename(f).downcase] }
+
+if pdf_files.empty?
+  puts "No PDF files found in #{source_dir}."
+  exit 0
+end
+
+# Check existing numbered PDF files in dest_dir to find next available index
+dest_numbered = Dir.children(dest_dir)
+                   .map { |f| f =~ /^0*(\d+)\.pdf$/i ? Regexp.last_match(1).to_i : nil }
+                   .compact
+
+current_num = [dest_numbered.max || 0, 0].max + 1
+copied_count = 0
+
+pdf_files.each do |src|
+  loop do
+    target_name = sprintf('%04d.pdf', current_num)
+    target_path = File.join(dest_dir, target_name)
+    break unless File.exist?(target_path)
+
+    current_num += 1
+  end
+
+  target_name = sprintf('%04d.pdf', current_num)
+  target_path = File.join(dest_dir, target_name)
+
+  # Avoid copying a file onto itself
+  if File.exist?(src) && File.exist?(target_path) && File.identical?(src, target_path)
+    current_num += 1
+    next
+  end
+
+  if options[:verbose]
+    rel_src = begin
+      Pathname.new(src).relative_path_from(Pathname.new(Dir.pwd)).to_s
+    rescue StandardError
+      src
+    end
+    prefix = options[:dry_run] ? '[dry-run] ' : ''
+    puts "#{prefix}#{rel_src} -> #{target_name}"
+  end
+
+  FileUtils.cp(src, target_path) unless options[:dry_run]
+
+  copied_count += 1
+  current_num += 1
+end
+
+action = options[:dry_run] ? 'Would copy' : 'Copied'
+puts "#{action} #{copied_count} PDF(s) into #{dest_dir}."

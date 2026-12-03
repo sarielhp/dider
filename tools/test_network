@@ -1,0 +1,38 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Runs live network integration tests (Crossref, DBLP, arXiv online queries)
+# Usage: ./tools/test_network
+
+REPO_ROOT = File.expand_path('..', __dir__)
+
+begin
+  require 'colorize'
+rescue LoadError
+  class String
+    def bold; "\e[1m#{self}\e[0m"; end
+    def red; "\e[31m#{self}\e[0m"; end
+    def green; "\e[32m#{self}\e[0m"; end
+    def yellow; "\e[33m#{self}\e[0m"; end
+    def cyan; "\e[36m#{self}\e[0m"; end
+  end
+end
+
+puts '=' * 70
+puts 'RUNNING LIVE NETWORK INTEGRATION TESTS (CROSSREF / DBLP / ARXIV)'.bold.cyan
+puts '=' * 70
+
+t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+
+Dir.chdir(REPO_ROOT) do
+  puts '--> Executing ignored network tests...'.cyan
+  filter = ARGV.empty? ? 'network' : ARGV.first
+  success = system('cargo', 'test', filter, '--', '--ignored')
+  unless success
+    puts '❌ Network integration tests failed.'.red.bold
+    exit 1
+  end
+end
+
+elapsed = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0).round(2)
+puts "\nNetwork integration tests passed in #{elapsed}s!".green.bold

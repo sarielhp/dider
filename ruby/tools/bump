@@ -1,0 +1,120 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require 'optparse'
+require 'date'
+require 'json'
+require 'time'
+require 'colorize'
+
+# Bumps the version number of dider, creates a git commit, and tags the release.
+# Light tests (tools/gate) run on every bump.
+# Deep tests (tools/benchmark) run automatically on every 5th bump.
+# Usage: ./tools/bump [major|minor|patch] [--deep] [--skip-deep]
+
+options = { deep: false, skip_deep: false }
+parser = OptionParser.new do |opts|
+  opts.banner = 'Usage: ./tools/bump [major|minor|patch] [options]'
+  opts.on('--deep', 'Force running the long/deep test suite') { options[:deep] = true }
+  opts.on('--skip-deep', 'Skip the long test suite even on milestone bump') { options[:skip_deep] = true }
+end
+
+args = parser.parse(ARGV)
+level = args[0] || 'patch'
+
+unless %w[major minor patch].include?(level)
+  puts parser.help
+  exit 1
+end
+
+# 1. Bump Count & State Management
+Dir.chdir(File.expand_path('..', __dir__))
+state_file = File.expand_path('../.bump_state.json', Dir.pwd)
+state = begin
+  File.exist?(state_file) ? JSON.parse(File.read(state_file)) : {}
+rescue StandardError
+  {}
+end
+
+current_count = (state['count'] || 0) + 1
+is_milestone = (current_count % 5).zero?
+run_deep = (is_milestone || options[:deep]) && !options[:skip_deep]
+
+# 2. Phase 1: Light Tests (Run Every Single Bump)
+puts "\n==> [Phase 1/2] Running Light Quality Gate (tools/gate)...".bold.cyan
+unless system(File.expand_path('gate', __dir__))
+  puts '❌ Light tests or lints failed. Aborting bump.'.red.bold
+  exit 1
+end
+puts 'Light tests passed.'.green
+
+# 3. Phase 2: Long Tests (Run Every 5th Bump or with --deep)
+if run_deep
+  puts "\n#{'=' * 70}".bold.yellow
+  puts "🔔 Milestone Reached: Bump ##{current_count} (Every 5th Bump)!".bold.yellow
+  puts '   Executing LONG TEST SUITE (tools/benchmark vs btac)...'.bold.yellow
+  puts "#{'=' * 70}\n".bold.yellow
+
+  unless system(File.expand_path('benchmark', __dir__))
+    puts '❌ Deep benchmark suite failed. Aborting bump.'.red.bold
+    exit 1
+  end
+  puts 'Deep test suite passed!'.green.bold
+else
+  rem = 5 - (current_count % 5)
+  puts "--> Skipping long tests. (Bump ##{current_count} — #{rem} bump#{'s' if rem > 1} until next deep run).".cyan
+end
+
+# 4. Version Calculation & File Updates
+version_file = 'lib/dider/version.rb'
+changelog_file = File.expand_path('../CHANGELOG.md', Dir.pwd)
+
+content = File.read(version_file)
+current_version = content.match(/VERSION = ['"](.*)['"]/)[1]
+major, minor, patch = current_version.split('.').map(&:to_i)
+
+case level
+when 'major'
+  major += 1
+  minor = 0
+  patch = 0
+when 'minor'
+  minor += 1
+  patch = 0
+when 'patch'
+  patch += 1
+end
+
+new_version = "#{major}.#{minor}.#{patch}"
+puts "\nBumping version from #{current_version} to #{new_version.bold.green}..."
+
+# Write new version
+new_content = content.sub(/VERSION = ['"].*['"]/, "VERSION = '#{new_version}'")
+File.write(version_file, new_content)
+
+# Update CHANGELOG.md
+if File.exist?(changelog_file)
+  changelog = File.read(changelog_file)
+  date = Date.today.to_s
+  new_changelog = changelog.sub('## [Unreleased]', "## [Unreleased]\n\n## [#{new_version}] - #{date}")
+  File.write(changelog_file, new_changelog)
+  puts 'Updated CHANGELOG.md'
+end
+
+# Save bump state
+state['count'] = current_count
+state['last_bumped_at'] = Time.now.iso8601
+state['version'] = new_version
+File.write(state_file, JSON.pretty_generate(state))
+
+# 5. Git Commit, Tag, and Push
+if system('git rev-parse --is-inside-work-tree >/dev/null 2>&1')
+  system("git add #{version_file} #{changelog_file}")
+  system("git commit -m \"Bump version to #{new_version}\"")
+  system("git tag -a v#{new_version} -m \"Release v#{new_version}\"")
+  puts "Committed and tagged v#{new_version}".green
+  puts 'Pushing commits and tags to remote...'
+  system('git push --follow-tags')
+else
+  puts 'Not in a git repository. Skipping git commit.'
+end

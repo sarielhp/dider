@@ -1,0 +1,45 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require 'colorize'
+require 'English'
+
+puts '==> Running Developer Quality Gate...'.bold
+
+t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+Dir.chdir(File.expand_path('..', __dir__))
+
+daemon_bin = File.expand_path('~/.local/share/gem/ruby/3.3.0/bin/rubocop-daemon')
+use_daemon = File.exist?(daemon_bin) && system("#{daemon_bin} status >/dev/null 2>&1")
+
+rubocop_cmd = if use_daemon
+                "#{daemon_bin} exec --"
+              else
+                'bundle exec rubocop'
+              end
+
+# 1. RuboCop Auto-Correct & Verification
+puts "--> [1/2] RuboCop check & auto-correct#{' (via daemon)'.green if use_daemon}...".cyan
+system("#{rubocop_cmd} -a --fail-level error")
+unless $CHILD_STATUS.success?
+  puts '❌ RuboCop encountered uncorrectable offenses.'.red
+  exit 1
+end
+
+# Check for any remaining warnings
+system("#{rubocop_cmd} --format simple")
+unless $CHILD_STATUS.success?
+  puts '❌ RuboCop check failed.'.red
+  exit 1
+end
+
+# 2. RSpec Test Suite
+puts '--> [2/2] Running RSpec test suite...'.cyan
+system('bundle exec rspec --format progress')
+unless $CHILD_STATUS.success?
+  puts '❌ RSpec tests failed.'.red
+  exit 1
+end
+
+elapsed = (Process.clock_gettime(Process::CLOCK_MONOTONIC) - t0).round(2)
+puts "All checks passed in #{elapsed}s!".green.bold

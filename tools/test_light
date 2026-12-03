@@ -1,0 +1,5 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+# Run the canonical fast gate.
+exec(File.expand_path('gate', __dir__), *ARGV)

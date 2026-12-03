@@ -1,0 +1,22 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require 'colorize'
+
+puts '======================================================================'.bold.cyan
+puts 'RUNNING LONG / DEEP TEST SUITE'.bold.cyan
+puts '======================================================================'.bold.cyan
+
+puts "\n[Phase 1/2] Running Light Tests (Unit & Lints)...".bold
+unless system(File.expand_path('gate', __dir__))
+  puts '❌ Light tests failed. Aborting deep test suite.'.red
+  exit 1
+end
+
+puts "\n[Phase 2/2] Running Deep Benchmark & Integration Suite (vs btac)...".bold
+unless system(File.expand_path('benchmark', __dir__))
+  puts '❌ Deep benchmark suite failed.'.red
+  exit 1
+end
+
+puts "\nAll light and deep tests passed successfully!".bold.green

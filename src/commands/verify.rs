@@ -1,0 +1,223 @@
+use anyhow::Context;
+use std::path::Path;
+
+pub async fn run(
+    keys: &[String],
+    file_opt: Option<&str>,
+    note: Option<&str>,
+) -> anyhow::Result<()> {
+    if keys.is_empty() {
+        eprintln!("Usage: dider bibfile verify <key>... [-f <target.bib>] [--note <note>]");
+        std::process::exit(1);
+    }
+
+    let target_path_str = match file_opt {
+        Some(f) => f.to_string(),
+        None => crate::config::Config::get("main_bib").unwrap_or_default(),
+    };
+    if target_path_str.is_empty() {
+        eprintln!(
+            "{}",
+            crate::ui::error("target file not specified and 'main_bib' not configured.")
+        );
+        eprintln!(
+            "{}",
+            crate::ui::hint("Run 'dider config set main <path>' or specify -f <target.bib>.")
+        );
+        std::process::exit(1);
+    }
+
+    let raw_path = Path::new(&target_path_str);
+    if !raw_path.exists() {
+        eprintln!(
+            "{}",
+            crate::ui::error(&format!("file not found: {}", target_path_str))
+        );
+        std::process::exit(1);
+    }
+    let target_path = crate::fs_utils::resolved_write_target(raw_path)?;
+    let _lock = crate::fs_utils::lock_file_exclusive(&target_path)?;
+
+    let mut db = crate::parser::load_bib_file(&target_path)
+        .with_context(|| format!("failed to read target bib file '{}'", target_path.display()))
+        .map_err(|e| anyhow::anyhow!("Failed to parse target bib: {:#}", e))?;
+
+    let date_stamp = crate::enricher::current_date_stamp();
+    let (verified, not_found) = stamp_manual(&mut db, keys, note, &date_stamp);
+
+    if !verified.is_empty() {
+        // Only the stamped fields may change: junk-field pruning belongs to
+        // `fix --strip-junk-fields`, never to an attestation.
+        let formatted = crate::formatter::format_bibliography_with_options(&db, false);
+        let original = std::fs::read(&target_path)?;
+        if original != formatted.as_bytes() {
+            crate::fs_utils::ensure_backup_file(&target_path)?;
+            crate::fs_utils::replace_atomically(&target_path, formatted.as_bytes())?;
+        }
+        println!(
+            "Verified {} entry/entries in {}:",
+            verified.len(),
+            target_path_str
+        );
+        for key in &verified {
+            println!("  - [{}] stamped as MANUAL ({})", key, date_stamp);
+        }
+    }
+
+    if !not_found.is_empty() {
+        // Successful stamps above are already written; a missing key is
+        // still an error so scripts can detect typos (matches `add key`).
+        anyhow::bail!(
+            "{} key(s) not found in {}: {}",
+            not_found.len(),
+            target_path_str,
+            not_found.join(", ")
+        );
+    }
+
+    Ok(())
+}
+
+/// Stamps each distinct key as manually verified. Returns the stamped keys
+/// and the missing ones, both in first-mention order without repeats.
+fn stamp_manual(
+    db: &mut crate::models::BibDatabase,
+    keys: &[String],
+    note: Option<&str>,
+    date_stamp: &str,
+) -> (Vec<String>, Vec<String>) {
+    let mut verified = Vec::new();
+    let mut not_found = Vec::new();
+    for key in keys {
+        if verified.contains(key) || not_found.contains(key) {
+            continue;
+        }
+        let Some(entry) = db.get_mut(key) else {
+            not_found.push(key.clone());
+            continue;
+        };
+        let fields = &mut entry.fields;
+        fields.insert("dider_audit".to_string(), "MANUAL".to_string());
+        fields.insert("dider_en".to_string(), date_stamp.to_string());
+        if let Some(n) = note {
+            fields.insert("dider_note".to_string(), n.to_string());
+        }
+        verified.push(key.clone());
+    }
+    (verified, not_found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn test_verify_marks_entry_manual() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let target_bib = temp_dir.path().join("target.bib");
+
+        std::fs::write(
+            &target_bib,
+            "@misc{note-24, author = {Author}, title = {Sister In Law Note}, year = 2024}\n",
+        )
+        .unwrap();
+
+        let keys = vec!["note-24".to_string()];
+        let res = run(
+            &keys,
+            Some(target_bib.to_str().unwrap()),
+            Some("Personal note from family"),
+        )
+        .await;
+        assert!(res.is_ok());
+
+        let content = std::fs::read_to_string(&target_bib).unwrap();
+        assert!(content.contains("dider_audit  = {MANUAL}"));
+        assert!(content.contains("dider_note   = {Personal note from family}"));
+    }
+
+    #[tokio::test]
+    async fn test_verify_unknown_key_is_error_but_known_keys_are_stamped() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let target_bib = temp_dir.path().join("target.bib");
+        std::fs::write(
+            &target_bib,
+            "@misc{known, author = {Author}, title = {Known}, year = 2024}\n",
+        )
+        .unwrap();
+
+        let keys = vec!["known".to_string(), "nokey".to_string()];
+        let res = run(&keys, Some(target_bib.to_str().unwrap()), None).await;
+        let err = format!("{:#}", res.expect_err("missing key must be an error"));
+        assert!(err.contains("nokey"), "{err}");
+
+        let content = std::fs::read_to_string(&target_bib).unwrap();
+        assert!(content.contains("dider_audit  = {MANUAL}"));
+    }
+
+    /// Regression: verify used `format_bibliography`, which prunes junk
+    /// fields (biburl, timestamp, ...) from every entry in the file.
+    #[tokio::test]
+    async fn test_verify_preserves_unrelated_content_and_backs_up() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let target_bib = temp_dir.path().join("target.bib");
+        let original = "@comment{keep me}\n\
+            @preamble{\"\\providecommand{\\SortNoop}[1]{}\"}\n\
+            @string{jacm = \"Journal of the ACM\"}\n\n\
+            % former-key: oldkey\n\
+            @article{other, author = {A}, title = {T}, journal = jacm, year = 2020,\n\
+              biburl = {https://dblp.org/rec/x}, timestamp = {Mon, 01 Jan 2020}}\n\n\
+            @misc{note-24, author = {B}, title = {Note}, year = 2024}\n";
+        std::fs::write(&target_bib, original).unwrap();
+
+        let keys = vec!["note-24".to_string()];
+        run(&keys, Some(target_bib.to_str().unwrap()), None)
+            .await
+            .unwrap();
+
+        let content = std::fs::read_to_string(&target_bib).unwrap();
+        for needle in [
+            "keep me",
+            "\\SortNoop",
+            "@string{jacm",
+            "journal      = jacm",
+            "% former-key: oldkey",
+            "biburl",
+            "timestamp",
+            "dider_audit  = {MANUAL}",
+        ] {
+            assert!(
+                content.contains(needle),
+                "missing {needle:?} in:\n{content}"
+            );
+        }
+        let backup = temp_dir.path().join("target.bib.bak");
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), original);
+    }
+
+    #[tokio::test]
+    async fn test_verify_is_idempotent_and_dedupes_keys() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let target_bib = temp_dir.path().join("target.bib");
+        std::fs::write(
+            &target_bib,
+            "@misc{k, author = {A}, title = {T}, year = 2024, dider_note = {old}}\n",
+        )
+        .unwrap();
+        let path = target_bib.to_str().unwrap();
+        let keys = vec!["k".to_string(), "k".to_string()];
+        run(&keys, Some(path), None).await.unwrap();
+        let first = std::fs::read_to_string(&target_bib).unwrap();
+        // Without --note an existing note is kept; the stamp appears once.
+        assert!(first.contains("dider_note   = {old}"), "{first}");
+        assert_eq!(first.matches("dider_audit").count(), 1);
+
+        run(&keys, Some(path), None).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&target_bib).unwrap(), first);
+
+        let mut db = crate::parser::load_bib_file(&target_bib).unwrap();
+        let (verified, missing) = stamp_manual(&mut db, &keys, Some("n"), "2026-01-01");
+        assert_eq!(verified, vec!["k".to_string()]);
+        assert!(missing.is_empty());
+    }
+}

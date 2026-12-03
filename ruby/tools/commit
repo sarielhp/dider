@@ -1,0 +1,68 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "optparse"
+require "colorize"
+require "English"
+
+# Automates quality gate check, staging, committing, and pushing for Ruby codebase.
+# Usage: ./ruby/tools/commit [options] "commit message"
+
+options = { push: true, gate: true }
+parser = OptionParser.new do |opts|
+  opts.banner = 'Usage: ./ruby/tools/commit [options] "commit message"'
+  opts.on("-m MESSAGE", "Commit message") { |msg| options[:message] = msg }
+  opts.on("--skip-gate", "-f", "Skip quality gate before committing") { options[:gate] = false }
+  opts.on("--no-push", "Commit locally without pushing to remote") { options[:push] = false }
+end
+
+remaining = parser.parse(ARGV)
+message = options[:message] || remaining.join(" ").strip
+
+if message.empty?
+  puts parser.help
+  exit 1
+end
+
+REPO_ROOT = File.expand_path("../..", __dir__)
+Dir.chdir(REPO_ROOT) do
+  status = `git status --porcelain`.strip
+  if status.empty?
+    puts "Nothing to commit (working tree clean).".yellow
+    exit 0
+  end
+
+  if options[:gate]
+    puts "==> Running Ruby Quality Gate before committing...".cyan
+    unless system(File.expand_path("gate", __dir__))
+      puts "❌ Ruby quality gate failed. Commit aborted.".red.bold
+      exit 1
+    end
+  end
+
+  puts "==> Staging changes...".cyan
+  system("git add -A")
+  unless $CHILD_STATUS.success?
+    puts "❌ Failed to stage changes.".red
+    exit 1
+  end
+
+  puts "==> Committing: \"#{message}\"...".cyan
+  system("git", "commit", "-m", message)
+  unless $CHILD_STATUS.success?
+    puts "❌ Git commit failed.".red
+    exit 1
+  end
+
+  if options[:push]
+    puts "==> Pushing to remote...".cyan
+    system("git push")
+    unless $CHILD_STATUS.success?
+      puts "❌ Git push failed.".red
+      exit 1
+    end
+    puts "Successfully committed and pushed to remote!".green.bold
+  else
+    puts "Committed locally (push skipped).".green
+  end
+end

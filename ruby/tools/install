@@ -1,0 +1,85 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require 'fileutils'
+
+# Builds and installs the dider gem locally.
+# Usage: ./tools/install [gem install options...]
+
+REPO_ROOT = File.expand_path('..', __dir__)
+
+def main
+  Dir.chdir(REPO_ROOT) do
+    cleanup_gem_files
+    build_gem
+    gem_file = find_built_gem
+    install_gem(gem_file)
+    cleanup_gem_files
+    verify_path
+  end
+end
+
+def cleanup_gem_files
+  Dir.glob('{dider,dider}-*.gem').each do |gem_file|
+    FileUtils.rm_f(gem_file)
+  end
+end
+
+def build_gem
+  puts '==> Building dider gem...'
+  success = system('gem', 'build', 'dider.gemspec')
+  return if success
+
+  warn 'Failed to build gem.'
+  exit 1
+end
+
+def find_built_gem
+  gem_file = Dir.glob('dider-*.gem').max_by { |f| File.mtime(f) }
+  return gem_file if gem_file
+
+  warn 'No .gem file found after building.'
+  exit 1
+end
+
+def install_gem(gem_file)
+  puts "\n==> Installing #{gem_file}..."
+  cmd = ['gem', 'install', gem_file, '--force'] + ARGV
+  success = system(*cmd)
+  unless success
+    warn 'Failed to install gem.'
+    exit 1
+  end
+
+  symlink_binaries
+end
+
+def symlink_binaries
+  user_bin = File.join(`gem env user_gemdir`.strip, 'bin')
+  local_bin = File.expand_path('~/.local/bin')
+  return unless Dir.exist?(local_bin)
+
+  %w[dider dider].each do |bin_name|
+    src = File.join(user_bin, bin_name)
+    dst = File.join(local_bin, bin_name)
+    FileUtils.ln_sf(src, dst) if File.exist?(src)
+  end
+end
+
+def verify_path
+  puts "\n==> Installation complete!"
+  if system('command -v dider >/dev/null 2>&1')
+    puts "dider is available in PATH at: #{`which dider`.strip}"
+  else
+    warn_path_missing
+  end
+end
+
+def warn_path_missing
+  user_bin = File.join(`gem env user_gemdir`.strip, 'bin')
+  warn "\nNote: 'dider' is not currently in your PATH."
+  warn 'If installed to user gems, add the following directory to your PATH:'
+  warn "  export PATH=\"#{user_bin}:$PATH\""
+end
+
+main if __FILE__ == $PROGRAM_NAME

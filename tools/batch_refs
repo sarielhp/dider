@@ -1,0 +1,316 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require 'fileutils'
+require 'json'
+require 'open3'
+require 'optparse'
+require 'pathname'
+require 'time'
+
+class BatchRefsRunner
+  attr_reader :options, :stats
+
+  def initialize(options)
+    @options = options
+    @stats = {
+      scanned: 0,
+      total: 0,
+      processed: 0,
+      skipped: 0,
+      succeeded: 0,
+      failed: 0,
+      no_refs: 0,
+      total_refs: 0,
+      verified_refs: 0,
+      start_time: Time.now
+    }
+    @lock = Mutex.new
+  end
+
+  def run
+    pdf_files = discover_pdfs
+    if pdf_files.empty?
+      if options[:resume] && @stats[:skipped].positive?
+        puts "All #{@stats[:skipped]} PDF(s) in #{options[:dir]} have already been processed."
+      else
+        puts "No PDF files found in #{options[:dir]}."
+      end
+      return
+    end
+
+    @stats[:total] = pdf_files.size
+    scanned_info = @stats[:scanned].positive? ? " (#{@stats[:scanned]} total in directory)" : ''
+    resume_info = options[:resume] && @stats[:skipped].positive? ? " [#{@stats[:skipped]} previously completed]" : ''
+    puts "==> Queue: #{pdf_files.size} pending PDF(s) to process#{resume_info}#{scanned_info}"
+    puts "==> Target Directory: #{options[:dir]}"
+    puts "==> Log file: #{options[:log_file]}"
+    puts "==> Concurrency: #{options[:jobs]} worker(s) | Resume: #{options[:resume]} | Offline: #{options[:offline]}"
+    puts ''
+
+    queue = Queue.new
+    pdf_files.each_with_index { |pdf, idx| queue << [pdf, idx + 1] }
+
+    workers = Array.new(options[:jobs]) do
+      Thread.new do
+        until queue.empty?
+          item = begin
+            queue.pop(true)
+          rescue ThreadError
+            nil
+          end
+          break unless item
+
+          pdf, index = item
+          process_pdf(pdf, index)
+        end
+      end
+    end
+
+    workers.each(&:join)
+    print_summary
+  end
+
+  private
+
+  def refs_exist?(pdf)
+    stem = File.basename(pdf, '.*')
+    out_bib = File.join(File.dirname(pdf), "#{stem}_refs.bib")
+    File.exist?(out_bib) && File.size(out_bib).positive?
+  end
+
+  def discover_pdfs
+    dir = File.expand_path(options[:dir])
+    files = Dir.glob(File.join(dir, '**', '*.pdf'), File::FNM_CASEFOLD)
+               .reject { |f| f =~ /_refs\.bib$/i || f.split(File::SEPARATOR).include?('.git') }
+               .sort_by do |f|
+                 base = File.basename(f)
+                 num = base =~ /^0*(\d+)\.pdf$/i ? Regexp.last_match(1).to_i : nil
+                 [num || Float::INFINITY, base.downcase]
+               end
+
+    if options[:filter]
+      pattern = Regexp.new(options[:filter], Regexp::IGNORECASE)
+      files.select! { |f| File.basename(f) =~ pattern }
+    end
+
+    @stats[:scanned] = files.size
+
+    if options[:resume]
+      completed = files.count { |f| refs_exist?(f) }
+      @stats[:skipped] = completed
+      files.reject! { |f| refs_exist?(f) }
+    end
+
+    files = files.first(options[:limit]) if options[:limit] && options[:limit].positive?
+    files
+  end
+
+  def process_pdf(pdf, index)
+    stem = File.basename(pdf, '.*')
+    out_bib = File.join(File.dirname(pdf), "#{stem}_refs.bib")
+
+    start = Time.now
+    cmd = build_dider_command(pdf, out_bib)
+    stdout, stderr, status = Open3.capture3(*cmd)
+    duration = (Time.now - start).round(2)
+
+    record_result(pdf, stem, stdout, stderr, status, duration, index)
+  end
+
+  def build_dider_command(pdf, out_bib)
+    cmd = [options[:dider_bin], 'bibfile', 'refs', pdf]
+    cmd += ['--output', out_bib]
+    cmd += ['--log', options[:log_file]] if options[:log_file]
+    cmd << '--offline' if options[:offline]
+    cmd << '--no-enrich' if options[:no_enrich]
+    cmd << '--no-ai' if options[:no_ai]
+    cmd
+  end
+
+  def record_result(pdf, stem, stdout, stderr, status, duration, index)
+    metrics = extract_last_log_entry(pdf)
+
+    @lock.synchronize do
+      @stats[:processed] += 1
+      if status.success?
+        handle_success(metrics, stem, duration, index)
+      else
+        handle_failure(stderr, stdout, stem, duration, index)
+      end
+    end
+  end
+
+  def handle_success(metrics, stem, duration, index)
+    if metrics && metrics['status'] == 'no_references'
+      @stats[:no_refs] += 1
+      @stats[:succeeded] += 1
+      puts format_progress(index, stem, :no_refs, "No references detected (#{duration}s)")
+    else
+      tot = metrics ? metrics['total_refs'].to_i : 0
+      ver = metrics ? metrics['verified_refs'].to_i : 0
+      @stats[:succeeded] += 1
+      @stats[:total_refs] += tot
+      @stats[:verified_refs] += ver
+      rate = tot.positive? ? (ver.to_f / tot * 100).round(1) : 0.0
+      msg = "#{tot} refs (#{ver} verified, #{rate}%) in #{duration}s"
+      puts format_progress(index, stem, :ok, msg)
+    end
+  end
+
+  def handle_failure(stderr, stdout, stem, duration, index)
+    @stats[:failed] += 1
+    err_line = stderr.lines.map(&:strip).reject(&:empty?).first || stdout.lines.map(&:strip).reject(&:empty?).first || 'Unknown error'
+    puts format_progress(index, stem, :fail, "Failed (#{duration}s): #{err_line}")
+    puts stderr if options[:verbose]
+  end
+
+  def extract_last_log_entry(pdf)
+    return nil unless options[:log_file] && File.exist?(options[:log_file])
+
+    lines = File.readlines(options[:log_file], chomp: true)
+    lines.reverse_each do |line|
+      data = JSON.parse(line) rescue nil
+      return data if data && data['pdf'] == pdf
+    end
+    nil
+  end
+
+  def format_progress(index, stem, type, message)
+    total = @stats[:total]
+    pct = total.positive? ? ((index.to_f / total) * 100).round(1) : 0.0
+    idx_str = "[#{index.to_s.rjust(total.to_s.length)}/#{total}] (#{pct.to_s.rjust(5)}%)"
+
+    tag = case type
+          when :ok      then "\e[32m[OK]  \e[0m"
+          when :skipped then "\e[36m[SKIP]\e[0m"
+          when :no_refs then "\e[33m[EMPTY]\e[0m"
+          when :fail    then "\e[31m[FAIL]\e[0m"
+          end
+
+    "#{idx_str} #{tag} #{stem}: #{message}"
+  end
+
+  def print_summary
+    elapsed = (Time.now - @stats[:start_time]).round(1)
+    avg_time = @stats[:processed].positive? ? (elapsed / @stats[:processed]).round(2) : 0.0
+    v_rate = @stats[:total_refs].positive? ? (@stats[:verified_refs].to_f / @stats[:total_refs] * 100).round(1) : 0.0
+
+    puts ''
+    puts '=' * 68
+    puts '                    dider Batch References Summary'
+    puts '=' * 68
+    puts format('Total PDFs Scanned:       %d', @stats[:scanned])
+    puts format('Previously Completed:     %d', @stats[:skipped]) if options[:resume]
+    puts format('Target Queue Size:        %d', @stats[:total])
+    puts format('Processed This Run:       %d', @stats[:processed])
+    puts format('Successful:               %d', @stats[:succeeded])
+    puts format('No References Found:      %d', @stats[:no_refs])
+    puts format('Failed:                   %d', @stats[:failed])
+    puts ''
+    puts format('Total References Found:   %d', @stats[:total_refs])
+    puts format('Total Verified Refs:      %d', @stats[:verified_refs])
+    puts format('Verification Rate:        %.1f%%', v_rate)
+    puts ''
+    puts format('Total Duration:           %s', format_duration(elapsed))
+    puts format('Avg Duration / Paper:     %.2fs', avg_time)
+    puts format('Metrics Log:              %s', options[:log_file]) if options[:log_file]
+    puts '=' * 68
+  end
+
+  def format_duration(secs)
+    return "#{secs}s" if secs < 60
+
+    mins = (secs / 60).to_i
+    remaining_secs = (secs % 60).round(1)
+    "#{mins}m #{remaining_secs}s"
+  end
+end
+
+options = {
+  dir: 'examples/pdfs',
+  log_file: nil,
+  resume: false,
+  offline: false,
+  no_enrich: false,
+  no_ai: false,
+  jobs: 1,
+  limit: nil,
+  filter: nil,
+  verbose: false,
+  dider_bin: 'dider'
+}
+
+parser = OptionParser.new do |opts|
+  opts.banner = "Usage: #{File.basename($PROGRAM_NAME)} [options] [target_directory]"
+  opts.separator ''
+  opts.separator 'Runs dider bibfile refs across a directory of PDF papers to extract'
+  opts.separator 'and resolve references, collecting metrics into a structured JSONL log.'
+  opts.separator ''
+  opts.separator 'Options:'
+
+  opts.on('-d', '--dir DIR', 'Directory containing PDF papers (default: examples/pdfs)') do |d|
+    options[:dir] = d
+  end
+
+  opts.on('-l', '--log FILE', 'JSONL log file to append metrics (default: <dir>/batch_refs.jsonl)') do |f|
+    options[:log_file] = f
+  end
+
+  opts.on('-r', '--resume', 'Skip already-processed PDFs (where <stem>_refs.bib exists)') do
+    options[:resume] = true
+  end
+
+  opts.on('--offline', 'Parse locally with heuristics without network registry queries') do
+    options[:offline] = true
+  end
+
+  opts.on('--no-enrich', 'Skip auto-enrichment when formatting entries') do
+    options[:no_enrich] = true
+  end
+
+  opts.on('--no-ai', 'Bypass AI models and force offline heuristic extraction') do
+    options[:no_ai] = true
+  end
+
+  opts.on('-j', '--jobs N', Integer, 'Number of concurrent workers (default: 1)') do |j|
+    options[:jobs] = [j, 1].max
+  end
+
+  opts.on('-n', '--limit N', Integer, 'Process at most N PDF files (with -r, processes next N pending)') do |n|
+    options[:limit] = n
+  end
+
+  opts.on('--filter REGEX', 'Filter PDFs by filename regex pattern') do |pat|
+    options[:filter] = pat
+  end
+
+  opts.on('--bin PATH', 'Path to dider executable (default: dider in PATH)') do |path|
+    options[:dider_bin] = path
+  end
+
+  opts.on('-v', '--verbose', 'Show full error outputs from dider') do
+    options[:verbose] = true
+  end
+
+  opts.on('-h', '--help', 'Show this help message') do
+    puts opts
+    exit 0
+  end
+end
+
+parser.parse!
+options[:dir] = ARGV[0] if ARGV[0]
+if !Dir.exist?(options[:dir]) && Dir.exist?("#{options[:dir]}s")
+  options[:dir] = "#{options[:dir]}s"
+end
+
+unless Dir.exist?(options[:dir])
+  warn "Error: directory not found: #{options[:dir]}"
+  exit 1
+end
+
+options[:log_file] ||= File.join(File.expand_path(options[:dir]), 'batch_refs.jsonl')
+
+runner = BatchRefsRunner.new(options)
+runner.run

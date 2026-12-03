@@ -1,0 +1,181 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require 'bibtex'
+require 'colorize'
+require 'fileutils'
+require 'tty-table'
+
+# Benchmark comparing dider native enrich against btac
+# Usage: ./tools/benchmark [input.bib] [--ruby-only]
+
+REPO_ROOT = File.expand_path('../..', __dir__)
+RUBY_DIR = File.expand_path('..', __dir__)
+DEFAULT_INPUT = File.join(REPO_ROOT, 'test_fixtures/benchmark_sample.bib')
+
+class BenchmarkRunner
+  def self.run(input_file = DEFAULT_INPUT, ruby_only: false)
+    new(input_file, ruby_only: ruby_only).run
+  end
+
+  def initialize(input_file, ruby_only: false)
+    @input_file = File.expand_path(input_file)
+    @ruby_only = ruby_only
+    @scratch_dir = File.join(REPO_ROOT, 'scratch')
+    FileUtils.mkdir_p(@scratch_dir)
+    @btac_out = File.join(@scratch_dir, 'btac_output.bib')
+    @ruby_out = File.join(@scratch_dir, 'ruby_output.bib')
+  end
+
+  def run
+    validate_prerequisites
+    puts "\n#{'=' * 70}"
+    title = @ruby_only ? 'BENCHMARK: dider (Ruby Fast Mode)' : 'BENCHMARK: dider vs btac (10 test entries)'
+    puts title.bold.cyan
+    puts "#{'=' * 70}\n"
+
+    time_btac = @ruby_only ? nil : run_btac
+    time_ruby = run_ruby
+
+    if @ruby_only
+      show_ruby_results(time_ruby)
+    else
+      compare_results(time_btac, time_ruby)
+    end
+  end
+
+  private
+
+  def validate_prerequisites
+    abort 'Input bib file not found.' unless File.exist?(@input_file)
+    return if @ruby_only
+
+    abort 'btac binary not found in PATH.' unless system('command -v btac >/dev/null 2>&1')
+  end
+
+  def run_btac
+    FileUtils.rm_f(@btac_out)
+    puts '==> Running btac (Python)...'.yellow
+    start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    success = system('btac', @input_file, '-o', @btac_out, '--silent')
+    duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start
+
+    abort 'btac failed to execute.' unless success && File.exist?(@btac_out)
+    puts "    btac completed in #{duration.round(2)}s\n"
+    duration
+  end
+
+  def run_ruby
+    FileUtils.rm_f(@ruby_out)
+    puts '==> Running dider enrich (Ruby, 5 threads)...'.yellow
+    start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    cmd = [
+      'bundle', 'exec', 'exe/dider', 'enrich',
+      @input_file, '-o', @ruby_out
+    ]
+    success = Dir.chdir(RUBY_DIR) { system(*cmd) }
+    duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start
+
+    abort 'dider failed.' unless success && File.exist?(@ruby_out)
+    puts "    dider completed in #{duration.round(2)}s\n"
+    duration
+  end
+
+  def show_ruby_results(time_ruby)
+    puts "\n#{'-' * 70}"
+    puts "COMPLETED IN: #{time_ruby.round(2)}s".bold.green
+    puts "#{'-' * 70}\n"
+
+    orig_bib = BibTeX.open(@input_file)
+    ruby_bib = BibTeX.open(@ruby_out)
+    keys = orig_bib.data.grep(BibTeX::Entry).map(&:key)
+
+    rows = keys.map do |k|
+      e = ruby_bib[k]
+      [
+        k,
+        e&.has_field?(:doi) ? 'YES'.green : 'NO'.red,
+        e&.has_field?(:url) ? 'YES'.green : 'NO'.red,
+        e&.has_field?(:pages) ? 'YES'.green : 'NO'.red,
+        e&.has_field?(:volume) ? 'YES'.green : 'NO'.red
+      ]
+    end
+
+    table = TTY::Table.new(header: ['Citation Key', 'DOI', 'URL', 'Pages', 'Volume'], rows: rows)
+    puts table.render(:unicode, alignment: %i[left center center center center])
+  end
+
+  def compare_results(time_btac, time_ruby)
+    puts "\n#{'-' * 70}"
+    puts 'PERFORMANCE COMPARISON'.bold
+    puts('-' * 70)
+    speedup = (time_btac / time_ruby).round(2)
+    puts "  btac time:        #{time_btac.round(2)} seconds"
+    puts "  dider time: #{time_ruby.round(2)} seconds"
+    puts "  Result:           #{"dider was #{speedup}x FASTER".green.bold}\n\n"
+
+    orig_bib = BibTeX.open(@input_file)
+    btac_bib = BibTeX.open(@btac_out)
+    ruby_bib = BibTeX.open(@ruby_out)
+    keys = orig_bib.data.grep(BibTeX::Entry).map(&:key)
+
+    render_breakdown_table(btac_bib, ruby_bib, keys)
+    render_summary_table(btac_bib, ruby_bib, keys)
+  end
+
+  def render_breakdown_table(btac_bib, ruby_bib, keys)
+    rows = keys.map do |k|
+      b = btac_bib[k]
+      r = ruby_bib[k]
+      [
+        k,
+        b&.has_field?(:doi) ? 'YES'.green : 'NO'.red,
+        r&.has_field?(:doi) ? 'YES'.green : 'NO'.red,
+        b&.has_field?(:pages) ? 'YES'.green : 'NO'.red,
+        r&.has_field?(:pages) ? 'YES'.green : 'NO'.red
+      ]
+    end
+
+    puts 'PER-ENTRY COMPLETION BREAKDOWN:'
+    table = TTY::Table.new(header: ['Citation Key', 'btac DOI', 'Ruby DOI', 'btac Pages', 'Ruby Pages'], rows: rows)
+    puts table.render(:unicode, alignment: %i[left center center center center])
+  end
+
+  def render_summary_table(btac_bib, ruby_bib, keys)
+    stats = { btac: count_fields(btac_bib, keys), ruby: count_fields(ruby_bib, keys) }
+    puts "\nQUALITY & METADATA TOTALS:"
+    summary_table = TTY::Table.new(
+      header: ['Metric', 'btac (Python)', 'dider (Ruby)'],
+      rows: [
+        ['DOIs Found', stats[:btac][:doi], stats[:ruby][:doi]],
+        ['URLs Added', stats[:btac][:url], stats[:ruby][:url]],
+        ['Pages Filled', stats[:btac][:pages], stats[:ruby][:pages]],
+        ['Volumes Filled', stats[:btac][:volume], stats[:ruby][:volume]],
+        ['Total Fields Enriched', stats[:btac][:total], stats[:ruby][:total]]
+      ]
+    )
+    puts summary_table.render(:unicode, alignment: %i[left center center])
+  end
+
+  def count_fields(bib, keys)
+    counts = { doi: 0, url: 0, pages: 0, volume: 0, total: 0 }
+    keys.each do |k|
+      entry = bib[k]
+      next unless entry
+
+      %i[doi url pages volume].each do |field|
+        if entry.has_field?(field) && !entry[field].to_s.strip.empty?
+          counts[field] += 1
+          counts[:total] += 1
+        end
+      end
+    end
+    counts
+  end
+end
+
+if __FILE__ == $PROGRAM_NAME
+  ruby_only = ARGV.delete('--ruby-only') || ARGV.delete('--skip-btac')
+  input = ARGV[0] || DEFAULT_INPUT
+  BenchmarkRunner.run(input, ruby_only: !ruby_only.nil?)
+end

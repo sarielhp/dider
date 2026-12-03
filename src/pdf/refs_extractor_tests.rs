@@ -1,0 +1,462 @@
+#[allow(unused_imports)]
+use super::*;
+
+#[test]
+fn test_references_section_boundary_detection() {
+    let doc = r#"
+1. Introduction
+Modern machine learning relies heavily on attention mechanisms.
+
+2. Related Work
+Many variants exist.
+
+References
+[1] D. E. Knuth. Literate Programming. The Computer Journal, 1984.
+[2] A. Vaswani et al. Attention is all you need. NeurIPS, 2017.
+
+Appendix A. Proofs
+Here are mathematical proofs.
+"#;
+    let sec = find_references_section(doc).expect("should find references section");
+    assert!(sec.contains("[1] D. E. Knuth"));
+    assert!(sec.contains("[2] A. Vaswani"));
+    assert!(!sec.contains("Appendix A. Proofs"));
+    assert!(!sec.contains("1. Introduction"));
+}
+
+#[test]
+fn test_references_numbered_header_and_works_cited() {
+    let doc = r#"
+Text before.
+7. References
+[1] Vaswani et al. 2017.
+"#;
+    let sec = find_references_section(doc).unwrap();
+    assert!(sec.contains("[1] Vaswani"));
+
+    let doc2 = r#"
+Works Cited
+1. Smith, J. (2020). Title.
+"#;
+    let sec2 = find_references_section(doc2).unwrap();
+    assert!(sec2.contains("1. Smith"));
+}
+
+#[test]
+fn test_segmentation_bracketed_numeric_and_alpha() {
+    let text = r#"
+[1] A. Vaswani, N. Shazeer, N. Parmar. Attention is all you need.
+In NeurIPS, 2017.
+[Knu84] Donald E. Knuth. Literate
+Programming. The Computer Journal, 1984.
+[Vas+17] A. Vaswani et al. Attention. 2017.
+"#;
+    let items = segment_reference_items(text);
+    assert_eq!(items.len(), 3);
+    assert!(items[0].starts_with("[1]"));
+    assert!(items[0].contains("Attention is all you need. In NeurIPS, 2017."));
+    assert!(items[1].starts_with("[Knu84]"));
+    assert!(items[1].contains("Literate Programming."));
+    assert!(items[2].starts_with("[Vas+17]"));
+}
+
+#[test]
+fn test_segmentation_numbered_dot() {
+    let text = r#"
+1. Knuth, D. E. (1984). Literate Programming.
+   The Computer Journal, 27(2), 97-111.
+2. Vaswani, A., et al. (2017). Attention is all you need.
+   Advances in NIPS, 30.
+"#;
+    let items = segment_reference_items(text);
+    assert_eq!(items.len(), 2);
+    assert!(items[0].starts_with("1. Knuth"));
+    assert!(items[1].starts_with("2. Vaswani"));
+}
+
+#[test]
+fn test_segmentation_numbered_with_ocr_commas() {
+    let text = r#"
+2. V. Barnett, The ordering of multivariate data, 1976.
+3, J. L. Bentley, Decomposable searching problems, 1979.
+4. J. L. Bentley, Divide and conquer, 1978.
+"#;
+    let items = segment_reference_items(text);
+    assert_eq!(items.len(), 3);
+    assert!(items[0].starts_with("2. V. Barnett"));
+    assert!(items[1].starts_with("3, J. L. Bentley"));
+    assert!(items[2].starts_with("4. J. L. Bentley"));
+}
+
+#[test]
+fn test_segmentation_hanging_indent() {
+    let text = r#"
+Knuth, D. E. (1984). Literate programming.
+  The Computer Journal, 27(2), 97-111.
+Vaswani, A. (2017). Attention is all you need.
+  NeurIPS, 30.
+"#;
+    let items = segment_reference_items(text);
+    assert_eq!(items.len(), 2);
+    assert!(items[0].starts_with("Knuth, D. E."));
+    assert!(items[1].starts_with("Vaswani, A."));
+}
+
+#[test]
+fn test_clean_and_unwrap_hyphenation() {
+    let raw = "A. Vaswani et al. Transfor-\n  mers in modern natural language pro-\ncessing. 2017.";
+    let cleaned = clean_and_unwrap_reference(raw);
+    assert_eq!(
+        cleaned,
+        "A. Vaswani et al. Transformers in modern natural language processing. 2017."
+    );
+}
+
+#[tokio::test]
+#[ignore = "tier3"]
+async fn test_pdf_digital_references_extraction_live() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let tex_file = temp_dir.path().join("paper.tex");
+    let tex_content = r#"
+\documentclass{article}
+\begin{document}
+Introduction to quantum computation and cryptography.
+\section*{References}
+[1] D. E. Knuth. Literate Programming. The Computer Journal, 1984.
+[2] A. Vaswani et al. Attention is all you need. NeurIPS, 2017.
+\end{document}
+"#;
+    std::fs::write(&tex_file, tex_content).unwrap();
+
+    let status = std::process::Command::new("pdflatex")
+        .current_dir(temp_dir.path())
+        .args(["-interaction=nonstopmode", "paper.tex"])
+        .status();
+
+    if let Ok(st) = status
+        && st.success()
+    {
+        let pdf_path = temp_dir.path().join("paper.pdf");
+        assert!(pdf_path.exists());
+        let refs = extract_references(&pdf_path, true, false).await.unwrap();
+        assert_eq!(refs.len(), 2);
+        assert!(refs[0].contains("Knuth"));
+        assert!(refs[1].contains("Vaswani"));
+    }
+}
+
+#[test]
+fn test_is_plausible_reference_accepts_valid_citations() {
+    assert!(is_plausible_reference(
+        "[1] D. E. Knuth. Literate Programming. The Computer Journal, 1984."
+    ));
+    assert!(is_plausible_reference(
+        "Vaswani, A., et al. (2017). Attention is all you need. NeurIPS, 30."
+    ));
+    assert!(is_plausible_reference(
+        "C. E. Shannon. A Mathematical Theory of Communication. Bell System Technical Journal, 1948."
+    ));
+}
+
+#[test]
+fn test_is_plausible_reference_rejects_math_formulas_and_proofs() {
+    // Shannon 1948 equations / proofs
+    let formula1 = "P(x) = \\sum_{y} P(x, y); H(X) = - \\sum P(x) \\log P(x);";
+    assert!(!is_plausible_reference(formula1));
+
+    let formula2 = "where \\int_{-\\infty}^{\\infty} f(x) dx = 1 and \\lambda \\ge 0;";
+    assert!(!is_plausible_reference(formula2));
+
+    let formula3 = "\\sum_{i=1}^{n} p_i = 1; \\quad \\lim_{n \\to \\infty} \\frac{1}{n} = 0;";
+    assert!(!is_plausible_reference(formula3));
+}
+
+#[test]
+fn test_is_plausible_reference_rejects_junk_lacking_tokens() {
+    // Lacks 4-digit year and author / citation tokens
+    assert!(!is_plausible_reference(
+        "Just some general text in the appendix section."
+    ));
+    assert!(!is_plausible_reference(
+        "Page 45 of document without reference header."
+    ));
+}
+
+#[test]
+fn test_is_ambiguous_reference_set() {
+    assert!(is_ambiguous_reference_set(&[]));
+    assert!(is_ambiguous_reference_set(&[
+        "Single short line".to_string()
+    ]));
+    assert!(!is_ambiguous_reference_set(&[
+        "[1] D. E. Knuth. Literate Programming. The Computer Journal, 1984.".to_string(),
+        "[2] A. Vaswani et al. Attention is all you need. NeurIPS, 2017.".to_string(),
+        "[3] C. E. Shannon. Communication theory. Bell System Tech J, 1948.".to_string(),
+    ]));
+}
+
+#[test]
+fn test_segmentation_single_letter_and_corrupt_brackets() {
+    let text = r#"
+[C] S. A. Cook. The complexity of theorem-proving procedures. STOC, 1971.
+[E] J. Edmonds. Paths, trees and flowers. Canad. J. Math., 1965.
+[HI F. Harary. Graph Theory. Addison-Wesley, 1970.
+ILl J. M. Lewis. Maximum subgraph problem. STOC, 1978.
+IS] T. J. Schaefer. Complexity of satisfiability. STOC, 1978.
+"#;
+    let items = segment_reference_items(text);
+    assert_eq!(items.len(), 5);
+    assert!(items[0].contains("Cook"));
+    assert!(items[1].contains("Edmonds"));
+    assert!(items[2].contains("Harary"));
+    assert!(items[3].contains("Lewis"));
+    assert!(items[4].contains("Schaefer"));
+}
+
+#[test]
+fn test_fuzzy_references_header_and_tail_termination() {
+    let text = r#"
+Some earlier section of the paper.
+REFF&ENCES
+1. C. E. Kim. Cellular convexity. IEEE PAMI, 1981.
+2. M. Minsky and S. Papert. Perceptrons. MIT Press, 1968.
+Author's address:
+J. Sklansky, UC Irvine, CA.
+"#;
+    let items = extract_items_from_text(text);
+    assert_eq!(items.len(), 2);
+    assert!(items[0].contains("C. E. Kim"));
+    assert!(items[1].contains("Minsky"));
+    assert!(!items.iter().any(|i| i.contains("Irvine")));
+}
+
+#[tokio::test]
+async fn test_extract_tail_ocr_fallback_caching() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let pdf_file = temp.path().join("dummy_tail_ocr.pdf");
+    std::fs::write(&pdf_file, b"%PDF-1.4 dummy pdf for tail ocr").unwrap();
+
+    let hash = crate::fs_utils::sha256_file(&pdf_file).unwrap();
+    let cached_text =
+        "[1] J. Doe. Paper Title. Nature, 2020.\n[2] B. Smith. Book Title. MIT Press, 2021.\n";
+    let cache_key = format!("{}:tail_refs", hash);
+
+    crate::http_cache::global_cache()
+        .set_ocr(&cache_key, 2, cached_text)
+        .unwrap();
+
+    crate::transport::set_global_no_cache(false);
+
+    let res = extract_tail_ocr_fallback(&pdf_file, true).await.unwrap();
+    assert_eq!(res, cached_text);
+
+    crate::transport::set_global_no_cache(true);
+    let res_bypass = extract_tail_ocr_fallback(&pdf_file, true).await;
+    assert!(res_bypass.is_err());
+
+    crate::transport::set_global_no_cache(!crate::config::Config::load().enable_cache);
+}
+
+#[tokio::test]
+async fn test_scoped_ocr_cache_keys_page1_and_tail_refs_independence() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let pdf_file = temp.path().join("dummy_scoped_independence.pdf");
+    std::fs::write(&pdf_file, b"%PDF-1.4 dummy scoped pdf").unwrap();
+
+    let hash = crate::fs_utils::sha256_file(&pdf_file).unwrap();
+    let page1_text = "Title: Scanned Paper Title\nAuthor: First Author\n";
+    let tail_refs_text = "[1] Reference A. 2020.\n[2] Reference B. 2021.\n";
+
+    let page1_key = format!("{}:page1", hash);
+    let tail_key = format!("{}:tail_refs", hash);
+
+    crate::http_cache::global_cache()
+        .set_ocr(&page1_key, 1, page1_text)
+        .unwrap();
+    crate::http_cache::global_cache()
+        .set_ocr(&tail_key, 2, tail_refs_text)
+        .unwrap();
+
+    crate::transport::set_global_no_cache(false);
+
+    let res_page1 = crate::pdf_extractor::extract_scanned_pdf(&pdf_file, true)
+        .await
+        .unwrap();
+    let res_tail = extract_tail_ocr_fallback(&pdf_file, true).await.unwrap();
+
+    assert_eq!(res_page1.text, page1_text);
+    assert_eq!(res_tail, tail_refs_text);
+    assert_ne!(res_page1.text, res_tail);
+
+    crate::transport::set_global_no_cache(!crate::config::Config::load().enable_cache);
+}
+
+#[test]
+fn test_references_header_preceded_by_column_text() {
+    let text = "Previous line in column 1.\n...point of intersec- References\n[1] A. Vaswani et al. Attention is all you need. 2017.\n[2] D. E. Knuth. Literate Programming. 1984.\n";
+    let sec = find_references_section(text).expect("should find references section");
+    assert!(sec.starts_with("[1] A. Vaswani"));
+    assert!(sec.contains("[2] D. E. Knuth"));
+    assert!(!sec.contains("point of intersec"));
+}
+
+#[test]
+fn test_first_header_in_tail_cluster_selection() {
+    let p1 = "Content of document before bibliography...\n".repeat(50);
+    let p235_header = "\nBIBLIOGRAPHY\n[1] Author A. Title A. 1980.\n";
+    let p236_running = "\n236 Bibliography\n[2] Author B. Title B. 1981.\n";
+    let doc = format!("{}{}{}", p1, p235_header, p236_running);
+
+    let sec = find_references_section(&doc).expect("should find bibliography section");
+    assert!(sec.contains("[1] Author A"));
+    assert!(sec.contains("[2] Author B"));
+}
+
+#[test]
+fn test_hanging_indent_does_not_split_publisher_or_venue() {
+    let text = r#"
+Tarjan, R. E. (1983).
+Data Structures and Network Algorithms.
+Cambridge Univ Press.
+Yao, A. C. (1979).
+Should tables be sorted?
+Commun. ACM 22:560-570.
+Alexandroff, P. (1935).
+Topologie, vol. 1.
+Translated H. Popova.
+"#;
+    let items = segment_reference_items(text);
+    assert_eq!(items.len(), 3);
+    assert!(items[0].contains("Tarjan, R. E."));
+    assert!(items[0].contains("Cambridge Univ Press."));
+    assert!(items[1].contains("Yao, A. C."));
+    assert!(items[1].contains("Commun. ACM 22:560-570."));
+    assert!(items[2].contains("Alexandroff, P."));
+    assert!(items[2].contains("Translated H. Popova."));
+}
+
+#[test]
+fn test_deinterlace_text_lines() {
+    let raw = "[16] LAZARD, M. Sur les groupes...   [32] TURK, J. Multiplicative properties...\n[18] LEHMER, D. H. Factorization...   [34] WAGSTAFF, S. S. Divisors...\n";
+    let deinterlaced = deinterlace_text_lines(raw);
+    let lines: Vec<&str> = deinterlaced.lines().collect();
+    assert_eq!(lines.len(), 4);
+    assert!(lines[0].starts_with("[16] LAZARD"));
+    assert!(lines[1].starts_with("[18] LEHMER"));
+    assert!(lines[2].starts_with("[32] TURK"));
+    assert!(lines[3].starts_with("[34] WAGSTAFF"));
+}
+
+#[tokio::test]
+async fn test_extract_references_0041_layout_multicolumn() {
+    let path = std::path::Path::new("examples/pdfs/0041.pdf");
+    if !path.exists() {
+        return;
+    }
+    let items = extract_references(path, true, false).await.unwrap();
+    assert_eq!(items.len(), 16);
+}
+
+#[tokio::test]
+async fn test_extract_references_0042() {
+    let path = std::path::Path::new("examples/pdfs/0042.pdf");
+    if !path.exists() {
+        return;
+    }
+    let items = extract_references(path, true, false).await.unwrap();
+    println!("0042 items count: {}", items.len());
+    for (i, it) in items.iter().enumerate() {
+        println!("  [{}] {}", i + 1, it);
+    }
+    let s = "\x0c34                                   ROBERT        E. J A M 1 S O N";
+    println!("is_running_header: {}", is_running_header(s));
+    println!(
+        "RUNNING_HEADER_RE: {}",
+        RUNNING_HEADER_RE.is_match(s.trim())
+    );
+    assert_eq!(items.len(), 14);
+    assert!(!items[11].ends_with("ROBERT"));
+}
+
+#[tokio::test]
+async fn test_extract_references_0046() {
+    let path = std::path::Path::new("examples/pdfs/0046.pdf");
+    if !path.exists() {
+        return;
+    }
+    let items = extract_references(path, true, false).await.unwrap();
+    assert_eq!(items.len(), 7);
+}
+
+#[tokio::test]
+async fn test_extract_references_0047() {
+    let path = std::path::Path::new("examples/pdfs/0047.pdf");
+    if !path.exists() {
+        return;
+    }
+    let items = extract_references(path, true, false).await.unwrap();
+    println!("0047 items count: {}", items.len());
+    for (i, it) in items.iter().enumerate() {
+        println!("  [{}] {}", i + 1, it);
+    }
+    assert!(items.len() >= 13);
+}
+
+#[tokio::test]
+async fn test_extract_references_0048() {
+    let path = std::path::Path::new("examples/pdfs/0048.pdf");
+    if !path.exists() {
+        return;
+    }
+    let items = extract_references(path, true, false).await.unwrap();
+    assert_eq!(items.len(), 37);
+}
+
+#[tokio::test]
+async fn test_extract_references_0044() {
+    let path = std::path::Path::new("examples/pdfs/0044.pdf");
+    if !path.exists() {
+        return;
+    }
+    let items = extract_references(path, true, false).await.unwrap();
+    assert_eq!(items.len(), 21);
+}
+
+#[tokio::test]
+async fn test_extract_references_0049() {
+    let path = std::path::Path::new("examples/pdfs/0049.pdf");
+    if !path.exists() {
+        return;
+    }
+    let items = extract_references(path, true, false).await.unwrap();
+    assert_eq!(items.len(), 11);
+}
+
+#[tokio::test]
+async fn test_extract_references_0050() {
+    let path = std::path::Path::new("examples/pdfs/0050.pdf");
+    if !path.exists() {
+        return;
+    }
+    let items = extract_references(path, true, false).await.unwrap();
+    println!("0050 items count: {}", items.len());
+    for (i, it) in items.iter().enumerate() {
+        println!("  [{}] {}", i + 1, it);
+    }
+    assert!(items.len() >= 24);
+}
+
+#[tokio::test]
+async fn test_extract_references_0003() {
+    let path = std::path::Path::new("examples/pdfs/0003.pdf");
+    if !path.exists() {
+        return;
+    }
+    let items = extract_references(path, true, false).await.unwrap();
+    println!("0003 items count: {}", items.len());
+    for (i, it) in items.iter().enumerate() {
+        println!("  [{}] {}", i + 1, it);
+    }
+}

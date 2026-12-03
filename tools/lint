@@ -1,0 +1,18 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require_relative 'tooling'
+
+HELP = <<~TEXT
+  Usage: tools/lint
+
+  Run the static checks (Language.lint) without changing the tree.
+
+  Options:
+    -h, --help  Show this help; nothing is run.
+TEXT
+
+Tooling.entry(HELP) do
+  abort 'Usage: tools/lint' unless ARGV.empty?
+  Language.lint
+end

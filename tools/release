@@ -1,0 +1,24 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require_relative 'tooling'
+
+HELP = <<~TEXT
+  Usage: tools/release [--no-install] <message>
+
+  Commit the pending work as <message> (tools/commit), bump and publish
+  (tools/bump), then install (tools/install). An interrupted bump is finished
+  with tools/bump --resume, or dropped with tools/bump --abandon when nothing
+  was published.
+
+  Options:
+    --no-install  Skip the installation; the release is still published.
+    -h, --help    Show this help; nothing is run.
+TEXT
+
+Tooling.entry(HELP) do
+  install_requested = ARGV.first != '--no-install'
+  ARGV.shift unless install_requested
+  abort 'Usage: tools/release [--no-install] <message>' unless ARGV.length == 1
+  Tooling.release(Tooling.commit_message(ARGV.first), install_requested)
+end

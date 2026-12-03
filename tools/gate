@@ -1,0 +1,22 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require_relative 'tooling'
+
+HELP = <<~TEXT
+  Usage: tools/gate [--fast|--medium|--full]
+
+  Check the tree without changing it.
+
+  Options:
+    --fast      Default: the fast checks.
+    --medium    Adds the medium checks, within MEDIUM_BUDGET seconds.
+    --full      The release gate: adds the tests and FULL_CHECKS.
+    -h, --help  Show this help; nothing is run.
+TEXT
+
+Tooling.entry(HELP) do
+  valid = ARGV.empty? || [%w[--fast], %w[--medium], %w[--full]].include?(ARGV)
+  abort 'Usage: tools/gate [--fast|--medium|--full]' unless valid
+  Tooling.gate(ARGV.empty? ? 'fast' : ARGV.first.delete_prefix('--'))
+end

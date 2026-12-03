@@ -1,0 +1,32 @@
+[package]
+name = "dider"
+version = "0.2.37"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+anyhow = "1.0.104"
+base64 = "0.22"
+biblatex = "0.12.0"
+clap = { version = "4.6.6", features = ["derive", "env"] }
+jiff = "0.2"
+
+colored = "3.1.1"
+comfy-table = "8.0.0"
+dirs = "6.0.0"
+flate2 = "1.0"
+fs2 = "0.4"
+nom-bibtex = "0.6.0"
+quick-xml = "0.42"
+regex = "1.13.1"
+reqwest = { version = "0.13.4", features = ["json"] }
+rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+strsim = "0.11.1"
+tempfile = "3.16"
+tokio = { version = "1.53.1", features = ["full"] }
+toml = "1.1.5"
+unicode-normalization = "0.1.25"
+roxmltree = "0.19.0"
+sha2 = "0.10"

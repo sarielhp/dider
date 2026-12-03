@@ -1,0 +1,45 @@
+# Bundler & dependencies
+.bundle/
+**/vendor/
+dump.text
+
+# Gem builds & packages
+*.gem
+/pkg/
+
+# YARD documentation cache
+.yardoc/
+/_yardoc/
+
+# Test & coverage artifacts
+/coverage/
+/spec/reports/
+.rspec_status
+
+# Runtime & tool artifacts
+.fix_bibliography
+*.bak
+/scratch/
+/junk/
+
+# Environment & editor temporary files
+.DS_Store
+*~
+*.swp
+# Rust / Cargo build artifacts
+/target/
+
+# Sandbox configurations
+/.bws/
+
+# Review cycle logs
+/reviews/logs/
+/reviews/*.log
+
+# Example PDFs and batch testing
+/examples/pdfs/
+/examples/reports/
+pdfs/
+
+# Review cycle artifacts
+reviews/archive/
