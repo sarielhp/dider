@@ -82,6 +82,15 @@ pub fn dblp_db_path() -> PathBuf {
 }
 
 pub fn dblp_status() -> anyhow::Result<DblpStatus> {
+    if crate::config::is_nocfg() {
+        return Ok(DblpStatus {
+            exists: false,
+            path: dblp_db_path(),
+            record_count: 0,
+            file_size_bytes: 0,
+            last_modified: None,
+        });
+    }
     dblp_status_at(&dblp_db_path())
 }
 
@@ -635,6 +644,9 @@ pub fn query_local_dblp(
     author: Option<&str>,
     limit: usize,
 ) -> anyhow::Result<Vec<Candidate>> {
+    if crate::config::is_nocfg() {
+        return Ok(Vec::new());
+    }
     let mut cache = DBLP_CONN_CACHE
         .lock()
         .map_err(|e| anyhow::anyhow!("DBLP connection cache poisoned: {e}"))?;
@@ -887,6 +899,10 @@ async fn download_and_index(url: &str, target_db: &Path) -> anyhow::Result<usize
 pub async fn handle_cli_action(action: crate::commands::config::DblpAction) -> anyhow::Result<()> {
     match action {
         crate::commands::config::DblpAction::Install { dump } => {
+            anyhow::ensure!(
+                !crate::config::is_nocfg(),
+                "cannot modify local DBLP database while --nocfg is active"
+            );
             install_dblp(dump.as_deref(), None).await?;
         }
         crate::commands::config::DblpAction::Status => {
@@ -894,6 +910,10 @@ pub async fn handle_cli_action(action: crate::commands::config::DblpAction) -> a
             print_status(&status);
         }
         crate::commands::config::DblpAction::Remove => {
+            anyhow::ensure!(
+                !crate::config::is_nocfg(),
+                "cannot modify local DBLP database while --nocfg is active"
+            );
             let path = dblp_db_path();
             if dblp_remove()? {
                 println!(

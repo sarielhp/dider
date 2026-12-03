@@ -68,6 +68,9 @@ pub struct Cli {
     )]
     pub refresh_cache: bool,
 
+    #[arg(long = "nocfg", help = "Ignore config, AI keys, and local DBLP")]
+    pub nocfg: bool,
+
     #[command(subcommand)]
     pub command: Option<Commands>,
 }
@@ -149,6 +152,10 @@ pub async fn run_cli_with_args(raw_args: &[String]) -> anyhow::Result<()> {
         return Ok(());
     }
 
+    crate::config::set_nocfg(cli.nocfg);
+    if cli.nocfg {
+        crate::transport::set_global_policy(crate::transport::RequestPolicy::default());
+    }
     if cli.cache {
         crate::transport::set_global_no_cache(false);
     }
@@ -195,11 +202,29 @@ pub fn run_examples_from_args(args: &[String]) {
     }
 }
 
+fn command_start_index(raw_args: &[String]) -> usize {
+    let mut i = 1;
+    while i < raw_args.len() {
+        let arg = raw_args[i].as_str();
+        if arg == "--parser" {
+            i += 2;
+            continue;
+        }
+        if arg.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        return i;
+    }
+    raw_args.len()
+}
+
 pub fn preprocess_args(raw_args: &[String]) -> Vec<String> {
     if raw_args.len() < 3 {
         return raw_args.to_vec();
     }
 
+    let cmd_idx = command_start_index(raw_args);
     let mut new_args = Vec::with_capacity(raw_args.len() + 1);
     new_args.push(raw_args[0].clone());
 
@@ -209,18 +234,18 @@ pub fn preprocess_args(raw_args: &[String]) -> Vec<String> {
         new_args.push(curr.clone());
 
         // Only a token in the subcommand slot may receive a default
-        // subcommand: `enrich` directly after the binary, `format` directly
-        // after a leading `bibfile`. A positional that merely equals one of
-        // these words (e.g. `bibfile find enrich`) must pass through intact.
-        let in_subcommand_slot = (curr == "enrich" && i == 1)
-            || (curr == "format" && i == 2 && raw_args[1] == "bibfile");
+        // subcommand: `enrich` directly after the binary (or leading flags),
+        // `format` directly after a leading `bibfile`. A positional that merely
+        // equals one of these words (e.g. `bibfile find enrich`) passes through.
+        let in_subcommand_slot = (curr == "enrich" && i == cmd_idx)
+            || (curr == "format" && i == cmd_idx + 1 && raw_args[cmd_idx] == "bibfile");
         if in_subcommand_slot && i + 1 < raw_args.len() {
             let next = &raw_args[i + 1];
             if should_insert_default_subcmd(curr, next) {
                 let sub = if curr == "format" { "file" } else { "metadata" };
                 new_args.push(sub.to_string());
             }
-        } else if (curr == "bibfile") && i + 3 < raw_args.len() {
+        } else if curr == "bibfile" && i == cmd_idx && i + 3 < raw_args.len() {
             let subcmd = &raw_args[i + 3];
             let accepts_file = matches!(subcmd.as_str(), "add" | "find" | "stats" | "merge");
             if (raw_args[i + 1] == "-f" || raw_args[i + 1] == "--file")

@@ -458,6 +458,9 @@ async fn parse_reference_items(
 }
 
 fn try_match_local_dblp(parsed: &ParsedReference) -> Option<(Candidate, BibEntry)> {
+    if crate::config::is_nocfg() {
+        return None;
+    }
     let title = parsed.title.as_deref()?;
     if !crate::resolvers::is_plausible_title(title) {
         return None;

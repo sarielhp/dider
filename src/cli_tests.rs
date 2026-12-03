@@ -1081,3 +1081,38 @@ fn test_extended_help_flag() {
     let find_res = parse_cli(&["dider", "bibfile", "find", "--", "--help"]);
     assert!(find_res.is_ok());
 }
+
+#[test]
+fn test_nocfg_flag_and_preprocess_args() {
+    let stats_cli = parse_cli(&["dider", "--nocfg", "bibfile", "stats"]).expect("nocfg stats");
+    assert!(stats_cli.nocfg);
+
+    let enrich_cli = parse_cli(&["dider", "--nocfg", "enrich", "paper.bib"]).expect("nocfg enrich");
+    assert!(enrich_cli.nocfg);
+    assert!(matches!(
+        enrich_cli.command,
+        Some(Commands::Enrich {
+            action: commands::enrich::EnrichAction::Metadata { .. }
+        })
+    ));
+
+    let fmt_cli =
+        parse_cli(&["dider", "--nocfg", "bibfile", "format", "paper.bib"]).expect("nocfg format");
+    assert!(fmt_cli.nocfg);
+    assert!(matches!(
+        fmt_cli.command,
+        Some(Commands::Bibfile {
+            action: commands::bib::BibAction::Format { .. }
+        })
+    ));
+
+    let file_first_cli = parse_cli(&["dider", "--nocfg", "bibfile", "-f", "my.bib", "stats"])
+        .expect("nocfg -f stats");
+    assert!(file_first_cli.nocfg);
+    assert!(matches!(
+        file_first_cli.command,
+        Some(Commands::Bibfile {
+            action: commands::bib::BibAction::Stats { .. }
+        })
+    ));
+}

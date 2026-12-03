@@ -3,6 +3,17 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static NOCFG_MODE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_nocfg(nocfg: bool) {
+    NOCFG_MODE.store(nocfg, Ordering::SeqCst);
+}
+
+pub fn is_nocfg() -> bool {
+    NOCFG_MODE.load(Ordering::SeqCst)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Config {
@@ -157,6 +168,9 @@ impl Config {
     }
 
     pub fn exists() -> bool {
+        if is_nocfg() {
+            return false;
+        }
         Self::config_file().exists()
     }
 
@@ -185,6 +199,12 @@ impl Config {
     }
 
     pub fn load_global_strictly() -> anyhow::Result<Self> {
+        if is_nocfg() {
+            return Ok(Self {
+                enable_ai: false,
+                ..Self::default()
+            });
+        }
         let file = Self::config_file();
         if !file.exists() {
             let json_fallback = Self::config_dir().join("config.json");
@@ -215,15 +235,25 @@ impl Config {
     }
 
     fn apply_local_or_discovered_layer(&mut self) -> anyhow::Result<()> {
-        if let Some(local_path) = Self::find_local_config_file()
+        let cwd = std::env::current_dir().ok();
+        self.apply_local_or_discovered_layer_in(cwd.as_deref())
+    }
+
+    pub(crate) fn apply_local_or_discovered_layer_in(
+        &mut self,
+        dir: Option<&Path>,
+    ) -> anyhow::Result<()> {
+        if !is_nocfg()
+            && let Some(d) = dir
+            && let Some(local_path) = Self::find_local_config_file_from(d)
             && let Ok(local_config) = Self::load_local_config(&local_path)
         {
             self.apply_local_config(local_config, &local_path);
             return Ok(());
         }
         if self.main_bib.is_empty()
-            && let Ok(cwd) = std::env::current_dir()
-            && let Some(single_bib) = Self::discover_single_bib_file(&cwd)
+            && let Some(d) = dir
+            && let Some(single_bib) = Self::discover_single_bib_file(d)
         {
             self.main_bib = single_bib.to_string_lossy().to_string();
         }
@@ -280,6 +310,9 @@ impl Config {
     }
 
     pub fn find_local_config_file() -> Option<PathBuf> {
+        if is_nocfg() {
+            return None;
+        }
         let cwd = std::env::current_dir().ok()?;
         Self::find_local_config_file_from(&cwd)
     }
@@ -390,6 +423,10 @@ impl Config {
     /// instead of being stored as inert extras. Paths get `~/` expanded;
     /// relative paths stay relative to the project directory.
     pub fn set_local(key: &str, value: &str, project_dir: &Path) -> anyhow::Result<PathBuf> {
+        anyhow::ensure!(
+            !is_nocfg(),
+            "cannot modify configuration while --nocfg is active"
+        );
         let canonical = canonical_config_key(key)
             .ok_or_else(|| anyhow::anyhow!("Unknown configuration key: '{key}'."))?;
         let file = project_dir
@@ -432,6 +469,10 @@ impl Config {
     }
 
     pub fn save(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !is_nocfg(),
+            "cannot modify configuration while --nocfg is active"
+        );
         let dir = Self::config_dir();
         fs::create_dir_all(&dir)?;
         let file = Self::config_file();
@@ -482,6 +523,10 @@ impl Config {
     }
 
     pub fn set(key: &str, value: &str) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            !is_nocfg(),
+            "cannot modify configuration while --nocfg is active"
+        );
         let file = Self::config_file();
         let _lock = crate::fs_utils::lock_file_exclusive(&file)?;
         let mut config = Self::load_strictly()?;
@@ -515,6 +560,9 @@ impl Config {
     }
 
     pub fn gemini_api_key_resolved() -> Option<String> {
+        if is_nocfg() {
+            return None;
+        }
         if let Ok(key) = std::env::var("GEMINI_API_KEY") {
             let key = key.trim();
             if !key.is_empty() {
@@ -549,6 +597,9 @@ impl Config {
     }
 
     pub fn ai_enabled() -> bool {
+        if is_nocfg() {
+            return false;
+        }
         Self::load().enable_ai && Self::gemini_api_key_resolved().is_some()
     }
 
@@ -678,6 +729,27 @@ impl Drop for TestEnvGuard {
                 std::env::remove_var(self.key);
             }
         }
+    }
+}
+
+#[cfg(test)]
+pub struct TestNocfgGuard {
+    previous: bool,
+}
+
+#[cfg(test)]
+impl TestNocfgGuard {
+    pub fn set(nocfg: bool) -> Self {
+        let previous = is_nocfg();
+        set_nocfg(nocfg);
+        Self { previous }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestNocfgGuard {
+    fn drop(&mut self) {
+        set_nocfg(self.previous);
     }
 }
 

@@ -270,7 +270,7 @@ pub async fn run_metadata_pipeline(
         let active = parse_tiers(&t)?;
         tier1_enabled = active.contains(&1);
         ws = active.contains(&2);
-        ai_enabled = active.contains(&3);
+        ai_enabled = active.contains(&3) && !crate::config::is_nocfg();
     }
 
     let src_list = if tier1_enabled {

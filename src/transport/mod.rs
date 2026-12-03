@@ -280,10 +280,11 @@ pub struct RequestPolicy {
 
 impl Default for RequestPolicy {
     fn default() -> Self {
+        let nocfg = crate::config::is_nocfg();
         let enable_cache = crate::config::Config::load().enable_cache;
         Self {
             offline: false,
-            allow_ai: true,
+            allow_ai: !nocfg,
             allow_web_search: true,
             cache_only: false,
             no_cache: !enable_cache,

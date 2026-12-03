@@ -216,6 +216,48 @@ async fn test_dblp_resolver_offline_fallback() {
 }
 
 #[tokio::test]
+async fn test_nocfg_disables_local_dblp_queries_and_status() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let db_path = temp_dir.path().join("nocfg.db");
+    let mut conn = open_or_create_db(&db_path).unwrap();
+
+    let row = DblpRow {
+        key: "journals/corr/abs-1706-03762".to_string(),
+        title: "Attention Is All You Need".to_string(),
+        authors: "Ashish Vaswani and Noam Shazeer".to_string(),
+        year: "2017".to_string(),
+        venue: "CoRR".to_string(),
+        entry_type: "article".to_string(),
+        doi: "10.48550/arXiv.1706.03762".to_string(),
+        url: "https://dblp.org/rec/journals/corr/abs-1706-03762".to_string(),
+        publisher: "".to_string(),
+        isbn: "".to_string(),
+    };
+    commit_batch(&mut conn, &[row]).unwrap();
+
+    let _lock = crate::config::TEST_ENV_MUTEX.lock().await;
+    let _env = crate::config::TestEnvGuard::set("DIDER_DBLP_DB", &db_path);
+    let _nocfg = crate::config::TestNocfgGuard::set(true);
+
+    let local_hits =
+        query_local_dblp(&db_path, "Attention Is All You Need", Some("Vaswani"), 10).unwrap();
+    assert!(local_hits.is_empty());
+    assert!(!dblp_status().unwrap().exists);
+
+    let mut entry = BibEntry::new("vaswani2017", "article");
+    entry
+        .fields
+        .insert("title".to_string(), "Attention is all you need".to_string());
+    entry
+        .fields
+        .insert("author".to_string(), "Vaswani".to_string());
+    assert!(
+        crate::resolvers::DblpResolver::resolve_local(&entry, "Attention is all you need")
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn test_download_dblp_dump_atomic_success() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

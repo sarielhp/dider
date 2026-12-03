@@ -520,6 +520,9 @@ impl DblpResolver {
     }
 
     fn resolve_local(entry: &BibEntry, title: &str) -> Vec<Candidate> {
+        if crate::config::is_nocfg() {
+            return Vec::new();
+        }
         let db_path = crate::dblp_local::dblp_db_path();
         let author = entry.fields.get("author").map(|s| s.as_str());
         crate::dblp_local::query_local_dblp(&db_path, title, author, 10).unwrap_or_default()

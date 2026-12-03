@@ -216,6 +216,10 @@ fn expand_path(path: &str) -> String {
 }
 
 fn show_config() -> anyhow::Result<()> {
+    if crate::config::is_nocfg() {
+        println!("--nocfg is active: ignoring configuration files, AI keys, and local DBLP.");
+        return Ok(());
+    }
     if !Config::exists() && Config::find_local_config_file().is_none() {
         println!("Configuration file does not exist. Run \"dider config init\".");
         return Ok(());

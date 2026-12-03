@@ -352,3 +352,54 @@ fn test_set_local_expands_tilde_and_keeps_relative_paths() {
         home.join("y.bib").to_string_lossy()
     );
 }
+
+#[test]
+fn test_nocfg_blocks_configs_and_ai_keys_but_keeps_single_bib() {
+    let _guard = TEST_ENV_MUTEX.blocking_lock();
+    let global_dir = tempfile::tempdir().unwrap();
+    let project_dir = tempfile::tempdir().unwrap();
+
+    fs::write(
+        global_dir.path().join("config.toml"),
+        r#"
+main_bib = "/tmp/global.bib"
+shortcuts_bib = "/tmp/shortcuts.bib"
+gemini_api_key = "AIzaGlobalConfigKey"
+enable_ai = true
+enable_cache = true
+key_style = "alpha"
+"#,
+    )
+    .unwrap();
+    let local_cfg = LocalConfig {
+        main_bib: Some("ignored_local.bib".to_string()),
+        ..Default::default()
+    };
+    Config::save_local_config(project_dir.path(), &local_cfg).unwrap();
+    let single_bib = project_dir.path().join("only.bib");
+    fs::write(&single_bib, "@article{k, title={T}}").unwrap();
+
+    let _cfg_env = TestEnvGuard::set("DIDER_CONFIG_DIR", global_dir.path());
+    let _gem_env = TestEnvGuard::set("GEMINI_API_KEY", "AIzaEnvKey");
+    let _goog_env = TestEnvGuard::set("GOOGLE_API_KEY", "AIzaGoogleEnvKey");
+    let _nocfg = TestNocfgGuard::set(true);
+
+    assert!(!Config::exists());
+    assert!(Config::find_local_config_file().is_none());
+    assert_eq!(Config::gemini_api_key_resolved(), None);
+    assert!(!Config::ai_enabled());
+
+    let mut cfg = Config::load_global_strictly().unwrap();
+    cfg.apply_local_or_discovered_layer_in(Some(project_dir.path()))
+        .unwrap();
+    assert!(!cfg.enable_ai);
+    assert!(!cfg.enable_cache);
+    assert!(cfg.shortcuts_bib.is_empty());
+    assert!(cfg.gemini_api_key.is_empty());
+    assert_eq!(cfg.key_style, "specs");
+    assert_eq!(cfg.main_bib, single_bib.to_string_lossy());
+
+    assert!(Config::set("key_style", "alpha").is_err());
+    assert!(Config::set_local("key_style", "alpha", project_dir.path()).is_err());
+    assert!(Config::default().save().is_err());
+}

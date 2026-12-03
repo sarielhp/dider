@@ -3,6 +3,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub async fn run() -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !crate::config::is_nocfg(),
+        "cannot initialize configuration while --nocfg is active"
+    );
     println!("Initializing dider environment...\n");
     check_system_binaries();
     init_config()?;
