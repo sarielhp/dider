@@ -226,13 +226,7 @@ pub fn run_format_file_dest(
             path: out_file,
             no_backup,
         } => {
-            let raw_out = Path::new(&out_file);
-            if let Some(parent) = raw_out.parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent)?;
-            }
-            let out_target = crate::fs_utils::resolved_write_target(raw_out)?;
+            let out_target = crate::fs_utils::prepare_output_target(Path::new(&out_file))?;
             if !no_backup {
                 crate::fs_utils::backup_before_rewrite(&out_target, formatted.as_bytes())?;
             }

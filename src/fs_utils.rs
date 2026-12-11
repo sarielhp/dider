@@ -58,6 +58,18 @@ pub fn resolved_write_target(path: &Path) -> anyhow::Result<PathBuf> {
     Ok(parent.join(name))
 }
 
+/// Prepares a user-given output path for writing: creates any missing
+/// parent directories, then resolves the path like
+/// [`resolved_write_target`].
+pub fn prepare_output_target(path: &Path) -> anyhow::Result<PathBuf> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    resolved_write_target(path)
+}
+
 pub fn purify_citation_key(key: &str) -> String {
     let purified: String = key
         .chars()

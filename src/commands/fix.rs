@@ -225,13 +225,7 @@ fn emit_result(
 ) -> anyhow::Result<()> {
     // Default is a stdout preview; only `-i` or `-o` write anything.
     if let Some(out_path) = &args.output {
-        let raw_out = Path::new(out_path);
-        if let Some(parent) = raw_out.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)?;
-        }
-        let out_target = crate::fs_utils::resolved_write_target(raw_out)?;
+        let out_target = crate::fs_utils::prepare_output_target(Path::new(out_path))?;
         if !args.no_backup {
             crate::fs_utils::backup_before_rewrite(&out_target, formatted.as_bytes())?;
         }

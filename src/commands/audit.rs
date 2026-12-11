@@ -183,13 +183,7 @@ fn write_or_print_results(
         }
         Destination::DryRun
     } else if let Some(out_path) = &args.output {
-        let raw_out = Path::new(out_path);
-        if let Some(parent) = raw_out.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent)?;
-        }
-        let out_target = crate::fs_utils::resolved_write_target(raw_out)?;
+        let out_target = crate::fs_utils::prepare_output_target(Path::new(out_path))?;
         let backup = crate::fs_utils::rewrite_with_backup(
             &out_target,
             outcome.content.as_bytes(),

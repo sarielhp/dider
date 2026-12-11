@@ -135,6 +135,61 @@ fn test_resolved_write_target_symlinks() {
 }
 
 #[test]
+fn test_prepare_output_target_creates_missing_parent() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let target = temp_dir.path().join("new/sub/out.bib");
+
+    let prepared = prepare_output_target(&target).unwrap();
+
+    assert!(temp_dir.path().join("new/sub").is_dir());
+    assert_eq!(
+        prepared,
+        temp_dir
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join("new/sub/out.bib")
+    );
+    assert!(
+        !prepared.exists(),
+        "preparing must not create the file itself"
+    );
+}
+
+#[test]
+fn test_prepare_output_target_bare_filename() {
+    let name = "prepare_output_target_bare_test.bib";
+    let _ = std::fs::remove_file(name);
+
+    let prepared = prepare_output_target(Path::new(name)).unwrap();
+
+    let expected = std::env::current_dir()
+        .unwrap()
+        .canonicalize()
+        .unwrap()
+        .join(name);
+    assert_eq!(prepared, expected);
+    assert!(
+        !Path::new(name).exists(),
+        "preparing must not create the file"
+    );
+}
+
+#[test]
+#[cfg(unix)]
+fn test_prepare_output_target_resolves_existing_symlink() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let real_file = temp_dir.path().join("real.bib");
+    std::fs::write(&real_file, b"test").unwrap();
+    let symlink_file = temp_dir.path().join("symlink.bib");
+    std::os::unix::fs::symlink(&real_file, &symlink_file).unwrap();
+
+    let prepared = prepare_output_target(&symlink_file).unwrap();
+
+    assert_eq!(prepared, real_file.canonicalize().unwrap());
+}
+
+#[test]
 #[cfg(unix)]
 fn test_atomic_replacement_preserves_symlink() {
     let temp_dir = tempfile::tempdir().unwrap();
