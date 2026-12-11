@@ -143,21 +143,21 @@ fn test_audit_in_place_safety_net() {
     let initial_content = "@article{test, author={Test Author}, title={Test Title}}\n";
     std::fs::write(&bib_path, initial_content).unwrap();
 
-    let bak = crate::fs_utils::ensure_backup_file(&bib_path).unwrap();
-    assert!(bak.is_some());
-    let bak_path = bib_path.with_extension("bib.bak");
-    assert!(bak_path.exists());
-    assert_eq!(std::fs::read_to_string(&bak_path).unwrap(), initial_content);
-
     let modified_content = "@article{test, author={Test Author}, title={Test Title}, note={mod}}\n";
+    let bak = crate::fs_utils::backup_before_rewrite(&bib_path, modified_content.as_bytes());
+    assert!(bak.unwrap().is_some());
+    let bak_path = bib_path.with_extension("bib.bak");
+    assert_eq!(std::fs::read_to_string(&bak_path).unwrap(), initial_content);
     std::fs::write(&bib_path, modified_content).unwrap();
 
-    let bak2 = crate::fs_utils::ensure_backup_file(&bib_path).unwrap();
-    assert!(bak2.is_none());
+    // The next rewrite refreshes the backup to the state just before it, so
+    // `dider undo` reverts the most recent run.
+    let bak2 = crate::fs_utils::backup_before_rewrite(&bib_path, b"@misc{x}\n").unwrap();
+    assert!(bak2.is_some());
     assert_eq!(
         std::fs::read_to_string(&bak_path).unwrap(),
-        initial_content,
-        "pre-dider backup must be preserved across consecutive runs"
+        modified_content,
+        "the backup must hold the state before the latest rewrite"
     );
 }
 

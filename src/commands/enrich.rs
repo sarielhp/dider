@@ -314,7 +314,7 @@ fn emit_enriched_output(
     match destination {
         OutputMode::InPlace => {
             if !no_backup {
-                crate::fs_utils::ensure_backup_file(path)?;
+                crate::fs_utils::backup_before_rewrite(path, formatted.as_bytes())?;
             }
             crate::fs_utils::replace_atomically(path, formatted.as_bytes())?;
             eprintln!(
@@ -324,6 +324,9 @@ fn emit_enriched_output(
         }
         OutputMode::File(out_file) => {
             let out_target = crate::fs_utils::resolved_write_target(Path::new(out_file))?;
+            if !no_backup {
+                crate::fs_utils::backup_before_rewrite(&out_target, formatted.as_bytes())?;
+            }
             crate::fs_utils::replace_atomically(&out_target, formatted.as_bytes())?;
             eprintln!(
                 "Saved enriched bibliography to {}.",
@@ -497,10 +500,12 @@ fn candidate_already_present(
 
 /// Appends `new_entries` to `target` under an exclusive lock, preserving the
 /// existing bytes (macros, preambles, comments) and skipping entries whose
-/// key is already present. Returns the number of entries appended.
+/// key is already present. With `backup`, the previous bytes go to the
+/// undo backup first. Returns the number of entries appended.
 fn append_companions_to_file(
     target: &Path,
     new_entries: &[crate::models::BibEntry],
+    backup: bool,
 ) -> anyhow::Result<usize> {
     let _lock = crate::fs_utils::lock_file_exclusive(target)?;
     let mut content = if target.exists() {
@@ -536,6 +541,9 @@ fn append_companions_to_file(
         added += 1;
     }
     if added > 0 {
+        if backup {
+            crate::fs_utils::backup_before_rewrite(target, content.as_bytes())?;
+        }
         crate::fs_utils::replace_atomically(target, content.as_bytes())?;
     }
     Ok(added)
@@ -555,15 +563,12 @@ fn save_or_print_versions(
     eprintln!("\nFound {} companion version(s).", new_entries.len());
     match destination {
         OutputMode::InPlace => {
-            if !no_backup {
-                crate::fs_utils::ensure_backup_file(resolved_path)?;
-            }
-            let added = append_companions_to_file(resolved_path, new_entries)?;
+            let added = append_companions_to_file(resolved_path, new_entries, !no_backup)?;
             eprintln!("Appended {added} companion version(s) in place to {file}.");
         }
         OutputMode::File(out_path) => {
             let out_target = crate::fs_utils::resolved_write_target(Path::new(out_path))?;
-            let added = append_companions_to_file(&out_target, new_entries)?;
+            let added = append_companions_to_file(&out_target, new_entries, !no_backup)?;
             eprintln!("Appended {added} companion version(s) to {out_path}.");
         }
         OutputMode::DryRun | OutputMode::Stdout => {

@@ -137,14 +137,21 @@ async fn test_write_and_append_entries() {
         "@article{K2,\n  author = {B},\n}\n".to_string(),
     ];
 
-    overwrite_to_file(&target, &entries).unwrap();
+    overwrite_to_file(&target, &entries, true).unwrap();
     let read1 = std::fs::read_to_string(&target).unwrap();
     assert!(read1.contains("K1") && read1.contains("K2"));
 
     let more = vec!["@article{K3,\n  author = {C},\n}\n".to_string()];
-    append_to_file(&target, &more).unwrap();
+    append_to_file(&target, &more, true).unwrap();
     let read2 = std::fs::read_to_string(&target).unwrap();
     assert!(read2.contains("K1") && read2.contains("K3"));
+    // The append backed up the state just before it, for `dider undo`.
+    let bak = temp.path().join("out.bib.bak");
+    assert_eq!(std::fs::read_to_string(&bak).unwrap(), read1);
+
+    // Without `backup`, the undo state is left alone.
+    overwrite_to_file(&target, &entries, false).unwrap();
+    assert_eq!(std::fs::read_to_string(&bak).unwrap(), read1);
 }
 
 #[tokio::test]
@@ -982,6 +989,7 @@ async fn test_write_resolved_entries_offline_does_not_fabricate_verification() {
         no_enrich: true,
         offline: true,
         no_ai: true,
+        backup: true,
     };
     write_resolved_entries(
         &mut resolved,

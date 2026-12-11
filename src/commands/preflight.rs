@@ -226,8 +226,8 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Writes the extracted bibliography to `out` like `latex extract` (backup
-/// of a non-empty previous file, atomic replace) and describes where it went.
+/// Writes the extracted bibliography to `out` like `latex extract` (the
+/// previous version saved to `<out>.bak`, atomic replace) and describes where it went.
 fn write_output(out: Option<&Path>, db: &BibDatabase) -> anyhow::Result<String> {
     let Some(out) = out else {
         return Ok(format!(
@@ -235,8 +235,8 @@ fn write_output(out: Option<&Path>, db: &BibDatabase) -> anyhow::Result<String> 
             extract::LEGACY_DEFAULT_OUTPUT
         ));
     };
-    extract::backup_before_overwrite(out)?;
-    extract::write_target_db(out, db)?;
+    let formatted = crate::formatter::format_bibliography(db);
+    crate::fs_utils::rewrite_with_backup(out, formatted.as_bytes(), true)?;
     Ok(format!(
         "written to {}",
         crate::fs_utils::format_display_path(out)

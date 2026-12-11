@@ -80,7 +80,7 @@ pub enum Commands {
     #[command(
         name = "audit",
         about = "Audit and triage bibliography",
-        long_about = "Comprehensive bibliography audit: normalizes syntax, removes duplicate entries (same DOI, or same title, type, and year), verifies DOIs/arXiv IDs against academic registries, flags fabricated citations and semantic mismatches, enriches verified entries, flags retracted or corrected papers from Crossref update notices (incl. Retraction Watch; recorded in dider_update), and partitions the file into Verified, Unverified, and Quarantined blocks.\n\nModifies the file in place by default while preserving a pre-dider original in <file>.bak.\n\nWith --json, the report is printed as one JSON document on stdout instead of text (a --dry-run then prints no BibTeX preview); the bibliography written and the exit status are the same as without --json."
+        long_about = "Comprehensive bibliography audit: normalizes syntax, removes duplicate entries (same DOI, or same title, type, and year), verifies DOIs/arXiv IDs against academic registries, flags fabricated citations and semantic mismatches, enriches verified entries, flags retracted or corrected papers from Crossref update notices (incl. Retraction Watch; recorded in dider_update), and partitions the file into Verified, Unverified, and Quarantined blocks.\n\nModifies the file in place by default, saving the previous version to <file>.bak (revert with 'dider undo <file>').\n\nWith --json, the report is printed as one JSON document on stdout instead of text (a --dry-run then prints no BibTeX preview); the bibliography written and the exit status are the same as without --json."
     )]
     Audit(commands::audit::AuditArgs),
 
@@ -124,6 +124,13 @@ pub enum Commands {
         #[command(subcommand)]
         action: commands::latex::LatexAction,
     },
+
+    #[command(
+        name = "undo",
+        about = "Swap a file with its <file>.bak backup",
+        long_about = "Reverts the last write dider made to <file> by restoring <file>.bak. Every command that rewrites an existing file, in place or through -o (audit, bibfile add/extract/fix/merge/pdf/refs/verify, bibfile format file/keys, enrich, latex extract/fix-keys) first saves the previous version there, replacing any older backup; a rewrite that changes nothing keeps the existing backup.\n\nThe two files are exchanged atomically, so the replaced version moves into <file>.bak and running undo again switches back. Symlinks are followed: the backup beside the link's target is used and the link itself is kept.\n\nIf <file> is missing, <file>.bak is moved into its place. If both hold the same bytes, nothing changes. Without a backup, undo fails with a non-zero exit.\n\nOnly one level is kept. A run with --no-backup leaves <file>.bak as it was, so a later undo skips that run and reverts to the version before the earlier backed-up write."
+    )]
+    Undo(commands::undo::UndoArgs),
 }
 
 pub async fn run_cli() -> anyhow::Result<()> {
@@ -314,6 +321,7 @@ async fn dispatch_command(cmd: Commands) -> anyhow::Result<()> {
         Commands::Config { action } => commands::config::run(action).await,
         Commands::Enrich { action } => commands::enrich::run(action).await,
         Commands::Latex { action } => commands::latex::run(action).await,
+        Commands::Undo(args) => commands::undo::run(&args.file),
     }
 }
 

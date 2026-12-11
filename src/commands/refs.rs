@@ -216,6 +216,7 @@ async fn run_pipeline(
         no_enrich,
         offline,
         no_ai,
+        backup: true,
     };
     let target_path = write_resolved_entries(&mut resolved, output, pdf_path, opts).await?;
 

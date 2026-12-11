@@ -65,6 +65,7 @@ pub async fn run(file_path: &str, in_place: bool, key_style: Option<String>) -> 
     } = rekey_bib_text(&content, &resolved_path, &style)?;
 
     if in_place {
+        crate::fs_utils::backup_before_rewrite(&resolved_path, formatted.as_bytes())?;
         crate::fs_utils::replace_atomically(&resolved_path, formatted.as_bytes())?;
         println!("Formatted {} in place.", file_path);
         let lines = crate::commands::format::rename_lines(&fix_log);
@@ -122,5 +123,8 @@ mod tests {
             formatted
         );
         assert!(formatted.contains("@article{k-lp-84,"));
+        // The rewrite is undoable: the backup holds the state before it.
+        let bak = temp_dir.path().join("entries.bib.bak");
+        assert_eq!(std::fs::read_to_string(&bak).unwrap(), initial_content);
     }
 }

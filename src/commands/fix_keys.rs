@@ -6,7 +6,7 @@
 
 use crate::commands::fix_keys_one::{merge_fixes, replace_citation_keys};
 use crate::commands::format_keys::{Rekeyed, rekey_bib_text};
-use crate::fs_utils::{FileLockGuard, ensure_backup_file, format_display_path};
+use crate::fs_utils::{FileLockGuard, format_display_path, write_backup};
 use crate::key_generator::KeyGenerator;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -123,7 +123,7 @@ pub(crate) fn run_with(
     }
     if !opts.no_backup {
         for w in &writes {
-            ensure_backup_file(&w.path)?;
+            write_backup(&w.path, w.original.as_bytes())?;
         }
     }
     commit_writes(&writes, env.swap)?;

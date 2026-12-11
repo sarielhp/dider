@@ -197,6 +197,7 @@ fn apply_to_document(tex_path: &Path, fixes: &HashMap<String, String>) -> anyhow
 
     let updated = replace_citation_keys(&content, fixes);
     if updated != content {
+        crate::fs_utils::backup_before_rewrite(tex_path, updated.as_bytes())?;
         crate::fs_utils::replace_atomically(tex_path, updated.as_bytes())?;
         println!("Updated keys in {}.", file_path);
     } else {
@@ -209,6 +210,23 @@ fn apply_to_document(tex_path: &Path, fixes: &HashMap<String, String>) -> anyhow
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_apply_to_document_backs_up_tex_only_when_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let tex = dir.path().join("paper.tex");
+        let bak = dir.path().join("paper.tex.bak");
+        std::fs::write(&tex, r"\cite{old}").unwrap();
+        let fixes = HashMap::from([("old".to_string(), "new".to_string())]);
+
+        apply_to_document(&tex, &fixes).unwrap();
+        assert_eq!(std::fs::read_to_string(&tex).unwrap(), r"\cite{new}");
+        assert_eq!(std::fs::read_to_string(&bak).unwrap(), r"\cite{old}");
+
+        // Nothing left to rewrite: the undo state stays.
+        apply_to_document(&tex, &fixes).unwrap();
+        assert_eq!(std::fs::read_to_string(&bak).unwrap(), r"\cite{old}");
+    }
 
     #[test]
     fn test_citetalias_does_not_rewrite_following_group() {

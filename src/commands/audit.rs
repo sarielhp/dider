@@ -877,15 +877,21 @@ fn write_or_print_results(
         Destination::DryRun
     } else if let Some(out_path) = &args.output {
         let out_target = crate::fs_utils::resolved_write_target(Path::new(out_path))?;
-        crate::fs_utils::replace_atomically(&out_target, outcome.content.as_bytes())?;
-        Destination::Output(out_path.clone())
+        let backup = crate::fs_utils::rewrite_with_backup(
+            &out_target,
+            outcome.content.as_bytes(),
+            !args.no_backup,
+        )?;
+        Destination::Output {
+            path: out_path.clone(),
+            backup,
+        }
     } else {
-        let backup = if !args.no_backup {
-            crate::fs_utils::ensure_backup_file(target_path)?
-        } else {
-            None
-        };
-        crate::fs_utils::replace_atomically(target_path, outcome.content.as_bytes())?;
+        let backup = crate::fs_utils::rewrite_with_backup(
+            target_path,
+            outcome.content.as_bytes(),
+            !args.no_backup,
+        )?;
         Destination::InPlace { backup }
     };
     report::emit_report(args, outcome, &destination)

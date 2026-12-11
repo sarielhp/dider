@@ -682,11 +682,10 @@ async fn test_default_non_prune_mode_preserves_existing_uncited_entries() {
     .await;
     assert!(res.is_ok(), "Extraction failed: {:?}", res.err());
 
+    // Adding entries is an in-place rewrite too: the pre-run state is the
+    // undo backup.
     let bak_file = temp_dir.path().join("target.bib.bak");
-    assert!(
-        !bak_file.exists(),
-        "target.bib.bak should not exist when not pruning"
-    );
+    assert_eq!(std::fs::read_to_string(&bak_file).unwrap(), initial_target);
 
     let content = std::fs::read_to_string(&target_bib).unwrap();
     assert!(content.contains("@article{existing_uncited"));
@@ -781,57 +780,53 @@ async fn test_extract_auto_enrich_and_no_enrich() {
     assert!(!content2.contains(crate::enricher::ENRICHED_FIELD));
 }
 
-#[tokio::test]
-async fn test_extract_rollback_on_pipeline_failure() {
-    let _guard = TEST_MUTEX.lock().await;
+#[test]
+fn test_extract_rollback_restores_target_and_leaves_backup_alone() {
     let temp_dir = tempfile::tempdir().unwrap();
-    let (_main_bib, _cfg, _env_guard) = setup_test_config_and_bib(temp_dir.path(), "");
     let target_bib = temp_dir.path().join("out.bib");
+    let bak_path = temp_dir.path().join("out.bib.bak");
     let original = "@article{keepme,\n  title = {Must Not Be Lost}\n}\n";
-    std::fs::write(&target_bib, original).unwrap();
+    std::fs::write(&target_bib, "partial").unwrap();
+    std::fs::write(&bak_path, "previous undo state").unwrap();
 
-    let bak_path = backup_path_for(&target_bib);
-    assert_eq!(bak_path, temp_dir.path().join("out.bib.bak"));
-    std::fs::write(&bak_path, original).unwrap();
-
-    // Rollback restores atomically from original content and removes the
-    // backup this run created.
-    rollback_target_bib(&target_bib, &bak_path, true, Some(original.as_bytes()));
+    // A failed run restores the target; the backup was never touched by it.
+    let note = rollback_target_bib(&target_bib, Some(original.as_bytes()));
+    assert!(note.contains("restored to its previous state"), "{note}");
     assert_eq!(std::fs::read_to_string(&target_bib).unwrap(), original);
-    assert!(!bak_path.exists());
+    assert_eq!(
+        std::fs::read_to_string(&bak_path).unwrap(),
+        "previous undo state"
+    );
 
-    // A pre-existing backup (not ours) survives the rollback.
-    std::fs::write(&bak_path, "user backup").unwrap();
-    rollback_target_bib(&target_bib, &bak_path, false, Some(original.as_bytes()));
-    assert_eq!(std::fs::read_to_string(&bak_path).unwrap(), "user backup");
-
-    // Stale bak is not hijacked when target did not exist initially
-    let nonexistent = temp_dir.path().join("new.bib");
-    let stale_bak = backup_path_for(&nonexistent);
-    std::fs::write(&nonexistent, "temporary partial").unwrap();
-    std::fs::write(&stale_bak, "stale data").unwrap();
-    rollback_target_bib(&nonexistent, &stale_bak, false, None);
-    assert!(!nonexistent.exists());
-    assert!(stale_bak.exists());
+    // A target that did not exist before the run is removed again.
+    let note = rollback_target_bib(&target_bib, None);
+    assert!(note.contains("removed"), "{note}");
+    assert!(!target_bib.exists());
+    assert!(bak_path.exists());
 }
 
 #[test]
-fn test_rollback_message_mentions_restore() {
+fn test_backup_run_original_records_pre_run_state_only_on_change() {
     let temp_dir = tempfile::tempdir().unwrap();
     let target = temp_dir.path().join("paper.bib");
-    std::fs::write(&target, "partial").unwrap();
-    let bak = backup_path_for(&target);
+    let bak = temp_dir.path().join("paper.bib.bak");
 
-    let restored = rollback_target_bib(&target, &bak, true, Some(b"original"));
-    assert!(
-        restored.contains("restored to its previous state"),
-        "{restored}"
-    );
-    assert_eq!(std::fs::read_to_string(&target).unwrap(), "original");
+    // Unchanged target: an older undo state survives.
+    std::fs::write(&target, "v1").unwrap();
+    std::fs::write(&bak, "v0").unwrap();
+    backup_run_original(&target, Some(b"v1")).unwrap();
+    assert_eq!(std::fs::read_to_string(&bak).unwrap(), "v0");
 
-    let removed = rollback_target_bib(&target, &bak, true, None);
-    assert!(removed.contains("removed"), "{removed}");
-    assert!(!target.exists());
+    // Changed target: the backup becomes the state before this run.
+    std::fs::write(&target, "v2").unwrap();
+    backup_run_original(&target, Some(b"v1")).unwrap();
+    assert_eq!(std::fs::read_to_string(&bak).unwrap(), "v1");
+
+    // A target created by this run has nothing to back up.
+    let fresh = temp_dir.path().join("fresh.bib");
+    std::fs::write(&fresh, "new").unwrap();
+    backup_run_original(&fresh, None).unwrap();
+    assert!(!temp_dir.path().join("fresh.bib.bak").exists());
 }
 
 #[tokio::test]
@@ -1508,4 +1503,34 @@ async fn test_extract_embedded_fills_cited_keys_from_main_bib() {
         "cited key missing from thebibliography"
     );
     assert!(db.macros.iter().any(|(name, _)| name == "DCG"));
+}
+
+#[tokio::test]
+async fn test_prune_rolls_back_when_backup_cannot_be_written() {
+    let _guard = TEST_MUTEX.lock().await;
+    let temp_dir = tempfile::tempdir().unwrap();
+    let (_main_bib, _cfg, _env_guard) = setup_test_config_and_bib(temp_dir.path(), THREE_ENTRY_BIB);
+
+    let tex_file = temp_dir.path().join("paper.tex");
+    std::fs::write(
+        &tex_file,
+        "\\documentclass{article}\\begin{document}\\cite{a}\\end{document}",
+    )
+    .unwrap();
+    let target = temp_dir.path().join("paper.bib");
+    std::fs::write(&target, THREE_ENTRY_BIB).unwrap();
+    // A non-empty directory where the backup goes makes the backup fail.
+    let bak_dir = temp_dir.path().join("paper.bib.bak");
+    std::fs::create_dir(&bak_dir).unwrap();
+    std::fs::write(bak_dir.join("keep"), "x").unwrap();
+
+    let tex = tex_file.to_string_lossy().to_string();
+    let res = run_bibfile_extract(&tex, &[], None, true, true, false, true).await;
+    let err = res
+        .expect_err("a failed backup must fail the run")
+        .to_string();
+    assert!(err.contains("restored to its previous state"), "{err}");
+    // The pruned entries are not lost: the target is back to its original.
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), THREE_ENTRY_BIB);
+    assert!(bak_dir.join("keep").exists());
 }

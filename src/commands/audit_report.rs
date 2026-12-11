@@ -19,7 +19,10 @@ pub(super) struct AuditOutcome {
 /// Where the audited bibliography went.
 pub(super) enum Destination {
     DryRun,
-    Output(String),
+    Output {
+        path: String,
+        backup: Option<PathBuf>,
+    },
     InPlace { backup: Option<PathBuf> },
 }
 
@@ -106,7 +109,10 @@ pub(super) fn emit_report(
     }
     let (backup, message) = match destination {
         Destination::DryRun => (None, "[Dry run: no files modified]".to_string()),
-        Destination::Output(path) => (None, format!("Audited bibliography written to {path}.")),
+        Destination::Output { path, backup } => (
+            backup.as_deref(),
+            format!("Audited bibliography written to {path}."),
+        ),
         Destination::InPlace { backup } => (
             backup.as_deref(),
             format!("Saved audited bibliography in place to {}.", args.file),
@@ -202,7 +208,11 @@ pub(super) fn build_json_report<'a>(
 ) -> AuditJson<'a> {
     let (mode, written_to, backup) = match destination {
         Destination::DryRun => ("dry_run", None, None),
-        Destination::Output(path) => ("output", Some(path.clone()), None),
+        Destination::Output { path, backup } => (
+            "output",
+            Some(path.clone()),
+            backup.as_ref().map(|b| b.display().to_string()),
+        ),
         Destination::InPlace { backup } => (
             "in_place",
             Some(args.file.clone()),

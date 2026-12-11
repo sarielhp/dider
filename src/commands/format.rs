@@ -209,12 +209,13 @@ pub async fn run_format_file_dest(
     match destination {
         FormatDestination::InPlace { no_backup } => {
             if !no_backup {
-                let _ = crate::fs_utils::ensure_backup_file(&resolved_path);
+                crate::fs_utils::backup_before_rewrite(&resolved_path, formatted.as_bytes())?;
             }
             write_in_place_formatted(file_path, &resolved_path, &formatted, &fix_log)?;
         }
         FormatDestination::OutputFile(out_file) => {
             let out_target = crate::fs_utils::resolved_write_target(Path::new(&out_file))?;
+            crate::fs_utils::backup_before_rewrite(&out_target, formatted.as_bytes())?;
             crate::fs_utils::replace_atomically(&out_target, formatted.as_bytes())?;
             println!(
                 "Formatted {} into {}.",

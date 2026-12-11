@@ -5,6 +5,7 @@ pub mod enrich;
 pub mod format;
 pub mod latex;
 pub mod lint;
+pub mod undo;
 
 use colored::*;
 
@@ -20,6 +21,7 @@ pub fn dispatch(tokens: &[&str]) -> bool {
         "config" => config::dispatch(&tokens[1..]),
         "enrich" => enrich::dispatch(&tokens[1..]),
         "latex" => latex::dispatch(&tokens[1..]),
+        "undo" => undo::dispatch(&tokens[1..]),
         _ => false,
     }
 }
@@ -31,13 +33,13 @@ pub fn run_root() {
     );
     println!(
         "{}",
-        "dider provides 5 core command groups for BibTeX bibliographies & LaTeX manuscripts:\n"
+        "dider provides 6 core command groups for BibTeX bibliographies & LaTeX manuscripts:\n"
             .white()
     );
 
     print_root_groups_1_and_2();
     print_root_groups_3_and_4();
-    print_root_group_5();
+    print_root_groups_5_and_6();
 
     println!(
         "{}: Run '<command> <subcommand> -E' (e.g. 'dider bibfile add -E') for targeted examples.",
@@ -156,7 +158,7 @@ fn print_root_groups_3_and_4() {
     );
 }
 
-fn print_root_group_5() {
+fn print_root_groups_5_and_6() {
     print_root_section(
         "5. Bibliography Audit & Quarantine (dider audit)",
         &[
@@ -172,6 +174,17 @@ fn print_root_group_5() {
                 "Write audited bibliography to new file",
                 "dider audit refs.bib -o audited.bib",
             ),
+        ],
+    );
+
+    print_root_section(
+        "6. Undo In-Place Rewrites (dider undo)",
+        &[
+            (
+                "Swap refs.bib with its refs.bib.bak backup",
+                "dider undo refs.bib",
+            ),
+            ("Run again to switch back", "dider undo refs.bib"),
         ],
     );
 }

@@ -281,46 +281,75 @@ pub fn persist_staged(temp: tempfile::NamedTempFile, path: &Path) -> anyhow::Res
     Ok(())
 }
 
-pub fn ensure_backup_file(path: &Path) -> anyhow::Result<Option<PathBuf>> {
-    if !path.exists() {
-        return Ok(None);
+/// The backup location for an already resolved `target`: `<file name>.bak`
+/// in the same directory. Shared by every writer and `dider undo`.
+pub fn backup_path(target: &Path) -> PathBuf {
+    match target.file_name() {
+        Some(filename) => {
+            let mut s = filename.to_os_string();
+            s.push(".bak");
+            target.with_file_name(s)
+        }
+        None => PathBuf::from(format!("{}.bak", target.display())),
     }
-    let target = resolved_write_target(path).unwrap_or_else(|_| path.to_path_buf());
-    let bak_path = if let Some(filename) = target.file_name() {
-        let mut s = filename.to_os_string();
-        s.push(".bak");
-        target.with_file_name(s)
-    } else {
-        PathBuf::from(format!("{}.bak", target.display()))
-    };
+}
 
-    if bak_path.exists() {
-        return Ok(None);
-    }
-
+/// Records `bytes` as the undo state of `target` in `<target>.bak`,
+/// replacing any previous backup atomically. `target` must already be
+/// resolved; the backup takes the target's permission bits when it exists.
+pub fn write_backup(target: &Path, bytes: &[u8]) -> anyhow::Result<PathBuf> {
+    let bak_path = backup_path(target);
     let parent = bak_path.parent().unwrap_or_else(|| Path::new("."));
     if !parent.as_os_str().is_empty() && !parent.exists() {
         std::fs::create_dir_all(parent)?;
     }
-
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    let content = std::fs::read(&target)?;
-    temp.write_all(&content)?;
+    temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
-    preserve_permissions(&target, temp.as_file())?;
-
-    match temp.persist_noclobber(&bak_path) {
-        Ok(_) => {
-            sync_dir(parent)?;
-            Ok(Some(bak_path))
-        }
-        Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(None),
-        Err(e) => Err(anyhow::anyhow!(
-            "Failed to create backup file {}: {}",
+    preserve_permissions(target, temp.as_file())?;
+    // `persist` renames over the backup path itself, so a symlink planted
+    // there is replaced rather than followed.
+    temp.persist(&bak_path).map_err(|e| {
+        anyhow::anyhow!(
+            "Failed to write backup file {}: {}",
             bak_path.display(),
             e.error
-        )),
+        )
+    })?;
+    sync_dir(parent)?;
+    Ok(bak_path)
+}
+
+/// Saves the current contents of `path` to `<file>.bak` before an in-place
+/// rewrite to `new_bytes`, so `dider undo` reverts exactly that write. The
+/// backup is refreshed on every rewrite; a missing file or a rewrite that
+/// changes nothing leaves the existing backup untouched and returns `None`.
+pub fn backup_before_rewrite(path: &Path, new_bytes: &[u8]) -> anyhow::Result<Option<PathBuf>> {
+    if !path.exists() {
+        return Ok(None);
     }
+    let target = resolved_write_target(path).unwrap_or_else(|_| path.to_path_buf());
+    let current = std::fs::read(&target)?;
+    if current == new_bytes {
+        return Ok(None);
+    }
+    write_backup(&target, &current).map(Some)
+}
+
+/// Replaces `path` with `bytes`, first saving its previous contents to the
+/// undo backup when `backup` is set. Returns the backup path if one was written.
+pub fn rewrite_with_backup(
+    path: &Path,
+    bytes: &[u8],
+    backup: bool,
+) -> anyhow::Result<Option<PathBuf>> {
+    let bak = if backup {
+        backup_before_rewrite(path, bytes)?
+    } else {
+        None
+    };
+    replace_atomically(path, bytes)?;
+    Ok(bak)
 }
 
 pub fn relative_path_between(path: &Path, base: &Path) -> Option<PathBuf> {
@@ -722,35 +751,47 @@ mod tests {
     }
 
     #[test]
-    fn test_ensure_backup_file_creates_and_preserves() {
+    fn test_backup_before_rewrite_tracks_the_last_write() {
         let temp_dir = tempfile::tempdir().unwrap();
         let target = temp_dir.path().join("refs.bib");
-        std::fs::write(&target, b"original content").unwrap();
+        std::fs::write(&target, b"v0").unwrap();
 
-        // First run creates refs.bib.bak
-        let bak1 = ensure_backup_file(&target).unwrap();
-        assert!(bak1.is_some());
-        let bak_path = bak1.unwrap();
+        // First rewrite saves v0.
+        let bak_path = backup_before_rewrite(&target, b"v1").unwrap().unwrap();
         assert_eq!(bak_path.file_name().unwrap(), "refs.bib.bak");
-        assert_eq!(
-            std::fs::read_to_string(&bak_path).unwrap(),
-            "original content"
-        );
+        replace_atomically(&target, b"v1").unwrap();
+        assert_eq!(std::fs::read(&bak_path).unwrap(), b"v0");
 
-        // Mutate target file
-        std::fs::write(&target, b"mutated content").unwrap();
+        // Second rewrite refreshes the backup to the state just before it.
+        assert!(backup_before_rewrite(&target, b"v2").unwrap().is_some());
+        replace_atomically(&target, b"v2").unwrap();
+        assert_eq!(std::fs::read(&bak_path).unwrap(), b"v1");
 
-        // Second run must NOT overwrite existing backup!
-        let bak2 = ensure_backup_file(&target).unwrap();
-        assert!(bak2.is_none());
-        assert_eq!(
-            std::fs::read_to_string(&bak_path).unwrap(),
-            "original content"
-        );
+        // A rewrite that changes nothing keeps the useful backup.
+        assert!(backup_before_rewrite(&target, b"v2").unwrap().is_none());
+        assert_eq!(std::fs::read(&bak_path).unwrap(), b"v1");
 
-        // Non-existent target returns None
+        // A missing target returns None and writes nothing.
         let nonexistent = temp_dir.path().join("ghost.bib");
-        assert!(ensure_backup_file(&nonexistent).unwrap().is_none());
+        assert!(backup_before_rewrite(&nonexistent, b"x").unwrap().is_none());
+        assert!(!temp_dir.path().join("ghost.bib.bak").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_write_backup_replaces_symlinked_backup_instead_of_following() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let target = temp_dir.path().join("refs.bib");
+        let victim = temp_dir.path().join("victim.txt");
+        std::fs::write(&target, b"data").unwrap();
+        std::fs::write(&victim, b"keep").unwrap();
+        std::os::unix::fs::symlink(&victim, temp_dir.path().join("refs.bib.bak")).unwrap();
+
+        let bak = write_backup(&target, b"data").unwrap();
+        let meta = std::fs::symlink_metadata(&bak).unwrap();
+        assert!(!meta.file_type().is_symlink());
+        assert_eq!(std::fs::read(&bak).unwrap(), b"data");
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
     }
 
     #[test]
@@ -851,7 +892,9 @@ mod tests {
         let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o664, "in-place rewrite must keep the file mode");
 
-        let bak = ensure_backup_file(&file).unwrap().expect("backup created");
+        let bak = backup_before_rewrite(&file, b"other")
+            .unwrap()
+            .expect("backup created");
         let bak_mode = std::fs::metadata(&bak).unwrap().permissions().mode() & 0o777;
         assert_eq!(bak_mode, 0o664, "backup must keep the file mode");
     }

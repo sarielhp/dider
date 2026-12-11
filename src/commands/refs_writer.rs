@@ -15,6 +15,8 @@ pub struct WriteResolvedOptions {
     pub no_enrich: bool,
     pub offline: bool,
     pub no_ai: bool,
+    /// Save the previous contents of an existing target to its undo backup.
+    pub backup: bool,
 }
 
 pub async fn write_resolved_entries(
@@ -99,9 +101,9 @@ pub async fn write_resolved_entries(
         .unwrap_or_else(|| default_output_path(pdf_path));
 
     if opts.append {
-        append_to_file(&target_path, &formatted_entries)?;
+        append_to_file(&target_path, &formatted_entries, opts.backup)?;
     } else {
-        overwrite_to_file(&target_path, &formatted_entries)?;
+        overwrite_to_file(&target_path, &formatted_entries, opts.backup)?;
     }
 
     if output.is_none() {
@@ -284,7 +286,7 @@ pub fn default_output_path(pdf_path: &Path) -> PathBuf {
     parent.join(format!("{}_refs.bib", stem))
 }
 
-pub fn append_to_file(target: &Path, entries: &[String]) -> anyhow::Result<()> {
+pub fn append_to_file(target: &Path, entries: &[String], backup: bool) -> anyhow::Result<()> {
     if let Some(parent) = target.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -309,11 +311,14 @@ pub fn append_to_file(target: &Path, entries: &[String]) -> anyhow::Result<()> {
         content.push('\n');
     }
 
+    if backup {
+        crate::fs_utils::backup_before_rewrite(&write_target, content.as_bytes())?;
+    }
     crate::fs_utils::replace_atomically(&write_target, content.as_bytes())?;
     Ok(())
 }
 
-pub fn overwrite_to_file(target: &Path, entries: &[String]) -> anyhow::Result<()> {
+pub fn overwrite_to_file(target: &Path, entries: &[String], backup: bool) -> anyhow::Result<()> {
     if let Some(parent) = target.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -329,6 +334,9 @@ pub fn overwrite_to_file(target: &Path, entries: &[String]) -> anyhow::Result<()
         content.push('\n');
     }
 
+    if backup {
+        crate::fs_utils::backup_before_rewrite(&write_target, content.as_bytes())?;
+    }
     crate::fs_utils::replace_atomically(&write_target, content.as_bytes())?;
     Ok(())
 }

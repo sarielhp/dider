@@ -43,6 +43,7 @@ A comprehensive, task-oriented guide with real-world examples for managing BibTe
    - [Auditing Reference Authenticity & AI Hallucinations (`--audit`)](#auditing-reference-authenticity--ai-hallucinations---audit)
 8. [CLI Ergonomics & Productivity Shortcuts](#8-cli-ergonomics--productivity-shortcuts)
    - [Interactive Usage Examples (`-E`)](#interactive-usage-examples--e)
+   - [Undoing In-Place Rewrites (`undo`)](#undoing-in-place-rewrites-undo)
    - [Selecting the Parser Engine](#selecting-the-parser-engine)
    - [Machine-Readable JSON Output (`--json`)](#machine-readable-json-output---json)
 
@@ -258,7 +259,7 @@ dider bibfile verify lecture-notes-2024 memo-october
 **Attestation Semantics**:
 - Stamps the entry with `dider_audit = {MANUAL}` and `dider_en = {YYYY-MM-DD}`.
 - Optionally records rationale in `dider_note = {...}`.
-- Rewrites the file in canonical dider layout but keeps all content (`@string`, `@preamble`, comments, former-key lines, and every other field, including `biburl`/`timestamp`), saves a one-time `<file>.bak` before the first rewrite, and does not rewrite the file when nothing changed. Unknown keys are reported and make the command fail after the known keys are stamped.
+- Rewrites the file in canonical dider layout but keeps all content (`@string`, `@preamble`, comments, former-key lines, and every other field, including `biburl`/`timestamp`), saves the previous version to `<file>.bak` (for `dider undo`), and does not rewrite the file when nothing changed. Unknown keys are reported and make the command fail after the known keys are stamped.
 - **Audit Integration**: `dider audit` honors `dider_audit = {MANUAL}` for unindexed sources, bypassing external API lookups and keeping the citation in Section 1 (Verified).
 - **The Guardrail**: If an entry declared as manual also contains a DOI that is demonstrably fabricated (404), `dider audit` overrides the manual claim and flags it as a hallucination.
 
@@ -733,6 +734,26 @@ dider bibfile format keys -E
 dider enrich download -E
 dider latex check -E
 ```
+
+### Undoing In-Place Rewrites (`undo`)
+Every command that rewrites an existing file (in place, or as its `-o` output) first saves the previous version to `<file>.bak` beside it, replacing any older backup: `dider audit`, `bibfile add` (DOI/URL or `key`), `bibfile extract`, `bibfile fix -i`, `bibfile merge`, `bibfile pdf`, `bibfile refs` (existing output file and `--main` sync), `bibfile verify`, `bibfile format file -i`, `bibfile format keys -i`, `enrich -i`, `enrich versions -i`, `latex extract` (for an overwritten output file), and `latex fix-keys` (for the `.tex` file). `dider undo` reverts that last write:
+
+```bash
+# Swap paper.bib with paper.bib.bak (the replaced version moves into paper.bib.bak):
+dider undo paper.bib
+
+# Run it again to switch back to the rewritten version:
+dider undo paper.bib
+```
+
+- The two files are exchanged atomically (a single `renameat2(RENAME_EXCHANGE)` on Linux; a crash-safe staged swap elsewhere), so no version is ever lost and `undo` is itself reversible.
+- Symlinks are followed: for `main.bib -> ~/papers/all.bib`, the backup `~/papers/all.bib.bak` is used and the link is left in place, matching where dider wrote the backup.
+- If `<file>` is missing but `<file>.bak` exists, the backup is moved into place; no backup remains afterwards.
+- If both hold the same bytes, `undo` says so and changes nothing.
+- Without a backup, `undo` reports the expected `.bak` path and exits non-zero.
+- Only one level is kept: `<file>.bak` holds the state before the most recent write (a rewrite that changes nothing keeps it). After an `undo`, the next write replaces the backup, so the undone version is no longer reachable.
+- `bibfile extract` backs up once per run, after the run succeeds, so one `undo` reverts the whole run even though the pipeline may write the target several times.
+- A run with `--no-backup` leaves `<file>.bak` untouched, so a later `undo` skips that run and reverts to the version before the earlier backed-up write.
 
 ### Selecting the Parser Engine
 `dider` features dual parsing engines:
