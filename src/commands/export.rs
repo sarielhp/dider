@@ -22,7 +22,7 @@ pub fn run(bib_file: &str, format: Format, output: Option<&str>) -> anyhow::Resu
         );
     }
     let target = crate::commands::add::prepare_append_target(output)?;
-    crate::fs_utils::replace_atomically(&target, text.as_bytes())?;
+    crate::fs_utils::rewrite_with_backup(&target, text.as_bytes(), true)?;
     println!(
         "Exported {} entr{} to {}",
         db.len(),

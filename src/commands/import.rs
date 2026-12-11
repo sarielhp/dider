@@ -202,7 +202,7 @@ fn write_entries(entries: Vec<BibEntry>, target_file: Option<&str>) -> anyhow::R
             content.push_str(text);
             content.push('\n');
         }
-        crate::fs_utils::replace_atomically(&target, content.as_bytes())?;
+        crate::fs_utils::rewrite_with_backup(&target, content.as_bytes(), true)?;
     }
     let display_path = crate::fs_utils::format_display_path(&target_bib_path);
     report(&plan, &display_path, false);

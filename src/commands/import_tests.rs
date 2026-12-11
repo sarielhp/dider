@@ -96,12 +96,15 @@ async fn import_appends_to_target_and_preserves_existing_content() {
     assert_eq!(db.len(), 3);
     assert_eq!(db.macros.len(), 3);
     assert_eq!(db.preambles.len(), 1);
+    let bak = dir.path().join("refs.bib.bak");
+    assert_eq!(std::fs::read_to_string(&bak).unwrap(), original);
 
     // A second import finds every record and leaves the file untouched.
     run(springer.to_str().unwrap(), Some(target_str), true)
         .await
         .unwrap();
     assert_eq!(std::fs::read_to_string(&target).unwrap(), after);
+    assert_eq!(std::fs::read_to_string(&bak).unwrap(), original);
     assert!(!dir.path().join("refs.bib.lock").exists());
 }
 

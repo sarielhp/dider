@@ -777,7 +777,7 @@ dider latex check -E
 ```
 
 ### Undoing In-Place Rewrites (`undo`)
-Every command that rewrites an existing file (in place, or as its `-o` output) first saves the previous version to `<file>.bak` beside it, replacing any older backup: `dider audit`, `bibfile add` (DOI/URL or `key`), `bibfile extract`, `bibfile fix -i`, `bibfile merge`, `bibfile pdf`, `bibfile refs` (existing output file and `--main` sync), `bibfile verify`, `bibfile format file -i`, `bibfile format keys -i`, `enrich -i`, `enrich versions -i`, `latex extract` (for an overwritten output file), `latex fix-keys` (every changed `.bib` and `.tex` file), `latex fix-keys-one` (the `.tex` file), and `latex preflight -o`. `dider undo` reverts that last write:
+Every command that rewrites an existing file (in place, or as its `-o` output) first saves the previous version to `<file>.bak` beside it, replacing any older backup: `dider audit`, `bibfile add` (DOI/URL or `key`), `bibfile export -o`, `bibfile extract`, `bibfile import`, `bibfile fix -i`, `bibfile merge`, `bibfile pdf`, `bibfile refs` (existing output file and `--main` sync), `bibfile verify`, `bibfile format file -i`, `bibfile format keys -i`, `enrich -i`, `enrich versions -i`, `latex extract` (for an overwritten output file), `latex fix-keys` (every changed `.bib` and `.tex` file), `latex fix-keys-one` (the `.tex` file), and `latex preflight -o`. `dider undo` reverts that last write:
 
 ```bash
 # Swap paper.bib with paper.bib.bak (the replaced version moves into paper.bib.bak):
