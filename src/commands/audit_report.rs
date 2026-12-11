@@ -23,7 +23,9 @@ pub(super) enum Destination {
         path: String,
         backup: Option<PathBuf>,
     },
-    InPlace { backup: Option<PathBuf> },
+    InPlace {
+        backup: Option<PathBuf>,
+    },
 }
 
 /// Counts, integrity score, risk level and verdict of one audit. Both the

@@ -194,8 +194,8 @@ dider latex fix-keys-one paper.tex
 ```
 
 `latex fix-keys` writes all files together: if anything fails (a parse error, two `.bib` files
-producing the same key, a write error), no file changes. Changed files are backed up once to
-`<file>.bak` (`--no-backup` skips this), and a second run changes nothing.
+producing the same key, a write error), no file changes. Each changed file's previous version is saved
+to `<file>.bak` (`--no-backup` skips this), and a second run changes nothing.
 
 ### 9. Audit LaTeX Manuscript Citations
 ```bash

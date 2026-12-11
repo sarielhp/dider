@@ -40,7 +40,7 @@ pub struct PreflightArgs {
         short = 'o',
         long = "output",
         help = "Write the extracted .bib to this file",
-        long_help = "Write the extracted minimal .bib to this file (an existing file is backed up to <file>.bak); without -o nothing is written"
+        long_help = "Write the extracted minimal .bib to this file (its previous version is saved to <file>.bak); without -o nothing is written"
     )]
     pub output: Option<String>,
 

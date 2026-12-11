@@ -559,7 +559,7 @@ dider latex fix-keys paper.tex -b refs.bib -b extra.bib -s bbt
 - **Re-keying:** each file is re-keyed exactly as `dider bibfile format keys -i` does, with the same key style (`-s` overrides the configured one). Old keys are kept as `% former-key:` comments; `@string` definitions (used or not, including redefinitions), `@preamble`s, comments, and bare macro references such as `journal = IPL` are kept.
 - **Citations:** every citation command (`\cite`, `\citep`, `\parencite`, `\cites`, ...) in the document and its `\input` files is rewritten in one pass, so a key that moved from one entry to another in this run is handled correctly. Older `% former-key:` records still apply to stale citations, unless that key now belongs to another entry.
 - **Several `.bib` files:** if two files would end up with the same key for different entries, or the same key in two files would get two different new keys, the command stops and changes nothing. It also stops when two entries of one file share a key, since no single `\cite` rewrite would be correct (BibTeX cites the first of them).
-- **All or nothing:** every new file is computed and staged first, then swapped in together; if any step fails, no file is changed. Each changed file is backed up once to `<file>.bak` (an existing `.bak` is kept); `--no-backup` skips this.
+- **All or nothing:** every new file is computed and staged first, then swapped in together; if any step fails, no file is changed. Each changed file's previous version is saved to `<file>.bak`, so `dider undo <file>` reverts it; `--no-backup` skips this.
 - **Idempotent:** running it again changes nothing.
 
 A `.bib` file shared by several papers is re-keyed for all of them. The other papers can then pick up the new keys from the `% former-key:` comments with `fix-keys-one`, which rewrites `\cite` commands only and never changes the bibliography. It is also the second step after `dider bibfile format keys -i`:
@@ -596,7 +596,7 @@ dider latex preflight paper.tex -b refs.bib --no-audit
 
 The report ends with `Result: PASS` or `Result: FAIL (...)`. The exit status is non-zero on FAIL, which happens on missing citations, lint errors, or audit findings (a DOI that does not resolve, a DOI that belongs to another record, or an identifier that resolves to a different work). Unused entries, lint warnings, and unverified entries are reported but do not fail the check.
 
-`preflight` never modifies the `.tex` files or the bibliography it reads. The extracted `.bib` is written only with `-o`: an existing non-empty file is first backed up to `<file>.bak`, and `-o` naming the document, the bibliography being read, or a configured main bibliography is refused. A document with an embedded `\begin{thebibliography}` must first be converted with `dider latex extract`.
+`preflight` never modifies the `.tex` files or the bibliography it reads. The extracted `.bib` is written only with `-o`: an existing file's previous version is first saved to `<file>.bak`, and `-o` naming the document, the bibliography being read, or a configured main bibliography is refused. A document with an embedded `\begin{thebibliography}` must first be converted with `dider latex extract`.
 
 ---
 
@@ -736,7 +736,7 @@ dider latex check -E
 ```
 
 ### Undoing In-Place Rewrites (`undo`)
-Every command that rewrites an existing file (in place, or as its `-o` output) first saves the previous version to `<file>.bak` beside it, replacing any older backup: `dider audit`, `bibfile add` (DOI/URL or `key`), `bibfile extract`, `bibfile fix -i`, `bibfile merge`, `bibfile pdf`, `bibfile refs` (existing output file and `--main` sync), `bibfile verify`, `bibfile format file -i`, `bibfile format keys -i`, `enrich -i`, `enrich versions -i`, `latex extract` (for an overwritten output file), and `latex fix-keys` (for the `.tex` file). `dider undo` reverts that last write:
+Every command that rewrites an existing file (in place, or as its `-o` output) first saves the previous version to `<file>.bak` beside it, replacing any older backup: `dider audit`, `bibfile add` (DOI/URL or `key`), `bibfile extract`, `bibfile fix -i`, `bibfile merge`, `bibfile pdf`, `bibfile refs` (existing output file and `--main` sync), `bibfile verify`, `bibfile format file -i`, `bibfile format keys -i`, `enrich -i`, `enrich versions -i`, `latex extract` (for an overwritten output file), `latex fix-keys` (every changed `.bib` and `.tex` file), `latex fix-keys-one` (the `.tex` file), and `latex preflight -o`. `dider undo` reverts that last write:
 
 ```bash
 # Swap paper.bib with paper.bib.bak (the replaced version moves into paper.bib.bak):

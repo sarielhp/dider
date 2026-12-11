@@ -57,7 +57,7 @@ fn test_fix_keys_rekeys_bib_and_rewrites_cites_in_input_files() {
     let intro_text = read(&intro);
     assert!(intro_text.contains(r"\citep[p. 3]{l-"), "{intro_text}");
     assert!(intro_text.contains(", k-lp-84}"), "{intro_text}");
-    // Pre-run originals are backed up once.
+    // Pre-run originals are saved to .bak.
     assert_eq!(
         read(&dir.path().join("refs.bib.bak")),
         format!("{KNUTH}\n{LAMPORT}")
@@ -367,4 +367,22 @@ fn test_fix_keys_keeps_historical_former_keys() {
     fs::write(&main, "\\cite{knuth-old}\n\\bibliography{refs}\n").unwrap();
     run_real(&main, &opts()).unwrap();
     assert_eq!(read(&main), "\\cite{k-lp-84}\n\\bibliography{refs}\n");
+}
+
+#[test]
+fn test_fix_keys_backup_replaces_older_bak_so_undo_reverts_this_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = format!("{KNUTH}\n{LAMPORT}");
+    let (main, refs, _intro) = paper(dir.path(), &original);
+    let bak = dir.path().join("refs.bib.bak");
+    fs::write(&bak, "stale backup from an earlier write\n").unwrap();
+
+    run_real(&main, &opts()).unwrap();
+    assert_eq!(read(&bak), original);
+
+    // A second run changes nothing, so the undo state stays.
+    let rekeyed = read(&refs);
+    run_real(&main, &opts()).unwrap();
+    assert_eq!(read(&refs), rekeyed);
+    assert_eq!(read(&bak), original);
 }
