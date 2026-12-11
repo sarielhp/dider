@@ -70,7 +70,8 @@ impl ZbMathResolver {
 
         let url = format!("https://api.zbmath.org/v1/document/{clean_id}");
         let policy = crate::transport::current_policy();
-        if !policy.should_read_cache() || crate::http_cache::global_cache().get(&url).is_none() {
+        let key = crate::http_cache::request_key(&url, "zbmath", None);
+        if !policy.should_read_cache() || crate::http_cache::global_cache().get(&key).is_none() {
             Self::pace_request().await;
         }
 
@@ -104,7 +105,8 @@ impl ZbMathResolver {
         );
 
         let policy = crate::transport::current_policy();
-        if !policy.should_read_cache() || crate::http_cache::global_cache().get(&url).is_none() {
+        let key = crate::http_cache::request_key(&url, "zbmath", None);
+        if !policy.should_read_cache() || crate::http_cache::global_cache().get(&key).is_none() {
             Self::pace_request().await;
         }
 

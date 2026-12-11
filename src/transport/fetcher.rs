@@ -406,7 +406,14 @@ mod tests {
         let cache = crate::http_cache::HttpCache::in_memory().unwrap();
         let url = doi_url("10.1000/182").unwrap();
         let body = "@article{seeded, title={Seeded From Cache}, author={Cache, A.}}";
-        cache.set(&url, "doi", 200, body.as_bytes()).unwrap();
+        cache
+            .set(
+                &crate::http_cache::request_key(&url, "doi", Some("application/x-bibtex")),
+                "doi",
+                200,
+                body.as_bytes(),
+            )
+            .unwrap();
 
         let policy = crate::transport::RequestPolicy::default()
             .with_no_cache(false)

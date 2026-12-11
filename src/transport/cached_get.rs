@@ -49,9 +49,13 @@ pub async fn cached_get_full(
     explicit_policy: Option<RequestPolicy>,
 ) -> anyhow::Result<Option<Vec<u8>>> {
     let policy = explicit_policy.unwrap_or_else(current_policy);
+    // The key covers service and Accept header as well as the URL: two
+    // requests that differ in anything that changes the response must
+    // never share a stored body.
+    let key = crate::http_cache::request_key(url, service, accept_header);
 
     if policy.should_read_cache()
-        && let Some(cached) = cache.get(url)
+        && let Some(cached) = cache.get(&key)
     {
         return Ok(Some(cached.body));
     }
@@ -70,7 +74,7 @@ pub async fn cached_get_full(
     if let Some(ref bytes) = bytes_opt
         && policy.should_write_cache()
     {
-        let _ = cache.set(url, service, 200, bytes);
+        let _ = cache.set(&key, service, 200, bytes);
     }
     Ok(bytes_opt)
 }

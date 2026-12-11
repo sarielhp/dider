@@ -110,10 +110,15 @@ impl Importer {
         title: &str,
     ) -> anyhow::Result<Option<BibEntry>> {
         let full_url = Self::build_crossref_title_url(title);
-        if crate::transport::current_policy().should_read_cache()
-            && let Some(cached) = crate::http_cache::global_cache().get(&full_url)
+        let key = crate::http_cache::request_key(&full_url, "crossref", None);
+        let policy = crate::transport::current_policy();
+        if policy.should_read_cache()
+            && let Some(cached) = crate::http_cache::global_cache().get(&key)
         {
             return Self::parse_crossref_json_bytes(&cached.body, client).await;
+        }
+        if !policy.can_request_online() {
+            anyhow::bail!("offline: Crossref title query for {title:?} is not in the local cache");
         }
         let res =
             client.get(&full_url).send().await.with_context(|| {
@@ -137,8 +142,8 @@ impl Importer {
                 )
                 .await?;
                 if crate::transport::current_policy().should_write_cache() {
-                    let _ =
-                        crate::http_cache::global_cache().set(&full_url, "crossref", 200, &bytes);
+                    let key = crate::http_cache::request_key(&full_url, "crossref", None);
+                    let _ = crate::http_cache::global_cache().set(&key, "crossref", 200, &bytes);
                 }
                 Self::parse_crossref_json_bytes(&bytes, client).await
             }
@@ -281,6 +286,66 @@ mod tests {
         let ok_404 = Importer::handle_crossref_response(res_404, "Test Paper", &client).await;
         assert!(ok_404.is_ok());
         assert!(ok_404.unwrap().is_none());
+    }
+
+    fn unroutable_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_millis(50))
+            .connect_timeout(std::time::Duration::from_millis(50))
+            .build()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn test_importer_offline_cache_miss_errors_without_network() {
+        // Regression: the title search read the cache but then went to
+        // the network even with offline switched on.
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+        let _policy = crate::transport::TestGlobalPolicyGuard::set_offline(true);
+        let result = Importer::search_crossref_title(
+            &unroutable_client(),
+            "An Offline Cache Miss Title 9f3b2a",
+        )
+        .await;
+        let err = result.expect_err("an offline miss must not touch the network");
+        assert!(err.to_string().contains("offline"), "got {err:#}");
+    }
+
+    #[tokio::test]
+    async fn test_importer_title_search_serves_cache_and_no_cache_bypasses() {
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+        let title = "A Cached Title Search 7c1d9e";
+        let url = Importer::build_crossref_title_url(title);
+        let key = crate::http_cache::request_key(&url, "crossref", None);
+        crate::http_cache::global_cache()
+            .set(&key, "crossref", 200, br#"{"message":{"items":[]}}"#)
+            .unwrap();
+
+        // Offline + cache enabled: the seeded answer is served. The
+        // snapshot policy is pinned explicitly: whatever the ambient
+        // config says, this phase is offline with cache reads on.
+        let offline = crate::transport::TestGlobalPolicyGuard::set_offline(true);
+        crate::transport::set_global_no_cache(false);
+        crate::transport::set_global_refresh_cache(false);
+        let hit = Importer::search_crossref_title(&unroutable_client(), title)
+            .await
+            .expect("cached empty result");
+        assert!(
+            hit.is_none(),
+            "the cached empty item list parses to no entry"
+        );
+        drop(offline);
+
+        // Offline + --no-cache: the same entry must be bypassed, so the
+        // lookup reports the offline miss instead of the cached answer.
+        let offline = crate::transport::TestGlobalPolicyGuard::set_offline(true);
+        crate::transport::set_global_refresh_cache(false);
+        let bypass = crate::transport::TestGlobalPolicyGuard::set_no_cache(true);
+        let miss = Importer::search_crossref_title(&unroutable_client(), title).await;
+        drop(bypass);
+        drop(offline);
+        let err = miss.expect_err("--no-cache must bypass the seeded entry");
+        assert!(err.to_string().contains("offline"), "got {err:#}");
     }
 
     #[test]

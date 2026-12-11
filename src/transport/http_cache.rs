@@ -1,9 +1,33 @@
 use rusqlite::Connection;
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 
 pub const DEFAULT_CACHE_FILENAME: &str = "query_cache.db";
+
+/// Builds the cache key for one HTTP GET request.
+///
+/// The key must identify everything about the request that can change the
+/// response, so it covers the service, the `Accept` header (any), and the
+/// full URL. Components are length-prefixed: a separator occurring inside
+/// the service, header, or URL can never shift a boundary and forge a
+/// collision with a different request. `None` and `Some("")` Accept values
+/// stay distinct (`-1` vs `0`).
+///
+/// Rows stored by older versions under the bare URL are simply never read
+/// again; `config cache clean` removes them.
+pub fn request_key(url: &str, service: &str, accept: Option<&str>) -> String {
+    let accept_len = accept.map_or_else(|| "-1".to_string(), |a| a.len().to_string());
+    format!(
+        "httpcache-v1:GET|{}:{}|{}:{}|{}",
+        service.len(),
+        service,
+        accept_len,
+        accept.unwrap_or(""),
+        url
+    )
+}
 
 pub fn resolve_cache_path() -> PathBuf {
     if let Ok(env_path) = std::env::var("DIDER_CACHE_PATH") {
@@ -67,12 +91,45 @@ pub struct CacheStats {
 pub struct HttpCache {
     conn: Arc<Mutex<Connection>>,
     db_path: Option<PathBuf>,
+    /// Set once any read/write against the database fails at runtime, so
+    /// the user hears about a dead cache (disk full, another process
+    /// replaced the file, ...) exactly once instead of being silently
+    /// served misses forever.
+    failure_warned: Arc<AtomicBool>,
 }
 
-fn init_db(conn: &Connection) -> rusqlite::Result<()> {
-    conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
-         PRAGMA busy_timeout = 5000;
+/// Checks that an existing cache table still has the shape this build
+/// writes. A future version may add columns only with a default (or
+/// nullable): any other extra column would make every INSERT fail, which
+/// callers would experience as a silently dead cache. Failing the open
+/// makes `global_cache` fall back to memory (with a warning) and makes
+/// explicit inspection commands report the problem instead.
+fn validate_cache_table(conn: &Connection, table: &str, required: &[&str]) -> anyhow::Result<()> {
+    // `table` is always one of the two literals below, never user input.
+    let mut stmt = conn.prepare(&format!("PRAGMA table_info({table})"))?;
+    let columns: Vec<(String, i64, rusqlite::types::Value)> = stmt
+        .query_map([], |row| Ok((row.get(1)?, row.get(3)?, row.get(4)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    drop(stmt);
+    for name in required {
+        anyhow::ensure!(
+            columns.iter().any(|(column, _, _)| column == name),
+            "cache table {table} is missing column {name}; \
+             refusing to use an incompatible cache database"
+        );
+    }
+    for (name, notnull, default) in &columns {
+        let known = required.contains(&name.as_str());
+        anyhow::ensure!(
+            known || *notnull == 0 || !matches!(default, rusqlite::types::Value::Null),
+            "cache table {table} has incompatible column {name} \
+             (NOT NULL without a default); refusing to use an incompatible cache database"
+        );
+    }
+    Ok(())
+}
+
+const SCHEMA_BATCH: &str = "PRAGMA journal_mode = WAL;
          CREATE TABLE IF NOT EXISTS http_cache (
              url TEXT PRIMARY KEY,
              service TEXT NOT NULL,
@@ -86,9 +143,49 @@ fn init_db(conn: &Connection) -> rusqlite::Result<()> {
              page_count INTEGER NOT NULL,
              text TEXT NOT NULL,
              cached_at INTEGER NOT NULL
-         );",
+         );";
+
+fn init_db(conn: &Connection) -> anyhow::Result<()> {
+    conn.busy_timeout(std::time::Duration::from_millis(5000))?;
+    // Changing the journal mode does not wait out the busy timeout, so
+    // several processes opening a fresh cache at once can meet a locked
+    // database here. The batch is idempotent; retry it briefly.
+    let mut attempts = 0;
+    loop {
+        match conn.execute_batch(SCHEMA_BATCH) {
+            Ok(()) => break,
+            Err(e) if e.to_string().contains("locked") && attempts < 50 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+    validate_cache_table(
+        conn,
+        "http_cache",
+        &["url", "service", "status", "body", "cached_at"],
+    )?;
+    validate_cache_table(
+        conn,
+        "ocr_cache",
+        &["pdf_hash", "page_count", "text", "cached_at"],
     )?;
     Ok(())
+}
+
+/// Sets mode 0600 on an existing regular file (best effort). Directories
+/// and symlinks to nowhere are left alone.
+#[cfg(unix)]
+fn restrict_file_permissions(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = std::fs::metadata(path)
+        && meta.is_file()
+    {
+        let mut perms = meta.permissions();
+        perms.set_mode(0o600);
+        let _ = std::fs::set_permissions(path, perms);
+    }
 }
 
 impl HttpCache {
@@ -115,20 +212,35 @@ impl HttpCache {
                 let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
             }
         }
+        // Tighten permissions BEFORE opening: SQLite decides read-only
+        // access from the mode at open time and keeps that file
+        // descriptor, so chmod-ing an already-open read-only database
+        // would come too late. The post-open pass below covers a file
+        // this open just created.
+        #[cfg(unix)]
+        restrict_file_permissions(&path);
         let conn = Connection::open(&path)?;
         #[cfg(unix)]
+        restrict_file_permissions(&path);
+        init_db(&conn)?;
+        #[cfg(unix)]
         {
+            // The WAL sidecars created by init_db hold the same private
+            // query/OCR bodies as the database file itself.
             use std::os::unix::fs::PermissionsExt;
-            if let Ok(meta) = std::fs::metadata(&path) {
-                let mut perms = meta.permissions();
-                perms.set_mode(0o600);
-                let _ = std::fs::set_permissions(&path, perms);
+            let path_str = path.to_string_lossy();
+            for suffix in ["-wal", "-shm"] {
+                let sidecar = PathBuf::from(format!("{path_str}{suffix}"));
+                if sidecar.exists() {
+                    let _ =
+                        std::fs::set_permissions(&sidecar, std::fs::Permissions::from_mode(0o600));
+                }
             }
         }
-        init_db(&conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             db_path: Some(path),
+            failure_warned: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -155,6 +267,7 @@ impl HttpCache {
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
             db_path: None,
+            failure_warned: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -162,14 +275,32 @@ impl HttpCache {
         self.db_path.as_ref()
     }
 
+    fn warn_once(&self, error: &dyn std::fmt::Display) {
+        if !self.failure_warned.swap(true, Ordering::SeqCst) {
+            eprintln!(
+                "Warning: persistent cache operation failed ({error}); continuing without the cache"
+            );
+        }
+    }
+
     pub fn get(&self, url: &str) -> Option<CachedResponse> {
-        let conn = self.conn.lock().ok()?;
-        let mut stmt = conn
-            .prepare_cached(
-                "SELECT url, service, status, body, cached_at FROM http_cache WHERE url = ?1",
-            )
-            .ok()?;
-        stmt.query_row([url], |row| {
+        let conn = match self.conn.lock() {
+            Ok(conn) => conn,
+            Err(e) => {
+                self.warn_once(&e);
+                return None;
+            }
+        };
+        let mut stmt = match conn.prepare_cached(
+            "SELECT url, service, status, body, cached_at FROM http_cache WHERE url = ?1",
+        ) {
+            Ok(stmt) => stmt,
+            Err(e) => {
+                self.warn_once(&e);
+                return None;
+            }
+        };
+        match stmt.query_row([url], |row| {
             Ok(CachedResponse {
                 url: row.get(0)?,
                 service: row.get(1)?,
@@ -177,51 +308,90 @@ impl HttpCache {
                 body: row.get(3)?,
                 cached_at: row.get(4)?,
             })
-        })
-        .ok()
+        }) {
+            Ok(cached) => Some(cached),
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(e) => {
+                self.warn_once(&e);
+                None
+            }
+        }
     }
 
     pub fn set(&self, url: &str, service: &str, status: u16, body: &[u8]) -> anyhow::Result<bool> {
         if status != 200 {
             return Ok(false);
         }
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|e| anyhow::anyhow!("cache lock poisoned: {e}"))?;
+        let conn = match self.conn.lock() {
+            Ok(conn) => conn,
+            Err(e) => {
+                self.warn_once(&e);
+                return Err(anyhow::anyhow!("cache lock poisoned: {e}"));
+            }
+        };
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        conn.execute(
+        match conn.execute(
             "INSERT OR REPLACE INTO http_cache (url, service, status, body, cached_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",
             rusqlite::params![url, service, status as u32, body, now],
-        )?;
-        Ok(true)
+        ) {
+            Ok(_) => Ok(true),
+            Err(e) => {
+                self.warn_once(&e);
+                Err(e.into())
+            }
+        }
     }
 
     pub fn get_ocr(&self, pdf_hash: &str) -> Option<String> {
-        let conn = self.conn.lock().ok()?;
-        let mut stmt = conn
-            .prepare_cached("SELECT text FROM ocr_cache WHERE pdf_hash = ?1")
-            .ok()?;
-        stmt.query_row([pdf_hash], |row| row.get(0)).ok()
+        let conn = match self.conn.lock() {
+            Ok(conn) => conn,
+            Err(e) => {
+                self.warn_once(&e);
+                return None;
+            }
+        };
+        let mut stmt = match conn.prepare_cached("SELECT text FROM ocr_cache WHERE pdf_hash = ?1") {
+            Ok(stmt) => stmt,
+            Err(e) => {
+                self.warn_once(&e);
+                return None;
+            }
+        };
+        match stmt.query_row([pdf_hash], |row| row.get(0)) {
+            Ok(text) => Some(text),
+            Err(rusqlite::Error::QueryReturnedNoRows) => None,
+            Err(e) => {
+                self.warn_once(&e);
+                None
+            }
+        }
     }
 
     pub fn set_ocr(&self, pdf_hash: &str, page_count: usize, text: &str) -> anyhow::Result<()> {
-        let conn = self
-            .conn
-            .lock()
-            .map_err(|e| anyhow::anyhow!("cache lock poisoned: {e}"))?;
+        let conn = match self.conn.lock() {
+            Ok(conn) => conn,
+            Err(e) => {
+                self.warn_once(&e);
+                return Err(anyhow::anyhow!("cache lock poisoned: {e}"));
+            }
+        };
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        conn.execute(
+        match conn.execute(
             "INSERT OR REPLACE INTO ocr_cache (pdf_hash, page_count, text, cached_at)
              VALUES (?1, ?2, ?3, ?4)",
             rusqlite::params![pdf_hash, page_count as i64, text, now],
-        )?;
-        Ok(())
+        ) {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                self.warn_once(&e);
+                Err(e.into())
+            }
+        }
     }
 
     /// Deletes every cached HTTP response and OCR transcription in one
@@ -337,258 +507,5 @@ pub fn print_cache_stats(stats: &CacheStats) {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_http_cache_insert_and_lookup_hit() {
-        let cache = HttpCache::in_memory().expect("in-memory cache");
-        let url = "https://api.crossref.org/works/10.1000/1";
-        let body = br#"{"message":{"title":["Example Paper"]}}"#;
-
-        assert!(cache.get(url).is_none());
-
-        let res = cache.set(url, "crossref", 200, body);
-        assert!(res.is_ok());
-        assert!(res.unwrap());
-
-        let cached = cache.get(url).expect("cached entry exists");
-        assert_eq!(cached.url, url);
-        assert_eq!(cached.service, "crossref");
-        assert_eq!(cached.status, 200);
-        assert_eq!(cached.body, body);
-        assert!(cached.cached_at > 0);
-
-        let json_val: serde_json::Value = cached.json().expect("valid json");
-        assert_eq!(json_val["message"]["title"][0], "Example Paper");
-        assert!(cached.text().unwrap().contains("Example Paper"));
-    }
-
-    #[test]
-    fn test_http_cache_miss() {
-        let cache = HttpCache::in_memory().expect("in-memory cache");
-        assert!(cache.get("https://nonexistent.org/works/404").is_none());
-    }
-
-    #[test]
-    fn test_http_cache_only_caches_200_ok() {
-        let cache = HttpCache::in_memory().expect("in-memory cache");
-        let res404 = cache.set("https://api.org/404", "crossref", 404, b"Not Found");
-        assert!(!res404.unwrap());
-        assert!(cache.get("https://api.org/404").is_none());
-
-        let res500 = cache.set("https://api.org/500", "crossref", 500, b"Server Error");
-        assert!(!res500.unwrap());
-        assert!(cache.get("https://api.org/500").is_none());
-    }
-
-    #[test]
-    fn test_http_cache_multi_service_filtering_and_stats() {
-        let cache = HttpCache::in_memory().expect("in-memory cache");
-        cache
-            .set("https://crossref/1", "crossref", 200, b"c1")
-            .unwrap();
-        cache
-            .set("https://crossref/2", "crossref", 200, b"c2")
-            .unwrap();
-        cache.set("https://dblp/1", "dblp", 200, b"d1").unwrap();
-        cache.set("https://dblp/2", "dblp", 200, b"d2").unwrap();
-        cache.set("https://dblp/3", "dblp", 200, b"d3").unwrap();
-        cache.set("gemini:prompt1", "gemini", 200, b"g1").unwrap();
-
-        let stats = cache.stats().expect("stats");
-        assert_eq!(stats.total_entries, 6);
-        assert_eq!(stats.service_counts.get("crossref"), Some(&2));
-        assert_eq!(stats.service_counts.get("dblp"), Some(&3));
-        assert_eq!(stats.service_counts.get("gemini"), Some(&1));
-    }
-
-    #[test]
-    fn test_http_cache_clear_and_invalidation() {
-        let cache = HttpCache::in_memory().expect("in-memory cache");
-        cache.set("https://dblp/1", "dblp", 200, b"d1").unwrap();
-        cache.set("https://dblp/2", "dblp", 200, b"d2").unwrap();
-
-        assert_eq!(cache.stats().unwrap().total_entries, 2);
-        let cleared = cache.clear().expect("clear success");
-        assert_eq!(cleared, 2);
-        assert_eq!(cache.stats().unwrap().total_entries, 0);
-        assert!(cache.get("https://dblp/1").is_none());
-    }
-
-    #[test]
-    fn test_http_cache_wal_mode_and_file_persistence() {
-        let temp_dir = tempfile::tempdir().expect("tempdir");
-        let db_path = temp_dir.path().join("sub").join("test_cache.db");
-
-        let cache = HttpCache::open_at(db_path.clone()).expect("open_at");
-        cache
-            .set("https://arxiv/123", "arxiv", 200, b"arxiv content")
-            .unwrap();
-        let stats = cache.stats().unwrap();
-        assert_eq!(stats.total_entries, 1);
-        assert!(stats.file_size_bytes > 0);
-
-        // Reopen from disk in separate connection
-        let reopened = HttpCache::open_at(db_path).expect("reopen");
-        let cached = reopened
-            .get("https://arxiv/123")
-            .expect("found in reopened");
-        assert_eq!(cached.body, b"arxiv content");
-    }
-
-    #[test]
-    fn test_resolve_cache_path_env_override() {
-        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
-        let _env_guard =
-            crate::config::TestEnvGuard::set("DIDER_CACHE_PATH", "/tmp/custom_cache.db");
-        let resolved = resolve_cache_path();
-        assert_eq!(resolved, PathBuf::from("/tmp/custom_cache.db"));
-    }
-
-    #[test]
-    fn test_resolve_cache_path_env_trim_tilde_spaces_unicode_and_empty() {
-        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
-        // Surrounding whitespace is trimmed; inner spaces/unicode kept.
-        {
-            let _env = crate::config::TestEnvGuard::set(
-                "DIDER_CACHE_PATH",
-                "  /tmp/my cache ünï/query_cache.db  ",
-            );
-            assert_eq!(
-                resolve_cache_path(),
-                PathBuf::from("/tmp/my cache ünï/query_cache.db")
-            );
-        }
-        // A leading ~/ expands even when the shell did not.
-        {
-            let _env = crate::config::TestEnvGuard::set("DIDER_CACHE_PATH", "~/papers/cache.db");
-            assert_eq!(
-                resolve_cache_path(),
-                dirs::home_dir().unwrap().join("papers/cache.db")
-            );
-        }
-        // Empty/whitespace-only means unset: tests fall back to memory.
-        for value in ["", "   "] {
-            let _env = crate::config::TestEnvGuard::set("DIDER_CACHE_PATH", value);
-            assert_eq!(resolve_cache_path(), PathBuf::from(":memory:"), "{value:?}");
-        }
-    }
-
-    #[test]
-    fn test_ocr_cache_in_memory_and_file_persistence() {
-        let mem_cache = HttpCache::in_memory().expect("in-memory cache");
-        assert_eq!(mem_cache.get_ocr("hash123"), None);
-
-        mem_cache
-            .set_ocr("hash123", 5, "extracted text 123")
-            .expect("set_ocr");
-        assert_eq!(
-            mem_cache.get_ocr("hash123"),
-            Some("extracted text 123".to_string())
-        );
-
-        mem_cache
-            .set_ocr("hash123", 5, "updated text 123")
-            .expect("set_ocr update");
-        assert_eq!(
-            mem_cache.get_ocr("hash123"),
-            Some("updated text 123".to_string())
-        );
-
-        let temp_dir = tempfile::tempdir().expect("tempdir");
-        let db_path = temp_dir.path().join("ocr_cache.db");
-        let file_cache = HttpCache::open_at(db_path.clone()).expect("open_at");
-        file_cache
-            .set_ocr("pdf_sha256_abc", 10, "scanned paper references")
-            .expect("set_ocr file");
-
-        let reopened = HttpCache::open_at(db_path).expect("reopen file cache");
-        assert_eq!(
-            reopened.get_ocr("pdf_sha256_abc"),
-            Some("scanned paper references".to_string())
-        );
-        assert_eq!(reopened.get_ocr("nonexistent_hash"), None);
-
-        reopened.clear().expect("clear");
-        assert_eq!(reopened.get_ocr("pdf_sha256_abc"), None);
-    }
-
-    /// Regression: `clear` reported only HTTP rows and ignored a failed
-    /// OCR delete; `stats` did not show OCR rows at all.
-    #[test]
-    fn test_http_cache_clear_counts_and_reports_ocr_rows() {
-        let cache = HttpCache::in_memory().expect("in-memory cache");
-        cache.set("https://dblp/1", "dblp", 200, b"d1").unwrap();
-        cache.set_ocr("hash", 1, "text").unwrap();
-        let stats = cache.stats().unwrap();
-        assert_eq!((stats.total_entries, stats.ocr_entries), (1, 1));
-        assert_eq!(cache.clear().unwrap(), 2);
-        let stats = cache.stats().unwrap();
-        assert_eq!((stats.total_entries, stats.ocr_entries), (0, 0));
-    }
-
-    #[test]
-    fn test_open_existing_default_never_creates_the_cache() {
-        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
-        let temp_dir = tempfile::tempdir().expect("tempdir");
-        let db_path = temp_dir.path().join("sub").join("cache.db");
-        let _env = crate::config::TestEnvGuard::set("DIDER_CACHE_PATH", &db_path);
-        assert!(HttpCache::open_existing_default().unwrap().is_none());
-        assert!(!db_path.exists() && !db_path.parent().unwrap().exists());
-
-        HttpCache::open_at(db_path.clone()).unwrap();
-        let cache = HttpCache::open_existing_default().unwrap().expect("exists");
-        assert_eq!(cache.path(), Some(&db_path));
-    }
-
-    #[test]
-    fn test_open_existing_default_reports_unreadable_cache() {
-        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
-        let temp_dir = tempfile::tempdir().expect("tempdir");
-        let db_path = temp_dir.path().join("cache.db");
-        std::fs::write(&db_path, b"this is not a sqlite database at all......").unwrap();
-        let _env = crate::config::TestEnvGuard::set("DIDER_CACHE_PATH", &db_path);
-        assert!(HttpCache::open_existing_default().is_err());
-    }
-
-    /// Regression: opening a cache chmod-ed its existing parent to 0700.
-    #[test]
-    #[cfg(unix)]
-    fn test_http_cache_keeps_mode_of_existing_parent_directory() {
-        use std::os::unix::fs::PermissionsExt;
-        let temp_dir = tempfile::tempdir().expect("tempdir");
-        let shared = temp_dir.path().join("papers");
-        std::fs::create_dir(&shared).unwrap();
-        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o755)).unwrap();
-        HttpCache::open_at(shared.join("cache.db")).expect("open_at");
-        let mode = std::fs::metadata(&shared).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o755);
-    }
-
-    #[test]
-    #[cfg(unix)]
-    fn test_http_cache_directory_and_file_permissions() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let temp_dir = tempfile::tempdir().expect("tempdir");
-        let cache_dir = temp_dir.path().join("secure_cache_dir");
-        let db_path = cache_dir.join("query_cache.db");
-
-        let _cache = HttpCache::open_at(db_path.clone()).expect("open_at");
-
-        let dir_meta = std::fs::metadata(&cache_dir).expect("dir metadata");
-        let dir_mode = dir_meta.permissions().mode() & 0o777;
-        assert_eq!(
-            dir_mode, 0o700,
-            "Cache directory should have 0700 permissions"
-        );
-
-        let file_meta = std::fs::metadata(&db_path).expect("file metadata");
-        let file_mode = file_meta.permissions().mode() & 0o777;
-        assert_eq!(
-            file_mode, 0o600,
-            "Cache database file should have 0600 permissions"
-        );
-    }
-}
+#[path = "http_cache_tests.rs"]
+mod tests;

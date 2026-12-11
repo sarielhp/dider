@@ -182,3 +182,127 @@ fn test_circuit_breaker_registry_trip() {
         CircuitState::HalfOpen
     );
 }
+
+#[test]
+fn test_request_policy_cache_flag_truth_table() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
+    // (no_cache, refresh_cache) -> (should_read, should_write)
+    let base = RequestPolicy::new()
+        .with_no_cache(false)
+        .with_refresh_cache(false);
+    assert!(base.should_read_cache() && base.should_write_cache());
+
+    let refreshed = base.with_refresh_cache(true);
+    assert!(
+        !refreshed.should_read_cache() && refreshed.should_write_cache(),
+        "--refresh-cache skips reads but still rewrites"
+    );
+
+    let bypassed = base.with_no_cache(true);
+    assert!(
+        !bypassed.should_read_cache() && !bypassed.should_write_cache(),
+        "--no-cache bypasses reads and writes"
+    );
+
+    let both = base.with_no_cache(true).with_refresh_cache(true);
+    assert!(
+        !both.should_read_cache() && !both.should_write_cache(),
+        "--no-cache wins for writes when both flags are set"
+    );
+
+    // cache_only forbids the online leg entirely, so refresh there can
+    // never rewrite: reads are off and nothing may be fetched.
+    let cache_only = RequestPolicy::cache_only().with_refresh_cache(true);
+    assert!(!cache_only.should_read_cache());
+    assert!(cache_only.should_write_cache());
+    assert!(!cache_only.can_request_online());
+}
+
+/// Changes the process working directory for the guard's lifetime.
+struct PolicyCwdGuard(std::path::PathBuf);
+
+impl PolicyCwdGuard {
+    fn enter(dir: &std::path::Path) -> Self {
+        let original = std::env::current_dir().unwrap();
+        std::env::set_current_dir(dir).unwrap();
+        Self(original)
+    }
+}
+
+impl Drop for PolicyCwdGuard {
+    fn drop(&mut self) {
+        let _ = std::env::set_current_dir(&self.0);
+    }
+}
+
+#[test]
+fn test_request_policy_default_under_nocfg_ignores_cache_config() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
+    let global = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let _cwd = PolicyCwdGuard::enter(project.path());
+    let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", global.path());
+    std::fs::write(global.path().join("config.toml"), "enable_cache = true\n").unwrap();
+
+    let nocfg = crate::config::TestNocfgGuard::set(true);
+    let policy = RequestPolicy::default();
+    assert!(!policy.allow_ai, "--nocfg disables AI");
+    assert!(
+        policy.no_cache,
+        "--nocfg ignores enable_cache=true, so the cache stays off \
+         (an explicit --cache re-enables it; see cli flag tests)"
+    );
+    assert!(!policy.should_read_cache() && !policy.should_write_cache());
+    drop(nocfg);
+
+    let _nocfg = crate::config::TestNocfgGuard::set(false);
+    let policy = RequestPolicy::default();
+    assert!(
+        !policy.no_cache,
+        "without --nocfg the config enables the cache"
+    );
+    assert!(policy.should_read_cache() && policy.should_write_cache());
+}
+
+#[tokio::test]
+async fn test_cli_refresh_and_no_cache_flags_drive_global_policy() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let _nocfg = crate::config::TestNocfgGuard::set(false);
+    let global = tempfile::tempdir().unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let _cwd = PolicyCwdGuard::enter(work.path());
+    let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", global.path());
+    let _policy = TestGlobalPolicyGuard::set_no_cache(false);
+    let args = |parts: &[&str]| -> Vec<String> { parts.iter().map(|s| s.to_string()).collect() };
+
+    crate::cli::run_cli_with_args(&args(&["dider", "--refresh-cache", "config", "show"]))
+        .await
+        .unwrap();
+    let policy = current_policy();
+    assert!(policy.refresh_cache && !policy.no_cache);
+    assert!(
+        !policy.should_read_cache() && policy.should_write_cache(),
+        "--refresh-cache: bypass the read, rewrite the entry"
+    );
+
+    crate::cli::run_cli_with_args(&args(&[
+        "dider",
+        "--refresh-cache",
+        "--no-cache",
+        "config",
+        "show",
+    ]))
+    .await
+    .unwrap();
+    let policy = current_policy();
+    assert!(policy.refresh_cache && policy.no_cache);
+    assert!(
+        !policy.should_read_cache() && !policy.should_write_cache(),
+        "--no-cache also suppresses the refresh write"
+    );
+
+    crate::cli::run_cli_with_args(&args(&["dider", "--cache", "config", "show"]))
+        .await
+        .unwrap();
+    assert!(!current_policy().no_cache, "--cache re-enables the cache");
+}

@@ -233,7 +233,12 @@ async fn test_fetch_work_message_reads_recorded_fixture_from_cache() {
     let doi = "10.1016/s0140-6736(97)11096-0";
     let url = works_url(doi).unwrap();
     cache
-        .set(&url, "crossref", 200, RETRACTED_WITH_CORRECTION.as_bytes())
+        .set(
+            &crate::http_cache::request_key(&url, "crossref", None),
+            "crossref",
+            200,
+            RETRACTED_WITH_CORRECTION.as_bytes(),
+        )
         .unwrap();
     let policy = crate::transport::RequestPolicy::cache_only();
 
@@ -248,7 +253,11 @@ async fn test_fetch_work_message_reads_recorded_fixture_from_cache() {
 
     cache
         .set(
-            &works_url("10.1000/garbage").unwrap(),
+            &crate::http_cache::request_key(
+                &works_url("10.1000/garbage").unwrap(),
+                "crossref",
+                None,
+            ),
             "crossref",
             200,
             b"<html>",
