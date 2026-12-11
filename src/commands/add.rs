@@ -149,11 +149,7 @@ fn validate_target_and_load_main(
     if let (Ok(t_canon), Ok(m_canon)) = (target_path.canonicalize(), main_bib_path.canonicalize())
         && t_canon == m_canon
     {
-        eprintln!(
-            "{}",
-            crate::ui::error("Target bibliography cannot be the main bibliography itself.")
-        );
-        std::process::exit(1);
+        anyhow::bail!("Target bibliography cannot be the main bibliography itself.");
     }
 
     let main_db = crate::parser::load_bib_file(main_bib_path)
@@ -590,6 +586,91 @@ mod tests {
         assert!(target_content.contains("@string{SICOMP = {SIAM J. Comput.}}"));
         assert!(target_content.contains("@article{apt-79"));
         assert!(target_content.contains("@article{ss-77"));
+    }
+
+    #[tokio::test]
+    async fn test_add_keys_refuses_main_bib_through_symlink_and_dotdot() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let _mutex = crate::config::TEST_ENV_MUTEX.lock().await;
+        let _guard = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", temp_dir.path());
+        let main_bib = temp_dir.path().join("main.bib");
+        let main_content = "@article{k, author = {A}, title = {T}, year = 1979}\n";
+        std::fs::write(&main_bib, main_content).unwrap();
+        std::fs::write(
+            temp_dir.path().join("config.toml"),
+            format!("main_bib = \"{}\"\n", main_bib.display()),
+        )
+        .unwrap();
+        std::fs::create_dir_all(temp_dir.path().join("sub")).unwrap();
+
+        let targets: Vec<String> = {
+            let mut v = vec![
+                temp_dir
+                    .path()
+                    .join("sub")
+                    .join("..")
+                    .join("main.bib")
+                    .to_string_lossy()
+                    .to_string(),
+            ];
+            #[cfg(unix)]
+            {
+                let link = temp_dir.path().join("link.bib");
+                std::os::unix::fs::symlink(&main_bib, &link).unwrap();
+                v.push(link.to_string_lossy().to_string());
+            }
+            v
+        };
+        for target in &targets {
+            let res = add_keys_from_main_bib(&["k".to_string()], Some(target), true).await;
+            let err = format!("{:#}", res.expect_err("main_bib as target must be refused"));
+            assert!(
+                err.contains("cannot be the main bibliography"),
+                "{target}: {err}"
+            );
+            assert_eq!(std::fs::read_to_string(&main_bib).unwrap(), main_content);
+            assert!(!temp_dir.path().join("main.bib.bak").exists());
+        }
+    }
+
+    #[test]
+    fn test_append_entry_to_target_directory_fails_without_writing() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let target_dir = temp_dir.path().join("dir.bib");
+        std::fs::create_dir(&target_dir).unwrap();
+        let mut entry = BibEntry::new("k", "article");
+        entry.fields.insert("title".to_string(), "T".to_string());
+        let res = append_entry_to_target(&entry, Some(&target_dir.to_string_lossy()));
+        assert!(res.is_err());
+        assert!(target_dir.is_dir());
+        assert!(!temp_dir.path().join("dir.bib.lock").exists());
+    }
+
+    #[tokio::test]
+    async fn test_add_keys_into_missing_parent_directory_creates_it() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let _mutex = crate::config::TEST_ENV_MUTEX.lock().await;
+        let _guard = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", temp_dir.path());
+        let main_bib = temp_dir.path().join("main.bib");
+        std::fs::write(
+            &main_bib,
+            "@article{k, author = {A}, title = {T}, year = 1979}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            temp_dir.path().join("config.toml"),
+            format!("main_bib = \"{}\"\n", main_bib.display()),
+        )
+        .unwrap();
+        let target = temp_dir.path().join("sub/dir/new.bib");
+        add_keys_from_main_bib(&["k".to_string()], Some(target.to_str().unwrap()), true)
+            .await
+            .unwrap();
+        assert!(
+            std::fs::read_to_string(&target)
+                .unwrap()
+                .contains("@article{k,")
+        );
     }
 
     #[tokio::test]

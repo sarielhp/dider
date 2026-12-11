@@ -1,6 +1,6 @@
 use crate::latex_parser::{CITE_ARG_GROUP, CITE_CMD_START, is_multicite_command};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub fn replace_citation_keys(content: &str, fixes: &HashMap<String, String>) -> String {
     let mut output = String::with_capacity(content.len());
@@ -183,27 +183,65 @@ pub fn run(file_path: &str, bib_arg: Option<&str>) -> anyhow::Result<()> {
     let docs = crate::latex_parser::LatexParser::extract_document_files(&tex_path)
         .unwrap_or_else(|_| vec![tex_path.clone()]);
 
+    // Lock and read every document before writing any of them: a document
+    // that cannot be read (or locked) must fail the run with nothing
+    // changed, not after its predecessors were already rewritten. A file
+    // listed twice is locked once: a second exclusive flock from this
+    // process would block against the first.
+    let mut seen_docs = std::collections::HashSet::new();
+    let docs: Vec<&PathBuf> = docs
+        .iter()
+        .filter(|doc| seen_docs.insert((*doc).clone()))
+        .collect();
+    let _locks = docs
+        .iter()
+        .map(|doc| crate::fs_utils::lock_file_exclusive(doc))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let mut pending: Vec<(PathBuf, String, String)> = Vec::new();
     for doc in &docs {
-        let _lock = crate::fs_utils::lock_file_exclusive(doc)?;
-        apply_to_document(doc, &fixes)?;
+        let original = std::fs::read_to_string(doc)?;
+        let updated = replace_citation_keys(&original, &fixes);
+        if updated == original {
+            println!("No keys to update in {}.", doc.display());
+        } else {
+            pending.push(((*doc).clone(), original, updated));
+        }
+    }
+
+    let mut written: Vec<&(PathBuf, String, String)> = Vec::new();
+    for item in &pending {
+        let (doc, _original, updated) = item;
+        if let Err(e) = apply_to_document(doc, updated) {
+            let failed: Vec<String> = written
+                .iter()
+                .filter_map(|(path, orig, _)| {
+                    crate::fs_utils::replace_atomically(path, orig.as_bytes())
+                        .err()
+                        .map(|re| format!("{}: {re}", path.display()))
+                })
+                .collect();
+            return Err(if failed.is_empty() {
+                e.context(format!(
+                    "fix-keys-one failed; the {} already-updated file(s) were restored, nothing was changed",
+                    written.len()
+                ))
+            } else {
+                e.context(format!(
+                    "fix-keys-one failed and could not restore: {}",
+                    failed.join("; ")
+                ))
+            });
+        }
+        written.push(item);
     }
 
     Ok(())
 }
 
-fn apply_to_document(tex_path: &Path, fixes: &HashMap<String, String>) -> anyhow::Result<()> {
-    let file_path = tex_path.display();
-    let content = std::fs::read_to_string(tex_path)?;
-
-    let updated = replace_citation_keys(&content, fixes);
-    if updated == content {
-        println!("No keys to update in {}.", file_path);
-    } else {
-        crate::fs_utils::backup_before_rewrite(tex_path, updated.as_bytes())?;
-        crate::fs_utils::replace_atomically(tex_path, updated.as_bytes())?;
-        println!("Updated keys in {}.", file_path);
-    }
-
+fn apply_to_document(tex_path: &Path, updated: &str) -> anyhow::Result<()> {
+    crate::fs_utils::backup_before_rewrite(tex_path, updated.as_bytes())?;
+    crate::fs_utils::replace_atomically(tex_path, updated.as_bytes())?;
+    println!("Updated keys in {}.", tex_path.display());
     Ok(())
 }
 
@@ -217,15 +255,64 @@ mod tests {
         let tex = dir.path().join("paper.tex");
         let bak = dir.path().join("paper.tex.bak");
         std::fs::write(&tex, r"\cite{old}").unwrap();
-        let fixes = HashMap::from([("old".to_string(), "new".to_string())]);
 
-        apply_to_document(&tex, &fixes).unwrap();
+        apply_to_document(&tex, r"\cite{new}").unwrap();
         assert_eq!(std::fs::read_to_string(&tex).unwrap(), r"\cite{new}");
         assert_eq!(std::fs::read_to_string(&bak).unwrap(), r"\cite{old}");
 
-        // Nothing left to rewrite: the undo state stays.
-        apply_to_document(&tex, &fixes).unwrap();
+        // Writing the content already in place leaves the undo state alone.
+        apply_to_document(&tex, r"\cite{new}").unwrap();
         assert_eq!(std::fs::read_to_string(&bak).unwrap(), r"\cite{old}");
+    }
+
+    #[test]
+    fn test_fix_keys_one_unreadable_later_input_changes_nothing() {
+        // Regression: documents were rewritten one at a time, so a later
+        // `\input` file that cannot be read left earlier files rewritten
+        // while the command reported an error.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("refs.bib"),
+            "% former-key: oldkey\n@article{newkey, author={A}, title={T}, year={2020}}\n",
+        )
+        .unwrap();
+        let main = dir.path().join("paper.tex");
+        let main_text = "\\cite{oldkey}\n\\input{ch/a}\n\\input{ch/b}\n\\bibliography{refs}\n";
+        std::fs::write(&main, main_text).unwrap();
+        std::fs::create_dir_all(dir.path().join("ch")).unwrap();
+        let a = dir.path().join("ch/a.tex");
+        std::fs::write(&a, "A \\cite{oldkey}\n").unwrap();
+        let b = dir.path().join("ch/b.tex");
+        std::fs::write(&b, b"B \xff invalid utf8 \\cite{oldkey}\n").unwrap();
+
+        let res = run(main.to_str().unwrap(), None);
+        assert!(res.is_err());
+        assert_eq!(std::fs::read_to_string(&main).unwrap(), main_text);
+        assert_eq!(std::fs::read_to_string(&a).unwrap(), "A \\cite{oldkey}\n");
+        assert!(!dir.path().join("paper.tex.bak").exists());
+        assert!(!dir.path().join("ch/a.tex.bak").exists());
+        assert!(!dir.path().join("paper.tex.lock").exists());
+    }
+
+    #[test]
+    fn test_fix_keys_one_preserves_crlf_line_endings() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("refs.bib"),
+            "% former-key: oldkey\n@article{newkey, author={A}, title={T}, year={2020}}\n",
+        )
+        .unwrap();
+        let tex = dir.path().join("paper.tex");
+        std::fs::write(
+            &tex,
+            "\\cite{oldkey}\r\nText \\cite{oldkey, other}\r\n\\bibliography{refs}\r\n",
+        )
+        .unwrap();
+        run(tex.to_str().unwrap(), None).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&tex).unwrap(),
+            "\\cite{newkey}\r\nText \\cite{newkey, other}\r\n\\bibliography{refs}\r\n"
+        );
     }
 
     #[test]

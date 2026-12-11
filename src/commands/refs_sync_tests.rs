@@ -200,3 +200,35 @@ async fn test_sync_single_entry_incremental_index() {
     assert!(matches!(outcome2, SyncEntryOutcome::Unchanged));
     assert_eq!(db.len(), 1);
 }
+
+#[tokio::test]
+async fn test_sync_to_main_bib_creates_missing_parent_and_refuses_directory() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let temp_dir = tempfile::tempdir().unwrap();
+    let config_dir = temp_dir.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let _env_guard = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", &config_dir);
+    let resolved = build_test_sync_citations();
+    let opts = SyncOptions {
+        no_enrich: true,
+        no_ai: true,
+        offline: true,
+    };
+
+    // A main_bib in a missing directory is created (with its directory).
+    let main_bib = temp_dir.path().join("sub/dir/master.bib");
+    Config::set("main_bib", &main_bib.to_string_lossy()).unwrap();
+    sync_to_main_bib(&resolved, opts, &Config::load())
+        .await
+        .unwrap();
+    assert!(main_bib.exists());
+
+    // A main_bib that is a directory fails and is left intact.
+    let main_dir = temp_dir.path().join("maindir.bib");
+    std::fs::create_dir(&main_dir).unwrap();
+    Config::set("main_bib", &main_dir.to_string_lossy()).unwrap();
+    let res = sync_to_main_bib(&resolved, opts, &Config::load()).await;
+    assert!(res.is_err());
+    assert!(main_dir.is_dir());
+    assert!(!temp_dir.path().join("maindir.bib.lock").exists());
+}

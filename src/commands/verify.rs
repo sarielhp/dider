@@ -31,6 +31,13 @@ pub fn run(keys: &[String], file_opt: Option<&str>, note: Option<&str>) -> anyho
         );
         std::process::exit(1);
     }
+    if let Some(n) = note
+        && !braces_balanced(n)
+    {
+        anyhow::bail!(
+            "--note has unbalanced braces and would corrupt the bibliography; escape them as \\{{ and \\}} or fix the note"
+        );
+    }
     let target_path = crate::fs_utils::resolved_write_target(raw_path)?;
     let _lock = crate::fs_utils::lock_file_exclusive(&target_path)?;
 
@@ -72,6 +79,30 @@ pub fn run(keys: &[String], file_opt: Option<&str>, note: Option<&str>) -> anyho
     }
 
     Ok(())
+}
+
+/// Whether `note`'s braces balance (backslash-escaped braces do not count).
+/// The note is emitted inside `dider_note = {...}`, so an unbalanced brace
+/// would close the value early and corrupt the entry.
+fn braces_balanced(note: &str) -> bool {
+    let mut depth = 0i32;
+    let mut chars = note.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0
 }
 
 /// Stamps each distinct key as manually verified. Returns the stamped keys
@@ -212,5 +243,91 @@ mod tests {
         let (verified, missing) = stamp_manual(&mut db, &keys, Some("n"), "2026-01-01");
         assert_eq!(verified, vec!["k".to_string()]);
         assert!(missing.is_empty());
+    }
+
+    #[test]
+    fn test_verify_rejects_unbalanced_brace_note_without_writing() {
+        for note in ["see } brace", "see { brace", "a } @article{x,", "{ok}}"] {
+            let temp_dir = tempfile::tempdir().unwrap();
+            let target_bib = temp_dir.path().join("target.bib");
+            let original = "@misc{k, author = {A}, title = {T}, year = 2024}\n";
+            std::fs::write(&target_bib, original).unwrap();
+            let res = run(
+                &["k".to_string()],
+                Some(target_bib.to_str().unwrap()),
+                Some(note),
+            );
+            let err = format!("{:#}", res.expect_err("unbalanced note must be rejected"));
+            assert!(err.contains("unbalanced braces"), "{note}: {err}");
+            assert_eq!(
+                std::fs::read_to_string(&target_bib).unwrap(),
+                original,
+                "note {note:?} must not be written"
+            );
+            assert!(!temp_dir.path().join("target.bib.bak").exists());
+        }
+    }
+
+    #[test]
+    fn test_verify_accepts_balanced_and_escaped_brace_notes() {
+        for (note, needle) in [
+            ("see {Appendix} A", "dider_note   = {see {Appendix} A}"),
+            (
+                r"cost 50\% \{draft\}",
+                r"dider_note   = {cost 50\% \{draft\}}",
+            ),
+        ] {
+            let temp_dir = tempfile::tempdir().unwrap();
+            let target_bib = temp_dir.path().join("target.bib");
+            std::fs::write(
+                &target_bib,
+                "@misc{k, author = {A}, title = {T}, year = 2024}\n",
+            )
+            .unwrap();
+            run(
+                &["k".to_string()],
+                Some(target_bib.to_str().unwrap()),
+                Some(note),
+            )
+            .unwrap();
+            let content = std::fs::read_to_string(&target_bib).unwrap();
+            assert!(content.contains(needle), "{note}: {content}");
+            let db = crate::parser::load_bib_file(&target_bib).unwrap();
+            assert_eq!(db.get("k").unwrap().fields.get("dider_note").unwrap(), note);
+        }
+    }
+
+    #[test]
+    fn test_verify_unknown_key_in_empty_file_writes_nothing() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let target_bib = temp_dir.path().join("empty.bib");
+        std::fs::write(&target_bib, "").unwrap();
+        let res = run(&["k".to_string()], Some(target_bib.to_str().unwrap()), None);
+        assert!(res.is_err());
+        assert_eq!(std::fs::read_to_string(&target_bib).unwrap(), "");
+        assert!(!temp_dir.path().join("empty.bib.bak").exists());
+    }
+
+    #[test]
+    #[ignore = "design question: citation-key lookup is exact-case in BibDatabase::get_mut (used by every command), while BibTeX cite keys are case-insensitive; deciding whether verify/add/extract should match keys case-insensitively is a cross-command design choice"]
+    fn test_verify_key_lookup_is_case_insensitive() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let target_bib = temp_dir.path().join("target.bib");
+        std::fs::write(
+            &target_bib,
+            "@misc{Knuth84, author = {A}, title = {T}, year = 1984}\n",
+        )
+        .unwrap();
+        run(
+            &["knuth84".to_string()],
+            Some(target_bib.to_string_lossy().as_ref()),
+            None,
+        )
+        .unwrap();
+        assert!(
+            std::fs::read_to_string(&target_bib)
+                .unwrap()
+                .contains("dider_audit")
+        );
     }
 }

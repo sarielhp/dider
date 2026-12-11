@@ -23,22 +23,14 @@ pub async fn run(
     let target_path_str = resolve_merge_target(target, file_flag)?;
 
     let source_path = Path::new(source);
-    if !source_path.exists() {
-        eprintln!(
-            "{}",
-            crate::ui::error(&format!("source file not found: {}", source))
-        );
-        std::process::exit(1);
-    }
+    anyhow::ensure!(source_path.exists(), "source file not found: {}", source);
 
     let raw_target = Path::new(&target_path_str);
-    if !raw_target.exists() {
-        eprintln!(
-            "{}",
-            crate::ui::error(&format!("target file not found: {}", target_path_str))
-        );
-        std::process::exit(1);
-    }
+    anyhow::ensure!(
+        raw_target.exists(),
+        "target file not found: {}",
+        target_path_str
+    );
     let target_path = crate::fs_utils::resolved_write_target(raw_target)?;
 
     let _lock = crate::fs_utils::lock_file_exclusive(&target_path)?;
@@ -344,6 +336,80 @@ mod tests {
         assert_eq!(content.matches("% second line").count(), 1, "{content}");
         assert_eq!(content.matches("% target note").count(), 1, "{content}");
         assert_eq!(content.matches("@article{s1").count(), 1);
+    }
+
+    #[tokio::test]
+    async fn test_merge_missing_source_or_target_fails_without_creating() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let target_file = temp_dir.path().join("target.bib");
+        let target_content = "@article{real, title = {Real}}\n";
+        std::fs::write(&target_file, target_content).unwrap();
+        let source_file = temp_dir.path().join("source.bib");
+        std::fs::write(&source_file, "@article{s, title = {S}}\n").unwrap();
+
+        // Missing target (file and parent directory alike): refused, and
+        // neither the file nor the directory is created.
+        for target in [
+            temp_dir.path().join("new.bib"),
+            temp_dir.path().join("sub/out.bib"),
+        ] {
+            let res = run(
+                source_file.to_str().unwrap(),
+                Some(target.to_string_lossy().to_string()),
+                None,
+                true,
+                false,
+                false,
+            )
+            .await;
+            let err = format!("{:#}", res.expect_err("missing target must fail"));
+            assert!(err.contains("target file not found"), "{err}");
+            assert!(!target.exists());
+        }
+        assert!(!temp_dir.path().join("sub").exists());
+
+        // Missing source: the target is left byte-identical.
+        let res = run(
+            temp_dir.path().join("nope.bib").to_str().unwrap(),
+            Some(target_file.to_string_lossy().to_string()),
+            None,
+            true,
+            false,
+            false,
+        )
+        .await;
+        let err = format!("{:#}", res.expect_err("missing source must fail"));
+        assert!(err.contains("source file not found"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&target_file).unwrap(),
+            target_content
+        );
+    }
+
+    #[tokio::test]
+    async fn test_merge_source_into_itself_does_not_duplicate() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let file = temp_dir.path().join("self.bib");
+        std::fs::write(
+            &file,
+            "% note\n\n@article{k,\n  author       = {A},\n  title        = {T},\n  year         = 2020\n}\n",
+        )
+        .unwrap();
+        run(
+            file.to_str().unwrap(),
+            Some(file.to_string_lossy().to_string()),
+            None,
+            true,
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+        let content = std::fs::read_to_string(&file).unwrap();
+        assert_eq!(content.matches("@article{k,").count(), 1, "{content}");
+        assert_eq!(content.matches("% note").count(), 1, "{content}");
+        let db = crate::parser::parse_bib(&content).unwrap();
+        assert_eq!(db.len(), 1);
     }
 
     #[tokio::test]

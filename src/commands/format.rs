@@ -34,7 +34,8 @@ pub enum FormatAction {
         #[arg(
             long,
             help = "Rewrite keys (overrides config)",
-            long_help = "Rewrite BibTeX entry keys (overrides config)"
+            long_help = "Rewrite BibTeX entry keys (overrides config)",
+            conflicts_with = "no_rewrite_keys"
         )]
         rewrite_keys: bool,
         #[arg(
@@ -229,7 +230,13 @@ pub fn run_format_file_dest(
             path: out_file,
             no_backup,
         } => {
-            let out_target = crate::fs_utils::resolved_write_target(Path::new(&out_file))?;
+            let raw_out = Path::new(&out_file);
+            if let Some(parent) = raw_out.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
+            }
+            let out_target = crate::fs_utils::resolved_write_target(raw_out)?;
             if !no_backup {
                 crate::fs_utils::backup_before_rewrite(&out_target, formatted.as_bytes())?;
             }
@@ -409,6 +416,80 @@ mod tests {
         format_to_output(&src, &out2, false);
         let bak = std::fs::read_to_string(temp_dir.path().join("out2.bib.bak")).unwrap();
         assert_eq!(bak, "old\n");
+    }
+
+    #[tokio::test]
+    async fn test_format_file_output_creates_missing_parent_directory() {
+        let _mutex = crate::config::TEST_ENV_MUTEX.lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let _guard = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", temp_dir.path());
+        let src = temp_dir.path().join("refs.bib");
+        std::fs::write(&src, "@article{k,\n  title = {T},\n  year = {1984}\n}\n").unwrap();
+        let out = temp_dir.path().join("sub/dir/out.bib");
+        handle_format_file(FormatFileArgs {
+            file: src.to_string_lossy().to_string(),
+            dry_run: false,
+            in_place: false,
+            output: Some(out.to_string_lossy().to_string()),
+            no_backup: false,
+            rewrite_keys: false,
+            no_rewrite_keys: true,
+            key_style: None,
+        })
+        .unwrap();
+        assert!(
+            std::fs::read_to_string(&out)
+                .unwrap()
+                .contains("@article{k,")
+        );
+    }
+
+    #[tokio::test]
+    async fn test_format_file_output_to_existing_directory_fails_without_writing() {
+        let _mutex = crate::config::TEST_ENV_MUTEX.lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let _guard = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", temp_dir.path());
+        let src = temp_dir.path().join("refs.bib");
+        let original = "@article{k,\n  title = {T},\n  year = {1984}\n}\n";
+        std::fs::write(&src, original).unwrap();
+        let out_dir = temp_dir.path().join("outdir.bib");
+        std::fs::create_dir(&out_dir).unwrap();
+        for no_backup in [false, true] {
+            let res = handle_format_file(FormatFileArgs {
+                file: src.to_string_lossy().to_string(),
+                dry_run: false,
+                in_place: false,
+                output: Some(out_dir.to_string_lossy().to_string()),
+                no_backup,
+                rewrite_keys: false,
+                no_rewrite_keys: true,
+                key_style: None,
+            });
+            assert!(res.is_err(), "no_backup={no_backup}");
+            assert!(out_dir.is_dir());
+            assert_eq!(std::fs::read_to_string(&src).unwrap(), original);
+        }
+    }
+
+    #[test]
+    fn test_format_file_cli_rewrite_keys_flags_conflict() {
+        use clap::Parser;
+        #[derive(Parser, Debug)]
+        struct Wrapper {
+            #[command(subcommand)]
+            action: FormatAction,
+        }
+        assert!(
+            Wrapper::try_parse_from([
+                "test",
+                "file",
+                "a.bib",
+                "--rewrite-keys",
+                "--no-rewrite-keys"
+            ])
+            .is_err(),
+            "'--rewrite-keys' and '--no-rewrite-keys' are opposites and must conflict"
+        );
     }
 
     #[test]

@@ -162,6 +162,56 @@ fn test_audit_in_place_safety_net() {
     );
 }
 
+fn audit_args(file: &std::path::Path, output: Option<String>) -> AuditArgs {
+    AuditArgs {
+        file: file.to_string_lossy().to_string(),
+        dry_run: false,
+        reset: false,
+        output,
+        no_backup: false,
+        keep_junk_fields: false,
+        threads: 1,
+        sources: Some("dblp".to_string()),
+        json: false,
+    }
+}
+
+#[tokio::test]
+async fn test_audit_output_creates_missing_parent_directory() {
+    let _lock = crate::config::TEST_ENV_MUTEX.lock().await;
+    let cfg_dir = tempfile::tempdir().unwrap();
+    let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", cfg_dir.path());
+    let temp = tempfile::tempdir().unwrap();
+    let bib = temp.path().join("empty.bib");
+    std::fs::write(&bib, "").unwrap();
+    let out = temp.path().join("sub/dir/out.bib");
+    run(audit_args(&bib, Some(out.to_string_lossy().to_string())))
+        .await
+        .unwrap();
+    assert!(out.exists(), "-o must create missing parent directories");
+    assert_eq!(std::fs::read_to_string(&bib).unwrap(), "");
+}
+
+#[tokio::test]
+async fn test_audit_output_to_existing_directory_fails_without_writing() {
+    let _lock = crate::config::TEST_ENV_MUTEX.lock().await;
+    let cfg_dir = tempfile::tempdir().unwrap();
+    let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", cfg_dir.path());
+    let temp = tempfile::tempdir().unwrap();
+    let bib = temp.path().join("empty.bib");
+    std::fs::write(&bib, "").unwrap();
+    let out_dir = temp.path().join("outdir.bib");
+    std::fs::create_dir(&out_dir).unwrap();
+    let res = run(audit_args(
+        &bib,
+        Some(out_dir.to_string_lossy().to_string()),
+    ))
+    .await;
+    assert!(res.is_err());
+    assert!(out_dir.is_dir());
+    assert_eq!(std::fs::read_to_string(&bib).unwrap(), "");
+}
+
 #[tokio::test]
 async fn test_audit_hallucinated_doi_moved_to_doi_wrong() {
     let entry = fake_entry_with_doi("fake2026");

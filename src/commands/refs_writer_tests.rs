@@ -60,6 +60,34 @@ async fn test_write_and_append_entries() {
     assert_eq!(std::fs::read_to_string(&bak).unwrap(), read1);
 }
 
+#[test]
+fn test_overwrite_and_append_create_missing_parent_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let entries = vec!["@article{K1,\n  author = {A},\n}\n".to_string()];
+
+    let target = temp.path().join("sub/dir/out.bib");
+    overwrite_to_file(&target, &entries, false).unwrap();
+    assert!(std::fs::read_to_string(&target).unwrap().contains("K1"));
+
+    let target2 = temp.path().join("other/dir/out.bib");
+    append_to_file(&target2, &entries, false).unwrap();
+    assert!(std::fs::read_to_string(&target2).unwrap().contains("K1"));
+}
+
+#[test]
+fn test_overwrite_and_append_to_directory_fail_without_writing() {
+    let temp = tempfile::tempdir().unwrap();
+    let out_dir = temp.path().join("outdir.bib");
+    std::fs::create_dir(&out_dir).unwrap();
+    let entries = vec!["@article{K1,\n  author = {A},\n}\n".to_string()];
+
+    assert!(overwrite_to_file(&out_dir, &entries, true).is_err());
+    assert!(append_to_file(&out_dir, &entries, true).is_err());
+    assert!(out_dir.is_dir());
+    assert!(!temp.path().join("outdir.bib.lock").exists());
+    assert!(!temp.path().join("outdir.bib.bak").exists());
+}
+
 #[tokio::test]
 async fn test_format_single_resolved_citation_dblp_verified_no_doi_key() {
     let cand = Candidate {

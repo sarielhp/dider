@@ -205,10 +205,12 @@ pub(crate) fn plan_bibs(paths: &[PathBuf], style: &str) -> anyhow::Result<Vec<Bi
 /// `\cite{dup}` to the first entry, but each entry gets its own new key, so
 /// no single rewrite is correct.
 fn check_duplicate_keys(plan: &BibPlan) -> anyhow::Result<()> {
+    // BibTeX keys are case-insensitive (see `bibfile lint`), so `Smith20`
+    // and `smith20` are the same key as far as `\cite` resolution goes.
     let mut seen = HashSet::new();
     for (old, _) in plan.key_pairs() {
         anyhow::ensure!(
-            seen.insert(old),
+            seen.insert(old.to_lowercase()),
             "Duplicate key '{old}' in {}: two entries share it, so its \\cite commands \
              cannot be rewritten. Rename or remove one of the entries first.",
             plan.path.display()
@@ -224,14 +226,15 @@ pub(crate) fn check_key_collisions(plans: &[BibPlan]) -> anyhow::Result<()> {
     for plan in plans {
         check_duplicate_keys(plan)?;
     }
-    let mut by_new: HashMap<&str, (&Path, &str)> = HashMap::new();
-    let mut by_old: HashMap<&str, (&Path, &str)> = HashMap::new();
+    // Keys compare case-insensitively, as BibTeX resolves them.
+    let mut by_new: HashMap<String, (&Path, &str)> = HashMap::new();
+    let mut by_old: HashMap<String, (&Path, &str)> = HashMap::new();
     for plan in plans {
         for (old, new) in plan.key_pairs() {
             let here = plan.path.as_path();
-            if let Some(&(file, other_old)) = by_new.get(new)
+            if let Some(&(file, other_old)) = by_new.get(&new.to_lowercase())
                 && file != here
-                && other_old != old
+                && other_old.to_lowercase() != old.to_lowercase()
             {
                 anyhow::bail!(
                     "Key collision: '{old}' in {} and '{other_old}' in {} would both become '{new}'. \
@@ -240,9 +243,9 @@ pub(crate) fn check_key_collisions(plans: &[BibPlan]) -> anyhow::Result<()> {
                     file.display()
                 );
             }
-            if let Some(&(file, other_new)) = by_old.get(old)
+            if let Some(&(file, other_new)) = by_old.get(&old.to_lowercase())
                 && file != here
-                && other_new != new
+                && other_new.to_lowercase() != new.to_lowercase()
             {
                 anyhow::bail!(
                     "Key '{old}' appears in {} and {} but would become '{other_new}' and '{new}'. \
@@ -251,8 +254,8 @@ pub(crate) fn check_key_collisions(plans: &[BibPlan]) -> anyhow::Result<()> {
                     here.display()
                 );
             }
-            by_new.entry(new).or_insert((here, old));
-            by_old.entry(old).or_insert((here, new));
+            by_new.entry(new.to_lowercase()).or_insert((here, old));
+            by_old.entry(old.to_lowercase()).or_insert((here, new));
         }
     }
     Ok(())

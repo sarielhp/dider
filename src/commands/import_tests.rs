@@ -221,6 +221,74 @@ async fn import_without_target_or_main_bib_prints_and_writes_nothing() {
 }
 
 #[tokio::test]
+async fn import_creates_missing_parent_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let _mutex = crate::config::TEST_ENV_MUTEX.lock().await;
+    let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", dir.path());
+    let target = dir.path().join("sub/dir/out.bib");
+    run(
+        fixture("springer.ris").to_str().unwrap(),
+        Some(target.to_str().unwrap()),
+        true,
+    )
+    .await
+    .unwrap();
+    let db = crate::parser::load_bib_file(&target).unwrap();
+    assert_eq!(db.len(), 2);
+}
+
+#[tokio::test]
+async fn import_into_directory_fails_without_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let _mutex = crate::config::TEST_ENV_MUTEX.lock().await;
+    let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", dir.path());
+    let target_dir = dir.path().join("outdir.bib");
+    std::fs::create_dir(&target_dir).unwrap();
+    let res = run(
+        fixture("springer.ris").to_str().unwrap(),
+        Some(target_dir.to_str().unwrap()),
+        true,
+    )
+    .await;
+    assert!(res.is_err());
+    assert!(target_dir.is_dir());
+    assert!(!dir.path().join("outdir.bib.lock").exists());
+}
+
+#[tokio::test]
+async fn import_into_unparseable_target_fails_without_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let _mutex = crate::config::TEST_ENV_MUTEX.lock().await;
+    let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", dir.path());
+    let target = dir.path().join("broken.bib");
+    let original = "@article{broken, title = {unclosed\n";
+    std::fs::write(&target, original).unwrap();
+    let res = run(
+        fixture("springer.ris").to_str().unwrap(),
+        Some(target.to_str().unwrap()),
+        true,
+    )
+    .await;
+    assert!(res.is_err());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), original);
+    assert!(!dir.path().join("broken.bib.bak").exists());
+}
+
+#[tokio::test]
+#[ignore = "design question: `bibfile import in.ris -f in.ris` appends BibTeX entries to the RIS input itself (entries are read first, so nothing is lost, and a .bak is kept); decide whether naming the input as the target should be refused like the main_bib guards"]
+async fn import_refuses_to_append_to_its_own_input_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let _mutex = crate::config::TEST_ENV_MUTEX.lock().await;
+    let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", dir.path());
+    let input = dir.path().join("in.ris");
+    let ris = "TY  - JOUR\nAU  - Ann Author\nTI  - Alpha Results\nPY  - 2020\nER  - \n";
+    std::fs::write(&input, ris).unwrap();
+    let res = run(input.to_str().unwrap(), Some(input.to_str().unwrap()), true).await;
+    assert!(res.is_err());
+    assert_eq!(std::fs::read_to_string(&input).unwrap(), ris);
+}
+
+#[tokio::test]
 async fn import_into_configured_main_bib() {
     let dir = tempfile::tempdir().unwrap();
     let main_bib = dir.path().join("main.bib");

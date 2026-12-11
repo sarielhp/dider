@@ -229,7 +229,13 @@ fn emit_result(
 ) -> anyhow::Result<()> {
     // Default is a stdout preview; only `-i` or `-o` write anything.
     if let Some(out_path) = &args.output {
-        let out_target = crate::fs_utils::resolved_write_target(Path::new(out_path))?;
+        let raw_out = Path::new(out_path);
+        if let Some(parent) = raw_out.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        let out_target = crate::fs_utils::resolved_write_target(raw_out)?;
         if !args.no_backup {
             crate::fs_utils::backup_before_rewrite(&out_target, formatted.as_bytes())?;
         }
@@ -576,6 +582,146 @@ mod tests {
         run(args(&clean, &again)).await.unwrap();
         assert_eq!(out, std::fs::read_to_string(&again).unwrap(), "idempotent");
         assert_bibtex_reads(temp_dir.path(), "clean");
+    }
+
+    #[tokio::test]
+    async fn test_fix_output_creates_missing_parent_directory() {
+        let _mutex = crate::config::TEST_ENV_MUTEX.lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let _guard = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", temp_dir.path());
+        let bib = temp_dir.path().join("in.bib");
+        let original =
+            "@article{k,\n  author = {A},\n  title = {T},\n  year = {2020},\n  pages = {1-5}\n}\n";
+        std::fs::write(&bib, original).unwrap();
+        let out = temp_dir.path().join("sub/dir/out.bib");
+        run(FixArgs {
+            file: bib.to_string_lossy().to_string(),
+            dry_run: false,
+            in_place: false,
+            output: Some(out.to_string_lossy().to_string()),
+            no_backup: false,
+            strip_junk_fields: false,
+        })
+        .await
+        .unwrap();
+        let written = std::fs::read_to_string(&out).unwrap();
+        assert!(written.contains("1--5"), "{written}");
+        assert_eq!(std::fs::read_to_string(&bib).unwrap(), original);
+    }
+
+    #[tokio::test]
+    async fn test_fix_output_to_existing_directory_fails_without_writing() {
+        let _mutex = crate::config::TEST_ENV_MUTEX.lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let _guard = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", temp_dir.path());
+        let bib = temp_dir.path().join("in.bib");
+        let original = "@article{k, author = {A}, title = {T}, year = {2020}}\n";
+        std::fs::write(&bib, original).unwrap();
+        let out_dir = temp_dir.path().join("outdir.bib");
+        std::fs::create_dir(&out_dir).unwrap();
+        for no_backup in [false, true] {
+            let res = run(FixArgs {
+                file: bib.to_string_lossy().to_string(),
+                dry_run: false,
+                in_place: false,
+                output: Some(out_dir.to_string_lossy().to_string()),
+                no_backup,
+                strip_junk_fields: false,
+            })
+            .await;
+            assert!(res.is_err(), "no_backup={no_backup}");
+            assert!(out_dir.is_dir());
+            assert_eq!(std::fs::read_to_string(&bib).unwrap(), original);
+            assert!(!temp_dir.path().join("outdir.bib.bak").exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn test_fix_output_naming_the_input_file_rewrites_it_with_backup() {
+        let _mutex = crate::config::TEST_ENV_MUTEX.lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let _guard = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", temp_dir.path());
+        let bib = temp_dir.path().join("in.bib");
+        let original = "@article{k, author = {A}, title = {T}, year = {2020}, pages = {1-5}}\n";
+        std::fs::write(&bib, original).unwrap();
+        run(FixArgs {
+            file: bib.to_string_lossy().to_string(),
+            dry_run: false,
+            in_place: false,
+            output: Some(bib.to_string_lossy().to_string()),
+            no_backup: false,
+            strip_junk_fields: false,
+        })
+        .await
+        .unwrap();
+        let written = std::fs::read_to_string(&bib).unwrap();
+        assert!(written.contains("1--5"), "{written}");
+        assert_eq!(
+            std::fs::read_to_string(temp_dir.path().join("in.bib.bak")).unwrap(),
+            original
+        );
+    }
+
+    #[tokio::test]
+    async fn test_fix_in_place_normalizes_crlf_and_backs_up_original_bytes() {
+        let _mutex = crate::config::TEST_ENV_MUTEX.lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let _guard = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", temp_dir.path());
+        let bib = temp_dir.path().join("crlf.bib");
+        let original =
+            "@article{k,\r\n  author = {A},\r\n  title = {T},\r\n  year = {2020}\r\n}\r\n";
+        std::fs::write(&bib, original).unwrap();
+        run(FixArgs {
+            file: bib.to_string_lossy().to_string(),
+            dry_run: false,
+            in_place: true,
+            output: None,
+            no_backup: false,
+            strip_junk_fields: false,
+        })
+        .await
+        .unwrap();
+        let fixed = std::fs::read_to_string(&bib).unwrap();
+        assert!(!fixed.contains('\r'), "{fixed}");
+        assert!(crate::parser::parse_bib(&fixed).unwrap().get("k").is_some());
+        assert_eq!(
+            std::fs::read(temp_dir.path().join("crlf.bib.bak")).unwrap(),
+            original.as_bytes()
+        );
+    }
+
+    #[tokio::test]
+    async fn test_fix_in_place_empty_file_stays_empty_without_backup() {
+        let _mutex = crate::config::TEST_ENV_MUTEX.lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let _guard = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", temp_dir.path());
+        let bib = temp_dir.path().join("empty.bib");
+        std::fs::write(&bib, "").unwrap();
+        run(FixArgs {
+            file: bib.to_string_lossy().to_string(),
+            dry_run: false,
+            in_place: true,
+            output: None,
+            no_backup: false,
+            strip_junk_fields: false,
+        })
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&bib).unwrap(), "");
+        assert!(!temp_dir.path().join("empty.bib.bak").exists());
+    }
+
+    #[test]
+    #[ignore = "design question: a leading UTF-8 BOM parses as a @comment holding the BOM and is re-emitted by fix/format; stripping it belongs to the shared parser (outside src/commands/), so decide there whether BOMs are dropped or kept"]
+    fn test_fix_strips_leading_bom_instead_of_emitting_comment() {
+        let (db, _report) = fix_and_parse(
+            "\u{feff}@article{k, author = {A}, title = {T}, year = {2020}}\n",
+            false,
+        )
+        .unwrap();
+        let formatted = crate::formatter::format_bibliography(&db);
+        assert!(!formatted.contains('\u{feff}'), "{formatted}");
+        assert!(formatted.contains("@article{k,"));
     }
 
     fn assert_bibtex_reads(dir: &Path, stem: &str) {

@@ -339,7 +339,13 @@ fn emit_enriched_output(
             );
         }
         OutputMode::File(out_file) => {
-            let out_target = crate::fs_utils::resolved_write_target(Path::new(out_file))?;
+            let raw_out = Path::new(out_file);
+            if let Some(parent) = raw_out.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
+            }
+            let out_target = crate::fs_utils::resolved_write_target(raw_out)?;
             if !no_backup {
                 crate::fs_utils::backup_before_rewrite(&out_target, formatted.as_bytes())?;
             }
@@ -582,7 +588,13 @@ fn save_or_print_versions(
             eprintln!("Appended {added} companion version(s) in place to {file}.");
         }
         OutputMode::File(out_path) => {
-            let out_target = crate::fs_utils::resolved_write_target(Path::new(out_path))?;
+            let raw_out = Path::new(out_path);
+            if let Some(parent) = raw_out.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(parent)?;
+            }
+            let out_target = crate::fs_utils::resolved_write_target(raw_out)?;
             let added = append_companions_to_file(&out_target, new_entries, !no_backup)?;
             eprintln!("Appended {added} companion version(s) to {out_path}.");
         }

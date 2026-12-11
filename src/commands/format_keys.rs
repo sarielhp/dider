@@ -131,4 +131,25 @@ mod tests {
         let bak = temp_dir.path().join("entries.bib.bak");
         assert_eq!(std::fs::read_to_string(&bak).unwrap(), initial_content);
     }
+
+    #[test]
+    fn test_format_keys_without_in_place_preserves_file() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let bib_path = temp_dir.path().join("entries.bib");
+        let initial_content = "@article{knuth1984,\n  title = {Literate Programming},\n  author = {Donald E. Knuth},\n  year = {1984}\n}\n";
+        std::fs::write(&bib_path, initial_content).unwrap();
+        run(bib_path.to_str().unwrap(), false, Some("specs".to_string())).unwrap();
+        assert_eq!(std::fs::read_to_string(&bib_path).unwrap(), initial_content);
+        assert!(!temp_dir.path().join("entries.bib.bak").exists());
+    }
+
+    #[test]
+    fn test_format_keys_empty_file_in_place_stays_empty_without_backup() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let bib_path = temp_dir.path().join("empty.bib");
+        std::fs::write(&bib_path, "").unwrap();
+        run(bib_path.to_str().unwrap(), true, Some("specs".to_string())).unwrap();
+        assert_eq!(std::fs::read_to_string(&bib_path).unwrap(), "");
+        assert!(!temp_dir.path().join("empty.bib.bak").exists());
+    }
 }

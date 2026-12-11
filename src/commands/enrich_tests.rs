@@ -255,6 +255,75 @@ fn test_versions_output_file_creates_missing_target() {
 }
 
 #[test]
+fn test_versions_output_creates_missing_parent_directory() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("in.bib");
+    std::fs::write(&input, "").unwrap();
+    let out = temp.path().join("sub/dir/out.bib");
+    save_or_print_versions(
+        &[companion("A-2020-arxiv", &[("title", "A")])],
+        &input,
+        input.to_str().unwrap(),
+        &OutputMode::File(out.to_str().unwrap().to_string()),
+        true,
+    )
+    .unwrap();
+    assert!(
+        std::fs::read_to_string(&out)
+            .unwrap()
+            .contains("A-2020-arxiv")
+    );
+}
+
+#[test]
+fn test_versions_output_to_existing_directory_fails_without_writing() {
+    let temp = tempfile::tempdir().unwrap();
+    let input = temp.path().join("in.bib");
+    std::fs::write(&input, "").unwrap();
+    let out_dir = temp.path().join("outdir.bib");
+    std::fs::create_dir(&out_dir).unwrap();
+    let res = save_or_print_versions(
+        &[companion("A-2020-arxiv", &[("title", "A")])],
+        &input,
+        input.to_str().unwrap(),
+        &OutputMode::File(out_dir.to_str().unwrap().to_string()),
+        true,
+    );
+    assert!(res.is_err());
+    assert!(out_dir.is_dir());
+    assert!(!temp.path().join("outdir.bib.lock").exists());
+}
+
+#[tokio::test]
+async fn test_metadata_output_creates_missing_parent_directory() {
+    let _lock = crate::config::TEST_ENV_MUTEX.lock().await;
+    let cfg_dir = tempfile::tempdir().unwrap();
+    let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", cfg_dir.path());
+    let temp = tempfile::tempdir().unwrap();
+    let bib_path = temp.path().join("stamped.bib");
+    std::fs::write(
+        &bib_path,
+        "@article{stamped,\n  title = {Already Stamped},\n  dider_en = {2026-01-01}\n}\n",
+    )
+    .unwrap();
+    let out = temp.path().join("sub/dir/out.bib");
+    run_metadata_pipeline(MetadataPipelineArgs {
+        file: bib_path.to_str().unwrap(),
+        destination: OutputMode::File(out.to_str().unwrap().to_string()),
+        no_backup: false,
+        threads: 1,
+        sources: Some("dblp".to_string()),
+        overwrite: false,
+        min_score: 0.82,
+        tiers: Some("1".to_string()),
+        force_enrich: false,
+    })
+    .await
+    .unwrap();
+    assert!(std::fs::read_to_string(&out).unwrap().contains("stamped"));
+}
+
+#[test]
 fn test_candidate_already_present_by_doi_and_arxiv() {
     let mut bib = crate::models::BibDatabase::new();
     bib.insert(companion(

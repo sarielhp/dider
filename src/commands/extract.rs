@@ -3,7 +3,7 @@ use crate::formatter;
 use crate::latex_parser::{CitedKeys, LatexParser};
 use crate::models::BibDatabase;
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 pub use super::extract_keys::extract_aux_and_bcf_keys;
 
@@ -385,11 +385,43 @@ fn absolute_or_canonical(path: &Path, current_dir: &Path) -> PathBuf {
     if let Ok(canonical) = path.canonicalize() {
         return canonical;
     }
-    if path.is_absolute() {
+    let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
         current_dir.join(path)
+    };
+    // A missing file in an existing (possibly symlinked) directory still
+    // resolves through its parent, so `linkdir/main.bib` compares equal to
+    // the real `main.bib` it names.
+    if let (Some(parent), Some(name)) = (absolute.parent(), absolute.file_name())
+        && let Ok(canonical_parent) = parent.canonicalize()
+    {
+        return canonical_parent.join(name);
     }
+    normalize_path_lexically(&absolute)
+}
+
+/// Resolves `.` and `..` components without touching the filesystem, so
+/// spellings like `sub/../main.bib` compare equal to `main.bib` even when
+/// the file (or `sub`) does not exist.
+fn normalize_path_lexically(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                let last_is_normal =
+                    matches!(out.components().next_back(), Some(Component::Normal(_)));
+                if last_is_normal {
+                    out.pop();
+                } else if !path.is_absolute() {
+                    out.push(component.as_os_str());
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 pub fn load_sources(sources: &[String]) -> anyhow::Result<BibDatabase> {
@@ -812,3 +844,7 @@ pub(crate) fn collect_cited_entries(
 #[cfg(test)]
 #[path = "extract_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "extract_guard_tests.rs"]
+mod guard_tests;

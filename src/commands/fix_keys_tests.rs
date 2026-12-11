@@ -418,3 +418,40 @@ fn test_fix_keys_failed_run_keeps_the_earlier_backup() {
     assert!(!dir.path().join("main.tex.bak").exists());
     assert!(!dir.path().join("chapters/intro.tex.bak").exists());
 }
+
+#[test]
+fn test_fix_keys_refuses_keys_differing_only_in_case() {
+    // BibTeX resolves `Smith20` and `smith20` to the same (\cite cites the
+    // first), so no single rewrite is correct: the run must stop and
+    // change nothing, as it does for exact duplicate keys.
+    let dir = tempfile::tempdir().unwrap();
+    let bib = "@article{Smith20, author = {Ann Smith}, title = {Alpha Results}, year = {2020}}\n\
+               @article{smith20, author = {Bob Jones}, title = {Beta Methods}, year = {2021}}\n";
+    let (main, refs, _intro) = paper(dir.path(), bib);
+    let tex_before = read(&main);
+    let err = run_real(&main, &opts()).unwrap_err().to_string();
+    assert!(err.contains("Duplicate key 'smith20'"), "{err}");
+    assert_eq!(read(&refs), bib);
+    assert_eq!(read(&main), tex_before);
+    assert!(!dir.path().join("refs.bib.bak").exists());
+}
+
+#[test]
+fn test_fix_keys_dry_run_creates_no_lock_or_backup_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let (main, _refs, _intro) = paper(dir.path(), &format!("{KNUTH}\n{LAMPORT}"));
+    let mut o = opts();
+    o.dry_run = true;
+    run_real(&main, &o).unwrap();
+    for stray in [
+        "refs.bib.lock",
+        "main.tex.lock",
+        "refs.bib.bak",
+        "main.tex.bak",
+    ] {
+        assert!(
+            !dir.path().join(stray).exists(),
+            "{stray} must not be created"
+        );
+    }
+}

@@ -210,6 +210,49 @@ async fn test_preflight_refuses_to_overwrite_inputs() {
 }
 
 #[tokio::test]
+async fn test_preflight_output_creates_missing_parent_directory() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let paper = write_paper(None);
+    let out = paper.dir.path().join("sub/dir/submission.bib");
+    run(args(&paper, Some(&out))).await.unwrap();
+    assert!(
+        std::fs::read_to_string(&out)
+            .unwrap()
+            .contains("@article{alpha,")
+    );
+}
+
+#[tokio::test]
+async fn test_preflight_output_to_existing_directory_fails_without_writing() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let paper = write_paper(None);
+    let before = snapshot(&paper);
+    let out_dir = paper.dir.path().join("outdir.bib");
+    std::fs::create_dir(&out_dir).unwrap();
+    let res = run(args(&paper, Some(&out_dir))).await;
+    assert!(res.is_err());
+    assert!(out_dir.is_dir());
+    assert_eq!(snapshot(&paper), before);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_preflight_refuses_output_symlink_to_source_bib() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let paper = write_paper(None);
+    let before = snapshot(&paper);
+    let link = paper.dir.path().join("link.bib");
+    std::os::unix::fs::symlink(&paper.bib, &link).unwrap();
+    let err = run(args(&paper, Some(&link)))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Refusing to overwrite"), "{err}");
+    assert_eq!(snapshot(&paper), before);
+    assert!(!paper.dir.path().join("refs.bib.bak").exists());
+}
+
+#[tokio::test]
 async fn test_preflight_rejects_embedded_thebibliography() {
     let _lock = TEST_ENV_MUTEX.lock().await;
     let paper = write_paper(None);

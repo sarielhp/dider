@@ -134,6 +134,22 @@ fn test_output_appends_other_versions_despite_shared_title() {
     );
 }
 
+#[test]
+fn test_append_to_output_directory_fails_without_writing() {
+    let temp = tempfile::tempdir().unwrap();
+    let out_dir = temp.path().join("outdir.bib");
+    std::fs::create_dir(&out_dir).unwrap();
+    let mut entry = BibEntry::new("Vaswani2017", "inproceedings");
+    entry
+        .fields
+        .insert("title".to_string(), "Attention Is All You Need".to_string());
+    let res = append_to_output(&entry, out_dir.to_str().unwrap());
+    assert!(res.is_err());
+    assert!(out_dir.is_dir());
+    assert!(!temp.path().join("outdir.bib.lock").exists());
+    assert!(!temp.path().join("outdir.bib.bak").exists());
+}
+
 #[tokio::test]
 async fn test_pdf_run_rejects_non_pdf_input() {
     let temp = tempfile::tempdir().unwrap();
