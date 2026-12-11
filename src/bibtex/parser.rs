@@ -149,7 +149,7 @@ fn attach_pending_keys_to_header(
     pending_keys: &mut Vec<String>,
     map: &mut FormerKeysMap,
 ) {
-    let entry_type = caps.get(1).map(|m| m.as_str()).unwrap_or("");
+    let entry_type = caps.get(1).map_or("", |m| m.as_str());
     if entry_type.eq_ignore_ascii_case("comment")
         || entry_type.eq_ignore_ascii_case("string")
         || entry_type.eq_ignore_ascii_case("preamble")
@@ -287,12 +287,12 @@ fn push_comment_blob(
             _ => kept.push(line),
         }
     }
-    if !kept.iter().any(is_text) {
+    if kept.iter().any(is_text) {
+        comments.push(shield_former_keys(kept.join("\n").trim()));
+    } else {
         for line in kept.iter().map(|l| l.trim()).filter(|l| !l.is_empty()) {
             comments.push(shield_former_keys(line));
         }
-    } else {
-        comments.push(shield_former_keys(kept.join("\n").trim()));
     }
     attached
 }
@@ -835,12 +835,13 @@ impl ScanData {
     /// replaced by a quoted placeholder here; their syntax is already
     /// validated by the scan and the nom grammar.
     fn biblatex_input<'c>(&self, content: &'c str) -> std::borrow::Cow<'c, str> {
+        use std::fmt::Write as _;
         let defined: std::collections::HashSet<&str> =
             self.macros.iter().map(|(k, _)| k.as_str()).collect();
         let mut placeholders = String::new();
         for name in &self.references {
             if !defined.contains(name.as_str()) {
-                placeholders.push_str(&format!("\n@string{{{name} = {{}}}}"));
+                let _ = write!(placeholders, "\n@string{{{name} = {{}}}}");
             }
         }
         if self.preamble_spans.is_empty() && placeholders.is_empty() {
@@ -941,7 +942,7 @@ impl NomAdapter {
             let fields: HashMap<String, String> = entry
                 .tags()
                 .iter()
-                .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.to_string()))
+                .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.clone()))
                 .collect();
             let former = former_keys_map
                 .get_mut(&key)
@@ -977,13 +978,12 @@ impl BibParser for NomAdapter {
         if scan.is_some() {
             Bibtex::raw_parse(&nom_input).map_err(|e| anyhow::anyhow!("NomBibtex Error: {}", e))?;
         }
-        match scan {
-            Some(scan) => scan.into_database(),
-            None => {
-                let bib = Bibtex::parse(&nom_input)
-                    .map_err(|e| anyhow::anyhow!("NomBibtex Error: {}", e))?;
-                Self::parse_engine_data(content, &bib)
-            }
+        if let Some(scan) = scan {
+            scan.into_database()
+        } else {
+            let bib =
+                Bibtex::parse(&nom_input).map_err(|e| anyhow::anyhow!("NomBibtex Error: {}", e))?;
+            Self::parse_engine_data(content, &bib)
         }
     }
 }

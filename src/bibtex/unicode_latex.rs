@@ -609,7 +609,7 @@ pub fn is_verbatim_field(name: &str) -> bool {
 /// Converts every entry field (except URL-like ones) and `@string` value.
 pub fn convert_database(db: &mut BibDatabase) -> UnicodeReport {
     let mut report = UnicodeReport::default();
-    for entry in db.entries.iter_mut() {
+    for entry in &mut db.entries {
         let mut names: Vec<String> = entry.fields.keys().cloned().collect();
         names.sort();
         for name in names {
@@ -633,7 +633,7 @@ pub fn convert_database(db: &mut BibDatabase) -> UnicodeReport {
             report.values_converted += 1;
         }
     }
-    for (name, value) in db.macros.iter_mut() {
+    for (name, value) in &mut db.macros {
         let (new, unknown) = convert_value(value);
         note_unknown(&mut report, format!("@string {name}"), unknown);
         if new != *value {

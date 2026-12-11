@@ -474,7 +474,6 @@ fn split_doc_command(line: &str) -> Vec<String> {
     for c in line.chars() {
         match (quote, c) {
             (Some(q), c) if c == q => quote = None,
-            (Some(_), c) => cur.push(c),
             (None, '\'' | '"') => quote = Some(c),
             (None, ' ' | '\t') => {
                 if !cur.is_empty() {
@@ -482,7 +481,7 @@ fn split_doc_command(line: &str) -> Vec<String> {
                 }
             }
             (None, '#' | '|' | '>' | '&' | ';') if cur.is_empty() => break,
-            (None, c) => cur.push(c),
+            (_, c) => cur.push(c),
         }
     }
     if !cur.is_empty() {

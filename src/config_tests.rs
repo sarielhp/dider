@@ -397,8 +397,7 @@ key_style = "alpha"
     assert!(!Config::ai_enabled());
 
     let mut cfg = Config::load_global_strictly().unwrap();
-    cfg.apply_local_or_discovered_layer_in(Some(project_dir.path()))
-        .unwrap();
+    cfg.apply_local_or_discovered_layer_in(Some(project_dir.path()));
     assert!(!cfg.enable_ai);
     assert!(!cfg.enable_cache);
     assert!(cfg.shortcuts_bib.is_empty());

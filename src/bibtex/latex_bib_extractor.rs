@@ -82,7 +82,12 @@ pub fn extract_thebibliography_content(tex_path: &Path) -> anyhow::Result<Option
     let canonical = tex_path.canonicalize()?;
     let root_dir = canonical.parent().unwrap_or(Path::new(".")).to_path_buf();
     let mut visited = std::collections::HashSet::new();
-    find_content_recursive(&canonical, &root_dir, 0, &mut visited)
+    Ok(find_content_recursive(
+        &canonical,
+        &root_dir,
+        0,
+        &mut visited,
+    ))
 }
 
 fn find_content_recursive(
@@ -90,23 +95,22 @@ fn find_content_recursive(
     root_dir: &Path,
     depth: usize,
     visited: &mut std::collections::HashSet<PathBuf>,
-) -> anyhow::Result<Option<String>> {
+) -> Option<String> {
     if depth > crate::latex_parser::LatexParser::MAX_INCLUDE_DEPTH {
-        return Ok(None);
+        return None;
     }
     if !path.exists() {
-        return Ok(None);
+        return None;
     }
     let Ok(canonical) = path.canonicalize() else {
-        return Ok(None);
+        return None;
     };
     if !canonical.starts_with(root_dir) || !visited.insert(canonical.clone()) {
-        return Ok(None);
+        return None;
     }
 
-    let raw = match std::fs::read_to_string(&canonical) {
-        Ok(s) => s,
-        Err(_) => return Ok(None),
+    let Ok(raw) = std::fs::read_to_string(&canonical) else {
+        return None;
     };
 
     // Comments are stripped first so a commented-out `\begin{thebibliography}`
@@ -115,7 +119,7 @@ fn find_content_recursive(
     drop(raw);
 
     if let Some(caps) = THEBIBLIOGRAPHY_RE.captures(&content) {
-        return Ok(caps.get(1).map(|m| m.as_str().to_string()));
+        return caps.get(1).map(|m| m.as_str().to_string());
     }
 
     let including_dir = canonical.parent().unwrap_or(root_dir);
@@ -125,12 +129,12 @@ fn find_content_recursive(
         else {
             continue;
         };
-        if let Ok(Some(found)) = find_content_recursive(&inc_path, root_dir, depth + 1, visited) {
-            return Ok(Some(found));
+        if let Some(found) = find_content_recursive(&inc_path, root_dir, depth + 1, visited) {
+            return Some(found);
         }
     }
 
-    Ok(None)
+    None
 }
 
 pub fn extract_bibitem_entries_from_content(content: &str) -> Vec<ExtractedBibitem> {
@@ -453,6 +457,7 @@ fn extract_latex_year(text: &str) -> Option<String> {
 }
 
 fn extract_latex_venue(after_title: &str) -> Option<String> {
+    static EMPTY_PAREN_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(\s*\)").unwrap());
     let mut v = after_title.to_string();
     v = VOL_STRIP_RE.replace_all(&v, " ").into_owned();
     v = BARE_VOL_RE.replace_all(&v, " ").into_owned();
@@ -461,7 +466,6 @@ fn extract_latex_venue(after_title: &str) -> Option<String> {
     v = PAGES_STRIP_RE.replace_all(&v, " ").into_owned();
     v = ARXIV_STRIP_RE.replace_all(&v, " ").into_owned();
     v = DOI_STRIP_RE.replace_all(&v, " ").into_owned();
-    static EMPTY_PAREN_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(\s*\)").unwrap());
     v = EMPTY_PAREN_RE.replace_all(&v, " ").into_owned();
 
     let mut cleaned = String::new();
@@ -502,9 +506,8 @@ fn extract_latex_venue(after_title: &str) -> Option<String> {
 }
 
 pub fn extract_and_parse_thebibliography(tex_path: &Path) -> anyhow::Result<Vec<ParsedReference>> {
-    let content = match extract_thebibliography_content(tex_path)? {
-        Some(c) => c,
-        None => return Ok(Vec::new()),
+    let Some(content) = extract_thebibliography_content(tex_path)? else {
+        return Ok(Vec::new());
     };
     let items = extract_bibitem_entries_from_content(&content);
     Ok(items.iter().map(parse_latex_bibitem).collect())
@@ -556,12 +559,12 @@ mod tests {
 
     #[test]
     fn test_extract_bibitem_entries_sample() {
-        let content = r#"
+        let content = r"
             \bibitem{Doe26} J. Doe, \textit{Working draft on geometric data structures}, 2026.
             % ignore this comment
             \bibitem[BBHS]{BBHS25}
             M.-F. Balcan et al., \textit{Reliable and robust learning}, arXiv:2504.08377, 2025.
-        "#;
+        ";
         let entries = extract_bibitem_entries_from_content(content);
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].key, "Doe26");

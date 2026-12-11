@@ -8,6 +8,7 @@
 use super::field::*;
 use super::names::parse_ris_name;
 use super::{Kind, Work, parse_date, split_pages};
+use std::fmt::Write as _;
 
 /// Splits a line `TY  - JOUR` into its tag and value.
 pub fn parse_tag_line(line: &str) -> Option<(&str, &str)> {
@@ -251,7 +252,7 @@ pub fn write(works: &[Work]) -> String {
 fn push(out: &mut String, tag: &str, value: &str) {
     let value = value.trim();
     if !value.is_empty() {
-        out.push_str(&format!("{tag}  - {value}\r\n"));
+        let _ = write!(out, "{tag}  - {value}\r\n");
     }
 }
 

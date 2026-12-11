@@ -573,6 +573,7 @@ fn test_rewrite_database_filters_self_former_keys() {
 /// lost, and every renamed entry records its previous key.
 #[test]
 fn test_rewrite_round_trip_property_over_former_key_shapes_and_collisions() {
+    use std::fmt::Write as _;
     let shapes = [
         "% former-key: {old}\n",
         "%former-key:{old}\n",
@@ -607,10 +608,11 @@ fn test_rewrite_round_trip_property_over_former_key_shapes_and_collisions() {
             };
             let shape = shapes[(variant + i) % shapes.len()].replace("{old}", &format!("old{i}"));
             src.push_str(&shape);
-            src.push_str(&format!(
+            let _ = write!(
+                src,
                 "@article{{{key},\n  author = {{Donald E. Knuth}},\n  title = {{{}}},\n  journal = CJ,\n  year = 1984,\n  note = {{id{i}}}\n}}\n\n",
                 titles[(variant + i) % titles.len()]
-            ));
+            );
             originals.push((key, format!("id{i}")));
         }
 

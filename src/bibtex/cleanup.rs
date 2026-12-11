@@ -326,7 +326,7 @@ pub fn brace_surnames(value: &str) -> (String, Vec<String>) {
 /// `(entry key, surname)` for each change.
 pub fn brace_compound_surnames(db: &mut BibDatabase) -> Vec<(String, String)> {
     let mut changes = Vec::new();
-    for entry in db.entries.iter_mut() {
+    for entry in &mut db.entries {
         for field in ["author", "editor"] {
             if entry.is_macro_reference(field) {
                 continue;

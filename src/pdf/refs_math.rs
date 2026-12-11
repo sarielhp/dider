@@ -237,7 +237,9 @@ fn extract_parenthesized_math_year(
 
     let year = caps.name("year").map(|m| m.as_str().to_string());
     let before_year = prefix[..mat.start()].trim();
-    let (pages, before_pages) = if !has_terminal_pages {
+    let (pages, before_pages) = if has_terminal_pages {
+        (None, before_year)
+    } else {
         if let Some(c) = COMMA_PAGES_RE.captures(before_year) {
             let p = c.name("pages").map(|m| m.as_str().to_string());
             let start = c.get(0)?.start();
@@ -245,8 +247,6 @@ fn extract_parenthesized_math_year(
         } else {
             (None, before_year)
         }
-    } else {
-        (None, before_year)
     };
 
     let (volume, rem_prefix) = if let Some(vol_caps) = VOLUME_BEFORE_YEAR_RE.captures(before_pages)
@@ -312,6 +312,7 @@ fn extract_math_prefix_components<'a>(
 }
 
 pub fn try_parse_math_citation(text: &str, has_terminal_pages: bool) -> Option<MathCitationParts> {
+    static IN_COLON_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i),\s+in:\s+").unwrap());
     let prefix = text.trim();
     if let Some(mat) = YEAR_PAREN_RE.find(prefix) {
         let after_year = prefix[mat.end()..].trim();
@@ -323,7 +324,6 @@ pub fn try_parse_math_citation(text: &str, has_terminal_pages: bool) -> Option<M
     let (year, volume, pages, eff_prefix) =
         extract_math_prefix_components(prefix, has_terminal_pages)?;
 
-    static IN_COLON_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i),\s+in:\s+").unwrap());
     if let Some(mat) = IN_COLON_RE.find(&eff_prefix) {
         let before_in = &eff_prefix[..mat.start()];
         let in_venue = eff_prefix[mat.end()..].trim();

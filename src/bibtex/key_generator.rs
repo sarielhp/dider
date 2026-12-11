@@ -405,8 +405,7 @@ impl KeyGenerator {
         let last_names = Self::get_author_last_names(entry);
         let first_author = last_names
             .first()
-            .map(|s| s.to_lowercase())
-            .unwrap_or_else(|| "key".to_string());
+            .map_or_else(|| "key".to_string(), |s| s.to_lowercase());
         let year = Self::generate_full_year(entry);
         format!("{}{}", first_author, year)
     }
@@ -446,8 +445,7 @@ impl KeyGenerator {
         let last_names = Self::get_author_last_names(entry);
         let first_author = last_names
             .first()
-            .map(|s| s.to_lowercase())
-            .unwrap_or_else(|| "key".to_string());
+            .map_or_else(|| "key".to_string(), |s| s.to_lowercase());
         let year = Self::generate_full_year(entry);
         let first_word = Self::generate_first_title_word(entry);
         format!("{}{}{}", first_author, year, first_word)
@@ -457,8 +455,7 @@ impl KeyGenerator {
         let last_names = Self::get_author_last_names(entry);
         let first_author = last_names
             .first()
-            .map(|s| s.to_lowercase())
-            .unwrap_or_else(|| "key".to_string());
+            .map_or_else(|| "key".to_string(), |s| s.to_lowercase());
         let year = Self::generate_full_year(entry);
         let title_initials = Self::generate_title(entry);
         format!("{}_{}_{}", first_author, year, title_initials)
@@ -620,10 +617,8 @@ fn capitalize(s: &str) -> String {
 
 fn fold_latin_accent(c: char) -> char {
     match c {
-        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' | 'ǎ' => 'a',
-        'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' | 'Ā' | 'Ă' | 'Ą' | 'Ǎ' => 'A',
-        'æ' => 'a',
-        'Æ' => 'A',
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'ā' | 'ă' | 'ą' | 'ǎ' | 'æ' => 'a',
+        'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' | 'Ā' | 'Ă' | 'Ą' | 'Ǎ' | 'Æ' => 'A',
         'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => 'c',
         'Ç' | 'Ć' | 'Ĉ' | 'Ċ' | 'Č' => 'C',
         'ď' | 'đ' => 'd',
@@ -644,10 +639,8 @@ fn fold_latin_accent(c: char) -> char {
         'Ĺ' | 'Ļ' | 'Ľ' | 'Ŀ' | 'Ł' => 'L',
         'ñ' | 'ń' | 'ņ' | 'ň' | 'ŋ' => 'n',
         'Ñ' | 'Ń' | 'Ņ' | 'Ň' | 'Ŋ' => 'N',
-        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' | 'ǒ' => 'o',
-        'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' | 'Ō' | 'Ŏ' | 'Ő' | 'Ǒ' => 'O',
-        'œ' => 'o',
-        'Œ' => 'O',
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'ø' | 'ō' | 'ŏ' | 'ő' | 'ǒ' | 'œ' => 'o',
+        'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' | 'Ō' | 'Ŏ' | 'Ő' | 'Ǒ' | 'Œ' => 'O',
         'ŕ' | 'ŗ' | 'ř' => 'r',
         'Ŕ' | 'Ŗ' | 'Ř' => 'R',
         'ś' | 'ŝ' | 'ş' | 'š' | 'ș' | 'ß' => 's',

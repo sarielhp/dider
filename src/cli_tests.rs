@@ -10,9 +10,7 @@ fn parse_or_has_examples(args: &[&str]) -> bool {
     let to_strs: Vec<String> = args.iter().map(|s| s.to_string()).collect();
     let proc = preprocess_args(&to_strs);
     let has_examples = proc.iter().any(|arg| arg == "-E" || arg == "--examples");
-    Cli::try_parse_from(&proc)
-        .map(|cli| cli.examples)
-        .unwrap_or(has_examples)
+    Cli::try_parse_from(&proc).map_or(has_examples, |cli| cli.examples)
 }
 
 #[test]

@@ -107,13 +107,11 @@ impl Matcher {
     }
 
     fn compute_title_similarity_prepared(prepared: &PreparedEntry, candidate: &Candidate) -> f64 {
-        let norm_e = match prepared.normalized_title.as_ref() {
-            Some(t) => t,
-            None => return 0.0,
+        let Some(norm_e) = prepared.normalized_title.as_ref() else {
+            return 0.0;
         };
-        let c_title = match candidate.title.as_ref() {
-            Some(t) => t,
-            None => return 0.0,
+        let Some(c_title) = candidate.title.as_ref() else {
+            return 0.0;
         };
 
         let norm_c = Self::normalize_text(c_title);
@@ -160,13 +158,11 @@ impl Matcher {
     }
 
     fn compute_year_similarity_prepared(prepared: &PreparedEntry, candidate: &Candidate) -> f64 {
-        let y1 = match prepared.parsed_year {
-            Some(y) => y,
-            None => return 0.8,
+        let Some(y1) = prepared.parsed_year else {
+            return 0.8;
         };
-        let c_year_str = match candidate.year.as_ref() {
-            Some(y) => y,
-            None => return 0.8,
+        let Some(c_year_str) = candidate.year.as_ref() else {
+            return 0.8;
         };
 
         let y2 = YEAR_RE
@@ -258,7 +254,7 @@ impl Matcher {
             | 'Å' | 'Ā' | 'Ă' | 'Ą' => 'a',
             'ç' | 'ć' | 'č' | 'ĉ' | 'ċ' | 'Ç' | 'Ć' | 'Č' | 'Ĉ' | 'Ċ' => 'c',
             'è' | 'é' | 'ê' | 'ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' | 'È' | 'É' | 'Ê' | 'Ë' | 'Ē'
-            | 'Ĕ' | 'Ė' | 'Ę' | 'Ě' => 'e',
+            | 'Ĕ' | 'Ė' | 'Ę' | 'Ě' | 'æ' | 'Æ' | 'œ' | 'Œ' => 'e',
             'ì' | 'í' | 'î' | 'ï' | 'ī' | 'ĭ' | 'į' | 'ı' | 'Ì' | 'Í' | 'Î' | 'Ï' | 'Ī' | 'Ĭ'
             | 'Į' => 'i',
             'ñ' | 'ń' | 'ņ' | 'ň' | 'Ñ' | 'Ń' | 'Ņ' | 'Ň' => 'n',
@@ -268,11 +264,9 @@ impl Matcher {
             | 'Ŭ' | 'Ů' | 'Ű' | 'Ų' => 'u',
             'ý' | 'ÿ' | 'Ý' | 'Ÿ' => 'y',
             'ř' | 'ŕ' | 'ŗ' | 'Ř' | 'Ŕ' | 'Ŗ' => 'r',
-            'š' | 'ś' | 'ş' | 'ș' | 'ŝ' | 'Š' | 'Ś' | 'Ş' | 'Ș' | 'Ŝ' => 's',
+            'š' | 'ś' | 'ş' | 'ș' | 'ŝ' | 'Š' | 'Ś' | 'Ş' | 'Ș' | 'Ŝ' | 'ß' => 's',
             'ť' | 'ţ' | 'ț' | 'Ť' | 'Ţ' | 'Ț' => 't',
             'ž' | 'ź' | 'ż' | 'Ž' | 'Ź' | 'Ż' => 'z',
-            'æ' | 'Æ' | 'œ' | 'Œ' => 'e',
-            'ß' => 's',
             other => other.to_ascii_lowercase(),
         }
     }

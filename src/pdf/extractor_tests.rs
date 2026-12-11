@@ -92,7 +92,7 @@ fn test_compute_relative_pdf_path() {
 async fn test_pdf_digital_extraction_live() {
     let temp_dir = tempfile::tempdir().unwrap();
     let tex_file = temp_dir.path().join("paper.tex");
-    let tex_content = r#"
+    let tex_content = r"
 \documentclass{article}
 \begin{document}
 Title: Fast Matrix Multiplication Analysis
@@ -101,7 +101,7 @@ DOI: 10.1145/3618260.3649767
 arXiv: 2305.18290
 Abstract: In this paper we study algorithms and complexity for matrix operations.
 \end{document}
-"#;
+";
     std::fs::write(&tex_file, tex_content).unwrap();
 
     let status = std::process::Command::new("pdflatex")

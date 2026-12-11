@@ -217,13 +217,12 @@ impl<'a> Decoder<'a> {
             return self.push_at(i, 1, "$");
         };
         let body = &self.s[i + 1..i + 1 + len];
-        match decode_math(body) {
-            Some(text) => self.out.push_str(&text),
-            None => {
-                self.out.push('$');
-                self.out.push_str(body);
-                self.out.push('$');
-            }
+        if let Some(text) = decode_math(body) {
+            self.out.push_str(&text);
+        } else {
+            self.out.push('$');
+            self.out.push_str(body);
+            self.out.push('$');
         }
         i + len + 2
     }

@@ -230,26 +230,23 @@ impl Config {
     pub fn load_strictly() -> anyhow::Result<Self> {
         let mut config = Self::load_global_strictly()?;
         config.global_main_bib = config.main_bib.clone();
-        config.apply_local_or_discovered_layer()?;
+        config.apply_local_or_discovered_layer();
         Ok(config)
     }
 
-    fn apply_local_or_discovered_layer(&mut self) -> anyhow::Result<()> {
+    fn apply_local_or_discovered_layer(&mut self) {
         let cwd = std::env::current_dir().ok();
         self.apply_local_or_discovered_layer_in(cwd.as_deref())
     }
 
-    pub(crate) fn apply_local_or_discovered_layer_in(
-        &mut self,
-        dir: Option<&Path>,
-    ) -> anyhow::Result<()> {
+    pub(crate) fn apply_local_or_discovered_layer_in(&mut self, dir: Option<&Path>) {
         if !is_nocfg()
             && let Some(d) = dir
             && let Some(local_path) = Self::find_local_config_file_from(d)
             && let Ok(local_config) = Self::load_local_config(&local_path)
         {
             self.apply_local_config(local_config, &local_path);
-            return Ok(());
+            return;
         }
         if self.main_bib.is_empty()
             && let Some(d) = dir
@@ -257,7 +254,6 @@ impl Config {
         {
             self.main_bib = single_bib.to_string_lossy().to_string();
         }
-        Ok(())
     }
 
     fn apply_local_config(&mut self, local: LocalConfig, local_path: &Path) {

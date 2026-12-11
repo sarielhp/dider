@@ -266,14 +266,14 @@ impl BibDatabase {
         &self,
         shortcuts: Option<&crate::shortcut_registry::ShortcutRegistry>,
     ) -> Vec<String> {
+        const STANDARD_MONTHS: &[&str] = &[
+            "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
+        ];
         let defined: std::collections::HashSet<String> = self
             .macros
             .iter()
             .map(|(k, _)| k.to_ascii_uppercase())
             .collect();
-        const STANDARD_MONTHS: &[&str] = &[
-            "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC",
-        ];
 
         let mut undefined = Vec::new();
         let mut seen = std::collections::HashSet::new();

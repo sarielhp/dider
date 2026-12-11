@@ -1,5 +1,6 @@
 use colored::Colorize;
 use regex::Regex;
+use std::fmt::Write as _;
 use std::sync::LazyLock;
 
 static PAREN_ENTRY_RE: LazyLock<Regex> =
@@ -27,18 +28,15 @@ pub fn diagnose_bib_syntax(content: &str, file_hint: Option<&str>) -> Option<Str
             "@type{...}".green().bold()
         );
         for (line_no, snippet) in &legacy_parens {
-            msg.push_str(&format!(
-                "  {} {}\n",
-                format!("Line {}:", line_no).cyan(),
-                snippet
-            ));
+            let _ = writeln!(msg, "  {} {}", format!("Line {}:", line_no).cyan(), snippet);
         }
         if total_legacy > legacy_parens.len() {
             let remaining = total_legacy - legacy_parens.len();
-            msg.push_str(&format!(
-                "  {}\n",
+            let _ = writeln!(
+                msg,
+                "  {}",
                 format!("(... and {} more)", remaining).dimmed()
-            ));
+            );
         }
         let target = file_hint.unwrap_or("<file.bib>");
         let fix_cmd = if target.contains(' ') {
@@ -46,11 +44,7 @@ pub fn diagnose_bib_syntax(content: &str, file_hint: Option<&str>) -> Option<Str
         } else {
             format!("dider bibfile fix -i {}", target)
         };
-        msg.push_str(&format!(
-            "  {}: {}",
-            "Fix".green().bold(),
-            fix_cmd.cyan().bold()
-        ));
+        let _ = write!(msg, "  {}: {}", "Fix".green().bold(), fix_cmd.cyan().bold());
         return Some(msg);
     }
 

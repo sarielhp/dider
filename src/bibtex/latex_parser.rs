@@ -496,7 +496,7 @@ mod tests {
     fn test_latex_parser_all_standard_citation_commands() {
         let temp_dir = tempfile::tempdir().unwrap();
         let main_path = temp_dir.path().join("main.tex");
-        let content = r#"
+        let content = r"
             \documentclass{article}
             \begin{document}
             Standard: \cite{key_cite} and \citep[p. 4]{key_citep}.
@@ -510,7 +510,7 @@ mod tests {
             % \cite{commented_out_key}
             Escaped percent: 100\% \cite{after_escaped_percent}
             \end{document}
-        "#;
+        ";
         std::fs::write(&main_path, content).unwrap();
 
         let keys = LatexParser::extract_keys(&main_path).unwrap();

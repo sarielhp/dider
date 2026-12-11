@@ -419,6 +419,7 @@ fn removed_duplicate_keeps_its_retraction_notice() {
 
 #[test]
 fn duplicate_update_notices_are_united() {
+    use crate::resolvers::crossref_updates::UpdateKind;
     let correction = "CORRECTION doi:10.1000/cor; for:10.1000/abc";
     let mut db = db_of(vec![
         paper("keep", &[(UPDATE_FIELD, correction)]),
@@ -430,7 +431,6 @@ fn duplicate_update_notices_are_united() {
         .into_iter()
         .map(|n| n.kind)
         .collect();
-    use crate::resolvers::crossref_updates::UpdateKind;
     assert_eq!(kinds, vec![UpdateKind::Correction, UpdateKind::Retraction]);
     assert!(update_field_is_for(value, "10.1000/abc"));
 }

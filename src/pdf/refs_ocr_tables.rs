@@ -148,6 +148,9 @@ pub static OCR_REPLACEMENTS: &[(&str, &str)] = &[
 ];
 
 pub fn repair_common_ocr_tokens(s: &str) -> String {
+    static OF_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bo\s+f\b").unwrap());
+    static OCR_YEAR_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\b1\s+(9\d{2})\b").unwrap());
     let unglued = crate::matcher::Matcher::repair_glued_and(s);
     let mut text = unglued;
     for (src, dst) in OCR_REPLACEMENTS {
@@ -160,12 +163,9 @@ pub fn repair_common_ocr_tokens(s: &str) -> String {
             text.replace(src, dst)
         };
     }
-    static OF_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bo\s+f\b").unwrap());
     if OF_RE.is_match(&text) {
         text = OF_RE.replace_all(&text, "of").to_string();
     }
-    static OCR_YEAR_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\b1\s+(9\d{2})\b").unwrap());
     if OCR_YEAR_RE.is_match(&text) {
         text = OCR_YEAR_RE.replace_all(&text, "1$1").to_string();
     }

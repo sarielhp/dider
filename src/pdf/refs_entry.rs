@@ -185,13 +185,11 @@ fn is_suspicious_title(title: Option<&str>) -> bool {
 }
 
 fn starts_or_ends_with_ocr_noise(s: &str) -> bool {
-    let first = match s.chars().next() {
-        Some(c) => c,
-        None => return true,
+    let Some(first) = s.chars().next() else {
+        return true;
     };
-    let last = match s.chars().last() {
-        Some(c) => c,
-        None => return true,
+    let Some(last) = s.chars().last() else {
+        return true;
     };
     is_ocr_noise_char(first) || is_ocr_noise_char(last)
 }

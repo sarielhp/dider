@@ -37,7 +37,7 @@ fn test_engine_default_and_selection() {
 
 #[test]
 fn test_parser_retains_duplicate_keys() {
-    let bib_content = r#"
+    let bib_content = r"
 @article{same_key,
   title = {First Entry},
   author = {Author One}
@@ -47,7 +47,7 @@ fn test_parser_retains_duplicate_keys() {
   title = {Second Entry},
   author = {Author Two}
 }
-"#;
+";
     let db = NomAdapter::parse(bib_content).unwrap();
     assert_eq!(db.len(), 2);
     assert_eq!(db.entries[0].key, "same_key");
@@ -95,13 +95,13 @@ fn test_parse_and_format_macros_comments_and_preambles() {
 
 #[test]
 fn test_parse_fast_path_without_macros() {
-    let bib_content = r#"
+    let bib_content = r"
 @article{simple2024,
   author = {Jane Doe},
   title = {Simple Paper},
   year = 2024
 }
-"#;
+";
     let db = BiblatexAdapter::parse(bib_content).unwrap();
     assert_eq!(db.len(), 1);
     assert_eq!(db.macros.len(), 0);
@@ -111,12 +111,12 @@ fn test_parse_fast_path_without_macros() {
 
 #[test]
 fn test_biblatex_adapter_unknown_entry_type() {
-    let bib_content = r#"
+    let bib_content = r"
 @standard{rfc9000,
   title = {QUIC: A UDP-Based Multiplexed and Secure Transport},
   year = 2021
 }
-"#;
+";
     let db = BiblatexAdapter::parse(bib_content).unwrap();
     assert_eq!(db.len(), 1);
     assert_eq!(db.entries[0].entry_type, "standard");
@@ -128,14 +128,14 @@ fn test_biblatex_adapter_unknown_entry_type() {
 
 #[test]
 fn test_biblatex_adapter_preserves_comments() {
-    let bib_content = r#"% file header comment
+    let bib_content = r"% file header comment
 @comment{section comment}
 
 @article{test2024,
   title = {Paper},
   year = 2024
 }
-"#;
+";
     let db = BiblatexAdapter::parse(bib_content).unwrap();
     assert_eq!(db.comments.len(), 2);
     assert!(
@@ -173,6 +173,7 @@ const MACRO_FIDELITY_BIB: &str = r#"
 "#;
 
 fn assert_macro_fidelity(db: &BibDatabase, engine: &str) {
+    type ParseFn = fn(&str) -> anyhow::Result<BibDatabase>;
     let names: Vec<&str> = db.macros.iter().map(|(k, _)| k.as_str()).collect();
     assert_eq!(
         names,
@@ -222,7 +223,6 @@ fn assert_macro_fidelity(db: &BibDatabase, engine: &str) {
 
     let reparsed = parse_bib(&formatted).expect("formatted output must parse");
     assert_eq!(reparsed.macros, db.macros, "{engine}: macro round-trip");
-    type ParseFn = fn(&str) -> anyhow::Result<BibDatabase>;
     let engines: [(&str, ParseFn); 2] = [
         ("nom", NomAdapter::parse),
         ("biblatex", BiblatexAdapter::parse),
@@ -431,13 +431,13 @@ fn test_nom_adapter_single_pass_metadata_and_abbreviations() {
         "ieee"
     );
 
-    let bib_without_macros = r#"
+    let bib_without_macros = r"
 @article{simple,
   author = {Charlie},
   title = {No Macros Here},
   year = 2022
 }
-"#;
+";
     let db_no_macro = NomAdapter::parse(bib_without_macros).unwrap();
     assert!(db_no_macro.macros.is_empty());
     assert_eq!(db_no_macro.len(), 1);
@@ -454,7 +454,7 @@ fn test_nom_adapter_single_pass_metadata_and_abbreviations() {
 
 #[test]
 fn test_nom_adapter_preserves_unresolved_external_macro_tags() {
-    let bib_content = r#"
+    let bib_content = r"
 @article{knuth1984,
   author = {Donald E. Knuth},
   title = {Literate Programming},
@@ -462,7 +462,7 @@ fn test_nom_adapter_preserves_unresolved_external_macro_tags() {
   month = jul,
   year = 1984
 }
-"#;
+";
     let db = NomAdapter::parse(bib_content).unwrap();
     assert_eq!(db.len(), 1);
     let entry = db.get("knuth1984").unwrap();
@@ -502,7 +502,7 @@ fn test_parser_metadata_detection_zero_allocation() {
 
 #[test]
 fn test_nom_adapter_fast_path_skips_raw_parse() {
-    let clean_bib = r#"
+    let clean_bib = r"
 @article{fast1,
   author = {First Author},
   title = {Clean Fast Path Bibliography},
@@ -513,7 +513,7 @@ fn test_nom_adapter_fast_path_skips_raw_parse() {
   title = {Another Clean Entry},
   year = {2026}
 }
-"#;
+";
     let db = NomAdapter::parse(clean_bib).unwrap();
     assert_eq!(db.len(), 2);
     assert!(db.macros.is_empty());
@@ -543,13 +543,13 @@ fn test_scan_comments_fallback_unicode_char_boundary() {
 
 #[test]
 fn test_regression_issue_5_field_casing_insensitivity() {
-    let bib = r#"
+    let bib = r"
 @Article{knuth1984,
   Author = {Knuth, D.},
   Title = {Literate Programming},
   Year = {1984}
 }
-"#;
+";
     let db_nom = NomAdapter::parse(bib).unwrap();
     let entry_nom = db_nom.get("knuth1984").unwrap();
     assert_eq!(entry_nom.fields.get("author").unwrap(), "Knuth, D.");

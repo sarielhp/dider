@@ -295,21 +295,23 @@ pub fn summarize(report: &DedupReport) -> Vec<String> {
 }
 
 fn removed_line(d: &RemovedDuplicate, n: usize) -> String {
+    use std::fmt::Write as _;
     let mut line = if n == 1 {
         format!("removed duplicate [{}]", d.removed)
     } else {
         format!("removed {n} duplicates of [{}]", d.removed)
     };
-    line.push_str(&format!(" (kept [{}]: {})", d.kept, d.reason));
+    let _ = write!(line, " (kept [{}]: {})", d.kept, d.reason);
     if !d.filled.is_empty() {
-        line.push_str(&format!("; filled {}", d.filled.join(", ")));
+        let _ = write!(line, "; filled {}", d.filled.join(", "));
     }
     if !d.differing.is_empty() {
-        line.push_str(&format!(
+        let _ = write!(
+            line,
             "; kept [{}]'s differing {}",
             d.kept,
             d.differing.join(", ")
-        ));
+        );
     }
     line
 }

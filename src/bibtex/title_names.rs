@@ -104,12 +104,13 @@ impl NameCache {
 
     /// Writes the file if anything changed.
     pub fn save(&self) -> anyhow::Result<()> {
+        use std::fmt::Write as _;
         let Some(path) = self.path.as_ref().filter(|_| self.dirty) else {
             return Ok(());
         };
         let mut text = HEADER.to_string();
         for (word, (verdict, source)) in &self.entries {
-            text.push_str(&format!("{word}\t{}\t{source}\n", verdict.as_str()));
+            let _ = writeln!(text, "{word}\t{}\t{source}", verdict.as_str());
         }
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
@@ -303,7 +304,7 @@ pub struct TitleReport {
 pub fn apply(db: &mut BibDatabase, cache: &NameCache) -> TitleReport {
     let mut report = TitleReport::default();
     let is_name = |w: &str| known_verdict(cache, w).map(|v| v == Verdict::Name);
-    for entry in db.entries.iter_mut() {
+    for entry in &mut db.entries {
         let Some(title) = entry.fields.get("title") else {
             continue;
         };

@@ -225,16 +225,15 @@ fn is_fragmented_multicolumn(sec: &str) -> bool {
 
 pub fn extract_items_from_text(text: &str) -> Vec<String> {
     let has_header = find_references_section(text).is_some();
-    let section = match find_references_section(text) {
-        Some(sec) => sec,
-        None => {
-            let tail = fallback_tail_section(text);
-            let lines: Vec<&str> = tail.lines().collect();
-            if detect_segmentation_style(&lines) == SegmentationStyle::HangingIndent {
-                return Vec::new();
-            }
-            tail
+    let section = if let Some(sec) = find_references_section(text) {
+        sec
+    } else {
+        let tail = fallback_tail_section(text);
+        let lines: Vec<&str> = tail.lines().collect();
+        if detect_segmentation_style(&lines) == SegmentationStyle::HangingIndent {
+            return Vec::new();
         }
+        tail
     };
     let items = segment_reference_items(&section);
     if !has_header && (items.len() < 3 || is_ambiguous_reference_set(&items)) {
@@ -423,13 +422,13 @@ enum SegmentationStyle {
 }
 
 fn repair_corrupted_ocr_brackets(line: &str) -> String {
+    static CORRUPTED_BRACKET_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\s*(?:1(?P<n1>\d{1,2})1|\[\s*(?P<n2>\d{1,2})1|1(?P<n3>\d{1,2})\]|\((?P<n4>\d{1,2})\]|\[\s*(?P<n5>\d{1,2})\)|\[\s*(?P<n6>IS|ll|ZO|lQ|S|Q|lo)\s*[\]\)]|\((?P<n7>lo)\s*\])(?P<rest>\s*[A-Za-z'‘`\x22\x7f].*)").unwrap()
+    });
     let t = line.trim();
     if is_year_line(t) || t.chars().all(|c| c.is_ascii_digit()) {
         return line.to_string();
     }
-    static CORRUPTED_BRACKET_RE: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"^\s*(?:1(?P<n1>\d{1,2})1|\[\s*(?P<n2>\d{1,2})1|1(?P<n3>\d{1,2})\]|\((?P<n4>\d{1,2})\]|\[\s*(?P<n5>\d{1,2})\)|\[\s*(?P<n6>IS|ll|ZO|lQ|S|Q|lo)\s*[\]\)]|\((?P<n7>lo)\s*\])(?P<rest>\s*[A-Za-z'‘`\x22\x7f].*)").unwrap()
-    });
     if let Some(caps) = CORRUPTED_BRACKET_RE.captures(line) {
         let num_str = caps
             .name("n1")
@@ -451,7 +450,7 @@ fn repair_corrupted_ocr_brackets(line: &str) -> String {
             "lo" => "10",
             _ => num_str,
         };
-        let rest = caps.name("rest").map(|m| m.as_str()).unwrap_or("");
+        let rest = caps.name("rest").map_or("", |m| m.as_str());
         let clean_rest =
             rest.trim_start_matches(|c: char| c.is_whitespace() || c == ' ' || c == '\t');
         return format!("[{}] {}", normalized_num, clean_rest);
@@ -509,7 +508,7 @@ fn is_numbered_start(line: &str, last_num: Option<usize>) -> Option<usize> {
     }
 
     if let Some(caps) = NUMBERED_ITEM_RE.captures(line) {
-        let rest = caps.name("rest").map(|m| m.as_str()).unwrap_or("");
+        let rest = caps.name("rest").map_or("", |m| m.as_str());
         if HANGING_INDENT_NON_AUTHOR_RE.is_match(rest) {
             return None;
         }
@@ -726,20 +725,20 @@ fn is_label_only(s: &str) -> bool {
 }
 
 pub fn unspace_letter_spaced_text(text: &str) -> String {
+    static BOUNDARY_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([a-z]) ([A-Z])").unwrap());
+    static SPERRSATZ_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?:[A-Za-z] ){2,}[A-Za-z]").unwrap());
+    static TILDE_YEAR_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"~([0-9]{3})").unwrap());
+    static INITIAL_SPACE_DOT_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\b([A-Za-z])\s+\.").unwrap());
     if !text.contains(" o f ") && !text.contains("A l e k") {
         return text.to_string();
     }
     let res = text.replace(" o f ", "  of  ");
-    static BOUNDARY_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([a-z]) ([A-Z])").unwrap());
     let spaced = BOUNDARY_RE.replace_all(&res, "$1  $2");
-    static SPERRSATZ_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"(?:[A-Za-z] ){2,}[A-Za-z]").unwrap());
     let unspaced =
         SPERRSATZ_RE.replace_all(&spaced, |caps: &regex::Captures| caps[0].replace(' ', ""));
-    static TILDE_YEAR_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"~([0-9]{3})").unwrap());
     let fixed_year = TILDE_YEAR_RE.replace_all(&unspaced, "(1$1");
-    static INITIAL_SPACE_DOT_RE: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\b([A-Za-z])\s+\.").unwrap());
     let dotted = INITIAL_SPACE_DOT_RE.replace_all(&fixed_year, "$1.");
     WHITESPACE_RE.replace_all(&dotted, " ").trim().to_string()
 }

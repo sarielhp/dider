@@ -323,9 +323,8 @@ pub fn is_valid_title_suffix(suffix: &str) -> bool {
     if suffix.len() < 10 {
         return false;
     }
-    let first_suffix_char = match suffix.chars().next() {
-        Some(c) => c,
-        None => return false,
+    let Some(first_suffix_char) = suffix.chars().next() else {
+        return false;
     };
     first_suffix_char.is_alphabetic() || matches!(first_suffix_char, '"' | '\'' | '“' | '‘' | '~')
 }

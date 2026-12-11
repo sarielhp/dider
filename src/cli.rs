@@ -181,13 +181,12 @@ pub async fn run_cli_with_args(raw_args: &[String]) -> anyhow::Result<()> {
 
     apply_parser_engine(cli.parser.as_deref());
 
-    match cli.command {
-        Some(cmd) => dispatch_command(cmd).await,
-        None => {
-            use clap::CommandFactory;
-            Cli::command().print_help()?;
-            std::process::exit(2);
-        }
+    if let Some(cmd) = cli.command {
+        dispatch_command(cmd).await
+    } else {
+        use clap::CommandFactory;
+        Cli::command().print_help()?;
+        std::process::exit(2);
     }
 }
 

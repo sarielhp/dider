@@ -55,8 +55,7 @@ async fn split_page_into_columns(png: &Path) -> Option<(PathBuf, PathBuf)> {
                 &out_pattern.to_string_lossy(),
             ])
             .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
+            .is_ok_and(|s| s.success())
     })
     .await
     .unwrap_or(false);

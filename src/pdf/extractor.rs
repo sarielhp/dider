@@ -80,22 +80,7 @@ fn check_page1_ocr_cache(hash: &str, no_ai: bool) -> Option<PdfExtractionResult>
     if !crate::transport::current_policy().should_read_cache() {
         return None;
     }
-    if !no_ai {
-        let cache_key_ai = format!("{}:page1:ai", hash);
-        if let Some(cached_text) = crate::http_cache::global_cache().get_ocr(&cache_key_ai) {
-            let meta: Option<crate::ai::ExtractedMetadata> =
-                serde_json::from_str(&cached_text).ok();
-            let text = meta
-                .as_ref()
-                .map(format_metadata_as_text)
-                .unwrap_or_else(|| cached_text.clone());
-            return Some(PdfExtractionResult {
-                text,
-                is_digital: false,
-                ai_metadata: meta,
-            });
-        }
-    } else {
+    if no_ai {
         let cache_key_local = format!("{}:page1:local", hash);
         if let Some(cached_text) = crate::http_cache::global_cache().get_ocr(&cache_key_local) {
             return Some(PdfExtractionResult {
@@ -110,6 +95,20 @@ fn check_page1_ocr_cache(hash: &str, no_ai: bool) -> Option<PdfExtractionResult>
                 text: cached_text,
                 is_digital: false,
                 ai_metadata: None,
+            });
+        }
+    } else {
+        let cache_key_ai = format!("{}:page1:ai", hash);
+        if let Some(cached_text) = crate::http_cache::global_cache().get_ocr(&cache_key_ai) {
+            let meta: Option<crate::ai::ExtractedMetadata> =
+                serde_json::from_str(&cached_text).ok();
+            let text = meta
+                .as_ref()
+                .map_or_else(|| cached_text.clone(), format_metadata_as_text);
+            return Some(PdfExtractionResult {
+                text,
+                is_digital: false,
+                ai_metadata: meta,
             });
         }
     }
@@ -783,20 +782,18 @@ pub fn compute_relative_pdf_path(target_bib: &Path, pdf_path: &Path) -> String {
         target_dir
     };
 
-    if let (Ok(canon_base), Ok(canon_pdf)) = (target_dir.canonicalize(), pdf_path.canonicalize())
-        && let Some(rel) = pathdiff_relative(&canon_pdf, &canon_base)
-    {
-        return rel.to_string_lossy().replace('\\', "/");
+    if let (Ok(canon_base), Ok(canon_pdf)) = (target_dir.canonicalize(), pdf_path.canonicalize()) {
+        return pathdiff_relative(&canon_pdf, &canon_base)
+            .to_string_lossy()
+            .replace('\\', "/");
     }
 
-    if let Some(rel) = pathdiff_relative(pdf_path, target_dir) {
-        return rel.to_string_lossy().replace('\\', "/");
-    }
-
-    pdf_path.to_string_lossy().replace('\\', "/")
+    pathdiff_relative(pdf_path, target_dir)
+        .to_string_lossy()
+        .replace('\\', "/")
 }
 
-fn pathdiff_relative(path: &Path, base: &Path) -> Option<PathBuf> {
+fn pathdiff_relative(path: &Path, base: &Path) -> PathBuf {
     let ita: Vec<Component> = path
         .components()
         .filter(|c| *c != Component::CurDir)
@@ -820,9 +817,9 @@ fn pathdiff_relative(path: &Path, base: &Path) -> Option<PathBuf> {
     }
 
     if comps.is_empty() {
-        Some(PathBuf::from("."))
+        PathBuf::from(".")
     } else {
-        Some(comps.iter().map(|c| c.as_os_str()).collect())
+        comps.iter().map(|c| c.as_os_str()).collect()
     }
 }
 

@@ -3,7 +3,7 @@ use super::*;
 
 #[test]
 fn test_references_section_boundary_detection() {
-    let doc = r#"
+    let doc = r"
 1. Introduction
 Modern machine learning relies heavily on attention mechanisms.
 
@@ -16,7 +16,7 @@ References
 
 Appendix A. Proofs
 Here are mathematical proofs.
-"#;
+";
     let sec = find_references_section(doc).expect("should find references section");
     assert!(sec.contains("[1] D. E. Knuth"));
     assert!(sec.contains("[2] A. Vaswani"));
@@ -26,31 +26,31 @@ Here are mathematical proofs.
 
 #[test]
 fn test_references_numbered_header_and_works_cited() {
-    let doc = r#"
+    let doc = r"
 Text before.
 7. References
 [1] Vaswani et al. 2017.
-"#;
+";
     let sec = find_references_section(doc).unwrap();
     assert!(sec.contains("[1] Vaswani"));
 
-    let doc2 = r#"
+    let doc2 = r"
 Works Cited
 1. Smith, J. (2020). Title.
-"#;
+";
     let sec2 = find_references_section(doc2).unwrap();
     assert!(sec2.contains("1. Smith"));
 }
 
 #[test]
 fn test_segmentation_bracketed_numeric_and_alpha() {
-    let text = r#"
+    let text = r"
 [1] A. Vaswani, N. Shazeer, N. Parmar. Attention is all you need.
 In NeurIPS, 2017.
 [Knu84] Donald E. Knuth. Literate
 Programming. The Computer Journal, 1984.
 [Vas+17] A. Vaswani et al. Attention. 2017.
-"#;
+";
     let items = segment_reference_items(text);
     assert_eq!(items.len(), 3);
     assert!(items[0].starts_with("[1]"));
@@ -62,12 +62,12 @@ Programming. The Computer Journal, 1984.
 
 #[test]
 fn test_segmentation_numbered_dot() {
-    let text = r#"
+    let text = r"
 1. Knuth, D. E. (1984). Literate Programming.
    The Computer Journal, 27(2), 97-111.
 2. Vaswani, A., et al. (2017). Attention is all you need.
    Advances in NIPS, 30.
-"#;
+";
     let items = segment_reference_items(text);
     assert_eq!(items.len(), 2);
     assert!(items[0].starts_with("1. Knuth"));
@@ -76,11 +76,11 @@ fn test_segmentation_numbered_dot() {
 
 #[test]
 fn test_segmentation_numbered_with_ocr_commas() {
-    let text = r#"
+    let text = r"
 2. V. Barnett, The ordering of multivariate data, 1976.
 3, J. L. Bentley, Decomposable searching problems, 1979.
 4. J. L. Bentley, Divide and conquer, 1978.
-"#;
+";
     let items = segment_reference_items(text);
     assert_eq!(items.len(), 3);
     assert!(items[0].starts_with("2. V. Barnett"));
@@ -90,12 +90,12 @@ fn test_segmentation_numbered_with_ocr_commas() {
 
 #[test]
 fn test_segmentation_hanging_indent() {
-    let text = r#"
+    let text = r"
 Knuth, D. E. (1984). Literate programming.
   The Computer Journal, 27(2), 97-111.
 Vaswani, A. (2017). Attention is all you need.
   NeurIPS, 30.
-"#;
+";
     let items = segment_reference_items(text);
     assert_eq!(items.len(), 2);
     assert!(items[0].starts_with("Knuth, D. E."));
@@ -117,7 +117,7 @@ fn test_clean_and_unwrap_hyphenation() {
 async fn test_pdf_digital_references_extraction_live() {
     let temp_dir = tempfile::tempdir().unwrap();
     let tex_file = temp_dir.path().join("paper.tex");
-    let tex_content = r#"
+    let tex_content = r"
 \documentclass{article}
 \begin{document}
 Introduction to quantum computation and cryptography.
@@ -125,7 +125,7 @@ Introduction to quantum computation and cryptography.
 [1] D. E. Knuth. Literate Programming. The Computer Journal, 1984.
 [2] A. Vaswani et al. Attention is all you need. NeurIPS, 2017.
 \end{document}
-"#;
+";
     std::fs::write(&tex_file, tex_content).unwrap();
 
     let status = std::process::Command::new("pdflatex")
@@ -197,13 +197,13 @@ fn test_is_ambiguous_reference_set() {
 
 #[test]
 fn test_segmentation_single_letter_and_corrupt_brackets() {
-    let text = r#"
+    let text = r"
 [C] S. A. Cook. The complexity of theorem-proving procedures. STOC, 1971.
 [E] J. Edmonds. Paths, trees and flowers. Canad. J. Math., 1965.
 [HI F. Harary. Graph Theory. Addison-Wesley, 1970.
 ILl J. M. Lewis. Maximum subgraph problem. STOC, 1978.
 IS] T. J. Schaefer. Complexity of satisfiability. STOC, 1978.
-"#;
+";
     let items = segment_reference_items(text);
     assert_eq!(items.len(), 5);
     assert!(items[0].contains("Cook"));
@@ -215,14 +215,14 @@ IS] T. J. Schaefer. Complexity of satisfiability. STOC, 1978.
 
 #[test]
 fn test_fuzzy_references_header_and_tail_termination() {
-    let text = r#"
+    let text = r"
 Some earlier section of the paper.
 REFF&ENCES
 1. C. E. Kim. Cellular convexity. IEEE PAMI, 1981.
 2. M. Minsky and S. Papert. Perceptrons. MIT Press, 1968.
 Author's address:
 J. Sklansky, UC Irvine, CA.
-"#;
+";
     let items = extract_items_from_text(text);
     assert_eq!(items.len(), 2);
     assert!(items[0].contains("C. E. Kim"));
@@ -312,7 +312,7 @@ fn test_first_header_in_tail_cluster_selection() {
 
 #[test]
 fn test_hanging_indent_does_not_split_publisher_or_venue() {
-    let text = r#"
+    let text = r"
 Tarjan, R. E. (1983).
 Data Structures and Network Algorithms.
 Cambridge Univ Press.
@@ -322,7 +322,7 @@ Commun. ACM 22:560-570.
 Alexandroff, P. (1935).
 Topologie, vol. 1.
 Translated H. Popova.
-"#;
+";
     let items = segment_reference_items(text);
     assert_eq!(items.len(), 3);
     assert!(items[0].contains("Tarjan, R. E."));
