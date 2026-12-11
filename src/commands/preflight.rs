@@ -110,14 +110,14 @@ pub async fn run(args: PreflightArgs) -> anyhow::Result<()> {
             tex_path.display()
         );
     }
-    let (bib_paths, explicit_bib) = resolve_bib_files(tex_path, args.bib)?;
+    let (bib_paths, explicit_bib) = check_citations::resolve_bib_files(tex_path, args.bib)?;
     let documents = LatexParser::extract_document_files(tex_path)?;
     let output = args.output.map(PathBuf::from);
     if let Some(out) = &output {
         guard_output(out, &documents, &bib_paths)?;
     }
 
-    let source = load_source_bibs(&bib_paths)?;
+    let source = check_citations::load_source_bibs(&bib_paths)?;
     let tex_files = documents.len();
     let cited = extract::effective_cited_keys(LatexParser::extract_citations(tex_path)?, &source);
 
@@ -157,45 +157,6 @@ pub async fn run(args: PreflightArgs) -> anyhow::Result<()> {
     } else {
         anyhow::bail!("preflight failed: {}", failures.join(", "))
     }
-}
-
-/// The bibliography files preflight checks against, in priority order: an
-/// explicit `-b` file, else the existing `.bib` files the document declares
-/// in `\bibliography` / `\addbibresource`, else the configured `main_bib`
-/// that `latex extract` reads. The bool marks a paper's own bibliography
-/// (explicit or declared), whose unused entries are reported.
-fn resolve_bib_files(tex_path: &Path, bib: Option<String>) -> anyhow::Result<(Vec<PathBuf>, bool)> {
-    if let Some(bib) = bib {
-        return Ok((vec![PathBuf::from(bib)], true));
-    }
-    let declared: Vec<PathBuf> = LatexParser::extract_bib_files(tex_path)?
-        .into_iter()
-        .filter(|p| p.is_file())
-        .collect();
-    if !declared.is_empty() {
-        return Ok((declared, true));
-    }
-    let bib_path = check_citations::resolve_bib_path_with(None, extract::configured_source_bib)?;
-    Ok((vec![PathBuf::from(bib_path)], false))
-}
-
-/// Loads the source bibliography: a single file exactly as
-/// `crate::parser::load_bib_file` loads it, several files stacked by
-/// `extract::load_sources` (each loaded with `load_bib_file`, entries in
-/// order with the first key winning, headers merged) — never through the
-/// duplicate-merging `Merger`, which would drop or fold entries.
-fn load_source_bibs(paths: &[PathBuf]) -> anyhow::Result<BibDatabase> {
-    anyhow::ensure!(!paths.is_empty(), "no bibliography file to check against");
-    if paths.len() == 1 {
-        return crate::parser::load_bib_file(&paths[0])
-            .map_err(|e| anyhow::anyhow!("Failed to parse bib file: {:#}", e));
-    }
-    let sources: Vec<String> = paths
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect();
-    extract::load_sources(&sources)
-        .map_err(|e| anyhow::anyhow!("Failed to parse bib file: {:#}", e))
 }
 
 /// The `latex check` citation check, plus unused entries of a paper's own

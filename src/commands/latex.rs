@@ -4,7 +4,7 @@ use clap::Subcommand;
 pub enum LatexAction {
     #[command(
         about = "Check \\cite citations in .tex against .bib",
-        long_about = "Scans a LaTeX document (.tex) for all \\cite{...} commands and verifies that every cited key exists in the bibliography.\n\nUses the configured 'main_bib' by default, or an explicit bibliography passed with --bib.\n\nReports any missing citation keys and exits with a non-zero exit code if citations are unresolved.\n\nWith --json, prints one JSON document ({tex_file, bib_file, total_citations, missing, ok}) on stdout instead of the text report; the exit status is unchanged."
+        long_about = "Scans a LaTeX document (.tex) for all \\cite{...} commands and verifies that every cited key exists in the bibliography.\n\nUses an explicit bibliography passed with --bib if given, else the existing .bib files the document declares in \\bibliography/\\addbibresource (all of them together), else the configured 'main_bib' that 'latex extract' reads (the global main_bib, else the project one).\n\nReports any missing citation keys and exits with a non-zero exit code if citations are unresolved.\n\nWith --json, prints one JSON document ({tex_file, bib_file, total_citations, missing, ok}) on stdout instead of the text report; the exit status is unchanged."
     )]
     Check {
         #[arg(help = "LaTeX document (.tex) to audit")]
@@ -13,7 +13,7 @@ pub enum LatexAction {
             short = 'b',
             long,
             help = "Explicit bibliography file to check against",
-            long_help = "Explicit bibliography file to check against (overrides main_bib)"
+            long_help = "Explicit bibliography file to check against (overrides the paper's own \\bibliography/\\addbibresource files, the default without -b; with neither, the configured main_bib that latex extract reads: the global main_bib, else the project one)"
         )]
         bib: Option<String>,
         #[arg(long = "json", help = "Print the result as JSON on stdout")]

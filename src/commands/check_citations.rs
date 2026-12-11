@@ -1,8 +1,9 @@
+use crate::commands::extract;
 use crate::config::Config;
 use crate::latex_parser::LatexParser;
 use crate::models::BibDatabase;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Outcome of `dider latex check`: which cited keys the bibliography lacks.
 /// The text report and the `--json` document are both rendered from it.
@@ -28,8 +29,8 @@ pub async fn run(file: &str, bib_arg: Option<String>, json: bool) -> anyhow::Res
         anyhow::bail!("LaTeX document not found: {}", tex_path.display());
     }
 
-    let bib_path = resolve_bib_path(bib_arg)?;
-    let check = check_citations(tex_path, &bib_path)?;
+    let (bib_paths, _) = resolve_bib_files(tex_path, bib_arg)?;
+    let check = check_citations(tex_path, &bib_paths)?;
 
     if json {
         crate::ui::print_json(&check)?;
@@ -46,7 +47,10 @@ pub async fn run(file: &str, bib_arg: Option<String>, json: bool) -> anyhow::Res
     Ok(())
 }
 
-pub(crate) fn check_citations(tex_path: &Path, bib_path: &str) -> anyhow::Result<CitationCheck> {
+pub(crate) fn check_citations(
+    tex_path: &Path,
+    bib_paths: &[PathBuf],
+) -> anyhow::Result<CitationCheck> {
     let keys = LatexParser::extract_keys(tex_path)?;
     if keys.is_empty() {
         eprintln!(
@@ -55,15 +59,18 @@ pub(crate) fn check_citations(tex_path: &Path, bib_path: &str) -> anyhow::Result
         );
     }
 
-    let bib = crate::parser::load_bib_file(bib_path)
-        .map_err(|e| anyhow::anyhow!("Failed to parse bib file: {:#}", e))?;
+    let bib = load_source_bibs(bib_paths)?;
 
     let total_citations = keys.len();
     let missing = missing_keys(&keys, &bib);
 
     Ok(CitationCheck {
         tex_file: tex_path.display().to_string(),
-        bib_file: bib_path.to_string(),
+        bib_file: bib_paths
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", "),
         total_citations,
         ok: missing.is_empty(),
         missing,
@@ -84,10 +91,55 @@ fn print_check_report(check: &CitationCheck) {
     }
 }
 
-/// The bibliography the `latex` commands check against: the explicit `--bib`
-/// file, else the configured `main_bib` (unavailable under `--nocfg`).
+/// The bibliography files the `latex` checks (`check` and `preflight`) check
+/// against, in priority order: an explicit `-b` file, else the existing
+/// `.bib` files the document declares in `\bibliography` / `\addbibresource`,
+/// else the configured `main_bib` that `latex extract` reads. The bool marks
+/// a paper's own bibliography (explicit or declared), whose unused entries
+/// preflight reports; `latex check` ignores it.
+pub(crate) fn resolve_bib_files(
+    tex_path: &Path,
+    bib: Option<String>,
+) -> anyhow::Result<(Vec<PathBuf>, bool)> {
+    if let Some(bib) = bib {
+        return Ok((vec![PathBuf::from(bib)], true));
+    }
+    let declared: Vec<PathBuf> = LatexParser::extract_bib_files(tex_path)?
+        .into_iter()
+        .filter(|p| p.is_file())
+        .collect();
+    if !declared.is_empty() {
+        return Ok((declared, true));
+    }
+    let bib_path = resolve_bib_path(None)?;
+    Ok((vec![PathBuf::from(bib_path)], false))
+}
+
+/// Loads the source bibliography: a single file exactly as
+/// `crate::parser::load_bib_file` loads it, several files stacked by
+/// `extract::load_sources` (each loaded with `load_bib_file`, entries in
+/// order with the first key winning, headers merged) — never through the
+/// duplicate-merging `Merger`, which would drop or fold entries.
+pub(crate) fn load_source_bibs(paths: &[PathBuf]) -> anyhow::Result<BibDatabase> {
+    anyhow::ensure!(!paths.is_empty(), "no bibliography file to check against");
+    if paths.len() == 1 {
+        return crate::parser::load_bib_file(&paths[0])
+            .map_err(|e| anyhow::anyhow!("Failed to parse bib file: {:#}", e));
+    }
+    let sources: Vec<String> = paths
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    extract::load_sources(&sources)
+        .map_err(|e| anyhow::anyhow!("Failed to parse bib file: {:#}", e))
+}
+
+/// The configured bibliography the `latex` checks fall back to: the explicit
+/// `--bib` file, else the configured `main_bib` that `latex extract` reads
+/// (the global `main_bib`, else the effective one; unavailable under
+/// `--nocfg`).
 pub(crate) fn resolve_bib_path(bib_arg: Option<String>) -> anyhow::Result<String> {
-    resolve_bib_path_with(bib_arg, || Config::get("main_bib").unwrap_or_default())
+    resolve_bib_path_with(bib_arg, extract::configured_source_bib)
 }
 
 /// [`resolve_bib_path`] with the configured default bibliography taken from
@@ -170,7 +222,7 @@ mod tests {
         std::fs::write(&tex, "\\cite{known,absent}\n").unwrap();
         std::fs::write(&bib, "@misc{known, title={K}}\n").unwrap();
 
-        let check = check_citations(&tex, bib.to_str().unwrap()).unwrap();
+        let check = check_citations(&tex, std::slice::from_ref(&bib)).unwrap();
         assert_eq!(check.total_citations, 2);
         assert_eq!(check.missing, vec!["absent".to_string()]);
         assert!(!check.ok);
@@ -180,5 +232,113 @@ mod tests {
         assert_eq!(value["missing"], serde_json::json!(["absent"]));
         assert_eq!(value["ok"], false);
         assert_eq!(value["bib_file"], bib.to_str().unwrap());
+    }
+
+    fn write_two_bib_paper() -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let tex = dir.path().join("paper.tex");
+        std::fs::write(
+            &tex,
+            "\\cite{alpha,beta}\n\\bibliography{refs}\n\\addbibresource{other.bib}\n",
+        )
+        .unwrap();
+        std::fs::write(dir.path().join("refs.bib"), "@misc{alpha, title={A}}\n").unwrap();
+        std::fs::write(dir.path().join("other.bib"), "@misc{beta, title={B}}\n").unwrap();
+        (dir, tex)
+    }
+
+    #[tokio::test]
+    async fn test_declared_bibliography_used_without_bib_under_nocfg() {
+        let _lock = crate::config::TEST_ENV_MUTEX.lock().await;
+        let _nocfg = crate::config::TestNocfgGuard::set(true);
+        let dir = tempfile::tempdir().unwrap();
+        let tex = dir.path().join("paper.tex");
+        let bib = dir.path().join("refs.bib");
+        std::fs::write(&tex, "\\cite{known}\n\\bibliography{refs}\n").unwrap();
+        std::fs::write(&bib, "@misc{known, title={K}}\n").unwrap();
+
+        let (paths, explicit) = resolve_bib_files(&tex, None).unwrap();
+        assert!(explicit);
+        assert_eq!(paths, vec![bib.canonicalize().unwrap()]);
+        let check = check_citations(&tex, &paths).unwrap();
+        assert!(check.ok, "{check:?}");
+        assert_eq!(check.bib_file, paths[0].display().to_string());
+
+        run(tex.to_str().unwrap(), None, false).await.unwrap();
+    }
+
+    #[test]
+    fn test_two_declared_bibliographies_are_loaded_together() {
+        let (_dir, tex) = write_two_bib_paper();
+
+        let (paths, explicit) = resolve_bib_files(&tex, None).unwrap();
+        assert!(explicit);
+        assert_eq!(paths.len(), 2);
+        let check = check_citations(&tex, &paths).unwrap();
+        assert!(check.ok, "{check:?}");
+        assert_eq!(check.total_citations, 2);
+        assert!(check.missing.is_empty());
+    }
+
+    #[tokio::test]
+    async fn test_explicit_bib_wins_over_declared_bibliography() {
+        let dir = tempfile::tempdir().unwrap();
+        let tex = dir.path().join("paper.tex");
+        let refs = dir.path().join("refs.bib");
+        let explicit_bib = dir.path().join("explicit.bib");
+        std::fs::write(&tex, "\\cite{known}\n\\bibliography{refs}\n").unwrap();
+        std::fs::write(&refs, "@misc{declared_only, title={D}}\n").unwrap();
+        std::fs::write(&explicit_bib, "@misc{known, title={K}}\n").unwrap();
+
+        let (paths, explicit) =
+            resolve_bib_files(&tex, Some(explicit_bib.to_string_lossy().to_string())).unwrap();
+        assert!(explicit);
+        assert_eq!(paths, vec![explicit_bib.clone()]);
+        let check = check_citations(&tex, &paths).unwrap();
+        assert!(check.ok, "{check:?}");
+        assert_eq!(check.bib_file, explicit_bib.display().to_string());
+
+        run(
+            tex.to_str().unwrap(),
+            Some(explicit_bib.to_string_lossy().to_string()),
+            false,
+        )
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_no_declared_bibliography_under_nocfg_keeps_existing_error() {
+        let _lock = crate::config::TEST_ENV_MUTEX.lock().await;
+        let _nocfg = crate::config::TestNocfgGuard::set(true);
+        let dir = tempfile::tempdir().unwrap();
+        let tex = dir.path().join("paper.tex");
+        std::fs::write(&tex, "\\cite{known}\n").unwrap();
+
+        let err = resolve_bib_files(&tex, None).unwrap_err().to_string();
+        assert!(
+            err.contains("--nocfg ignores main_bib; pass the bibliography with --bib."),
+            "{err}"
+        );
+        let err = run(tex.to_str().unwrap(), None, false)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("--nocfg ignores main_bib; pass the bibliography with --bib."),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn test_json_bib_file_joins_two_declared_files() {
+        let (_dir, tex) = write_two_bib_paper();
+        let (paths, _explicit) = resolve_bib_files(&tex, None).unwrap();
+        let check = check_citations(&tex, &paths).unwrap();
+
+        let expected = format!("{}, {}", paths[0].display(), paths[1].display());
+        assert_eq!(check.bib_file, expected);
+        let value = serde_json::to_value(&check).unwrap();
+        assert_eq!(value["bib_file"], expected);
     }
 }

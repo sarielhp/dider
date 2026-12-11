@@ -526,7 +526,7 @@ Downloaded files are automatically named using the entry's citation key (`<citat
 Ensure that every citation cited in your manuscript is present in your bibliography before compiling:
 
 ```bash
-# Check paper.tex against your configured master bibliography:
+# Check paper.tex against the .bib files it declares, else your configured master bibliography:
 dider latex check paper.tex
 
 # Check paper.tex against an explicit project bibliography:
@@ -535,6 +535,8 @@ dider latex check paper.tex -b references.bib
 # Missing keys as JSON (same exit status):
 dider latex check paper.tex -b references.bib --json
 ```
+
+Without `-b`, `check` uses the existing `.bib` files the document declares in `\bibliography{...}` or `\addbibresource{...}` — all of them together — exactly as `preflight` does. If the document declares none, it falls back to the configured `main_bib` that `latex extract` reads (the global `main_bib`, else the project one).
 
 If any `\cite{...}` key is missing, `dider` prints every missing key name, exiting with a non-zero exit code (ideal for CI pipelines).
 
@@ -851,7 +853,7 @@ When a command fails before it has a report (file not found, unparsable file, `m
 | Field | Type | Meaning |
 |-------|------|---------|
 | `tex_file` | string | The LaTeX document as given |
-| `bib_file` | string | The bibliography checked (`--bib` or `main_bib`) |
+| `bib_file` | string | Bibliography(ies) checked (`--bib`, the paper's declared files joined with ", ", or `main_bib`) |
 | `total_citations` | number | Distinct cited keys |
 | `missing` | array of strings | Cited keys absent from the bibliography, sorted |
 | `ok` | bool | `true` when `missing` is empty |

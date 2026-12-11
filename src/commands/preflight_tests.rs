@@ -229,10 +229,10 @@ async fn test_preflight_without_bib_uses_declared_bib_under_nocfg() {
     // `paper.tex` declares `\bibliography{refs}` next to `refs.bib`.
     let paper = write_paper(None);
 
-    let (paths, explicit) = resolve_bib_files(&paper.tex, None).unwrap();
+    let (paths, explicit) = check_citations::resolve_bib_files(&paper.tex, None).unwrap();
     assert!(explicit, "a declared bibliography is the paper's own");
     assert_eq!(paths, vec![paper.bib.canonicalize().unwrap()]);
-    let source = load_source_bibs(&paths).unwrap();
+    let source = check_citations::load_source_bibs(&paths).unwrap();
     let cited =
         extract::effective_cited_keys(LatexParser::extract_citations(&paper.tex).unwrap(), &source);
     let citations = check(cited, &source, explicit);
@@ -278,10 +278,10 @@ async fn test_preflight_without_bib_uses_every_declared_bib() {
         bib: refs.clone(),
     };
 
-    let (paths, explicit) = resolve_bib_files(&tex, None).unwrap();
+    let (paths, explicit) = check_citations::resolve_bib_files(&tex, None).unwrap();
     assert!(explicit);
     assert_eq!(paths.len(), 2, "{paths:?}");
-    let source = load_source_bibs(&paths).unwrap();
+    let source = check_citations::load_source_bibs(&paths).unwrap();
     assert!(source.get("alpha").is_some(), "first declared bib used");
     assert!(source.get("beta").is_some(), "second declared bib used");
     let cited =
@@ -323,8 +323,11 @@ async fn test_preflight_explicit_bib_wins_over_declared_bib() {
     )
     .unwrap();
 
-    let (paths, explicit) =
-        resolve_bib_files(&paper.tex, Some(explicit_bib.to_string_lossy().to_string())).unwrap();
+    let (paths, explicit) = check_citations::resolve_bib_files(
+        &paper.tex,
+        Some(explicit_bib.to_string_lossy().to_string()),
+    )
+    .unwrap();
     assert!(explicit);
     assert_eq!(paths, vec![explicit_bib.clone()]);
 
@@ -345,7 +348,9 @@ async fn test_preflight_without_declared_bib_or_config_keeps_nocfg_error() {
     let paper = write_paper(None);
     std::fs::write(&paper.tex, "\\cite{alpha}\n").unwrap();
 
-    let err = resolve_bib_files(&paper.tex, None).unwrap_err().to_string();
+    let err = check_citations::resolve_bib_files(&paper.tex, None)
+        .unwrap_err()
+        .to_string();
     assert!(
         err.contains("--nocfg ignores main_bib; pass the bibliography with --bib."),
         "{err}"
