@@ -110,5 +110,9 @@ second pass would mostly turn up style issues.
 
 - Some OCR clean-up rules in `src/pdf/refs_ocr_tables.rs` are fitted to
   particular papers. They only fix text that cannot occur in correct input.
-- Tier 1 enrichment providers run one after another, not in parallel. The
-  help text says so.
+- Tier 1 enrichment providers run concurrently per entry (`src/resolvers/tier1.rs`),
+  merged in a fixed order. Open Library stays a sequential fallback because it
+  is asked only when nothing else matched. `resolve_by_search` keeps its
+  sequential Crossref-then-DBLP order on purpose (DBLP is skipped when Crossref
+  already matched). `enrich versions` still queries Crossref and DBLP one after
+  the other; it is not part of the Tier 1 pipeline.

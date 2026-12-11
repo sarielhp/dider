@@ -360,7 +360,7 @@ dider bibfile format keys paper.bib -i -s alpha
 Many BibTeX entries downloaded from Google Scholar or legacy sources lack DOIs, journal volumes, and page ranges. `dider` enriches them through a robust 3-tier pipeline:
 
 1. **Tier 1: Direct Academic APIs**:
-   Queries DBLP, Crossref, arXiv DataCite, and OpenAlex in parallel using multi-threaded HTTP requests.
+   Queries DBLP (the local database first, if installed), Crossref, arXiv DataCite, OpenAlex, and the other selected APIs concurrently for each entry. The results are merged in a fixed provider order (Crossref, DBLP, OpenAlex, Semantic Scholar, arXiv, Open Library, zbMATH), so the result never depends on which API answers first. An API that fails or times out only contributes no candidates; it does not hold back or cancel the others. Open Library is asked only when the other APIs found no match, unless the entry is a `@book` or `openlibrary` is listed in `--sources`. Per-host rate limits, the HTTP cache, offline mode, retries, and `--nocfg` apply as before. `--threads` sets how many entries are enriched at the same time.
 2. **Tier 2: Web Search Discovery**:
    If direct APIs yield no exact match, `dider` runs web searches (via DuckDuckGo, Serper, or Brave) to find candidate publisher landing pages and extracts candidate DOIs.
 3. **Tier 3: AI Reasoning & Ground-Truth Verification**:

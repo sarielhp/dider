@@ -14,7 +14,7 @@
 - **Deterministic Key Formatting (`dider bibfile format keys`)**: Standardizes citation keys to `%-5.1n-%-5.1W-%2d` and syncs them across LaTeX documents.
 - **Venue Normalization**: Maps venues to standard `@string` shortcuts.
 - **3-Tier Progressive Enrichment (`dider enrich metadata`)**:
-  - **Tier 1 (Direct APIs)**: Queries DBLP, Crossref, arXiv DataCite, and OpenAlex in parallel with thread-safe field merging.
+  - **Tier 1 (Direct APIs)**: Queries DBLP, Crossref, arXiv DataCite, and OpenAlex concurrently for each entry and merges the results in a fixed provider order, so the outcome does not depend on response timing.
   - **Tier 2 (Web Search)**: Discovers candidate DOIs via DuckDuckGo Lite without external API keys.
   - **Tier 3 (AI Reasoning)**: Uses Google Gemini Flash to resolve informal working titles and disambiguate variants, with 100% ground-truth verification through `doi.org`.
 - **LaTeX Integration (`dider latex`)**: Extracts minimal `.bib` files for manuscripts, checks citation health, and updates `\cite` references following key renames.

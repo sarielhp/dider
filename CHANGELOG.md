@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- `dider enrich metadata` (and automatic enrichment) now queries the Tier 1 APIs for an entry concurrently instead of one after another, so an entry takes about as long as its slowest API. Results are still merged in a fixed provider order, so the output is identical to the sequential version. A failing or slow API no longer delays the others. Local DBLP lookups run on a blocking thread so they do not stall the network requests.
+
 ## [0.2.38] - 2026-12-02
 
 ## [0.2.37] - 2026-11-19

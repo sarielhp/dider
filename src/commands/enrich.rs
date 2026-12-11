@@ -10,7 +10,7 @@ pub enum EnrichAction {
     #[command(
         override_usage = "dider enrich metadata [OPTIONS] <FILE>",
         about = "3-tier progressive metadata enrichment",
-        long_about = "Enriches entries in <file.bib> with missing DOIs, URLs, publication venues, page numbers, and volume/issue numbers.\n\nRunning 'dider enrich <file.bib>' directly is shorthand for 'dider enrich metadata <file.bib>'.\n\nHow it works:\n  1. Parses <file.bib> and queries online academic databases (DBLP, Crossref, arXiv, OpenAlex) to find missing metadata fields.\n  2. Discovers missing DOIs, URLs, publication venues/journals, volume, number, and pages.\n  3. Preserves existing non-empty fields by default (use --overwrite to replace existing fields).\n  4. Stamps enriched entries with dider_en = {YYYY-MM-DD} to avoid duplicate network queries on subsequent runs.\n\nOutput destination:\n  - Default (no -i or -o): Emits the formatted, enriched BibTeX to stdout.\n  - In place (-i, --in-place): Overwrites the input file atomically.\n  - Output file (-o, --output <FILE>): Writes the enriched bibliography to specified file.\n\nArchitectural tiers:\n  - Tier 1: Queries DBLP, Crossref, arXiv DataCite, and OpenAlex.\n  - Tier 2: Uses DuckDuckGo/Serper web search to discover candidate DOIs for titles missing in APIs.\n  - Tier 3: Uses Google Gemini Flash to resolve informal working titles, disambiguate variants, and synthesize venue macros (100% verified against doi.org)."
+        long_about = "Enriches entries in <file.bib> with missing DOIs, URLs, publication venues, page numbers, and volume/issue numbers.\n\nRunning 'dider enrich <file.bib>' directly is shorthand for 'dider enrich metadata <file.bib>'.\n\nHow it works:\n  1. Parses <file.bib> and queries online academic databases (DBLP, Crossref, arXiv, OpenAlex) to find missing metadata fields.\n  2. Discovers missing DOIs, URLs, publication venues/journals, volume, number, and pages.\n  3. Preserves existing non-empty fields by default (use --overwrite to replace existing fields).\n  4. Stamps enriched entries with dider_en = {YYYY-MM-DD} to avoid duplicate network queries on subsequent runs.\n\nOutput destination:\n  - Default (no -i or -o): Emits the formatted, enriched BibTeX to stdout.\n  - In place (-i, --in-place): Overwrites the input file atomically.\n  - Output file (-o, --output <FILE>): Writes the enriched bibliography to specified file.\n\nArchitectural tiers:\n  - Tier 1: Queries DBLP (local database first, if installed), Crossref, arXiv DataCite, OpenAlex, and the other selected APIs concurrently for each entry; results are merged in a fixed provider order, so the outcome does not depend on which API answers first. A failing or slow API does not hold back the others.\n  - Tier 2: Uses DuckDuckGo/Serper web search to discover candidate DOIs for titles missing in APIs.\n  - Tier 3: Uses Google Gemini Flash to resolve informal working titles, disambiguate variants, and synthesize venue macros (100% verified against doi.org)."
     )]
     Metadata {
         #[arg(help = "Path to .bib file to enrich")]
@@ -35,7 +35,8 @@ pub enum EnrichAction {
             short = 't',
             long,
             default_value_t = 5,
-            help = "Number of worker threads"
+            help = "Number of worker threads",
+            long_help = "Number of entries enriched at the same time. Within each entry the Tier 1 APIs are always queried concurrently."
         )]
         threads: usize,
         #[arg(
