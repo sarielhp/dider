@@ -187,8 +187,14 @@ fn test_log_enrichment_and_summary_diagnostics() {
         added_doi: 2,
         added_fields: 5,
         doi_demoted: 1,
+        alternatives: 1,
     };
-    Enricher::log_enrichment("key1", "crossref", 0.98, &["doi".to_string()]);
+    Enricher::log_enrichment(
+        "key1",
+        "crossref",
+        0.98,
+        &["doi".to_string(), "pages_alt".to_string()],
+    );
     Enricher::print_summary(&stats);
     assert_eq!(stats.enriched, 3);
     assert_eq!(stats.skipped, 1);
@@ -629,4 +635,118 @@ fn test_format_url_field_percent_encodes_sici_doi() {
     let url = Enricher::format_url_field("10.1002/(SICI)1097<857::AID>3.0.CO;2-E").unwrap();
     assert!(url.starts_with("https://doi.org/10.1002/"));
     assert!(url.contains("%3C857::aid%3E"), "got {url}");
+}
+
+fn knuth_record(pages: &str, title: &str) -> BibEntry {
+    let mut record = BibEntry::new("doi2bib", "article");
+    record.set_field("author", "Donald E. Knuth");
+    record.set_field("title", title);
+    record.set_field("journal", "The Computer Journal");
+    record.set_field("year", "1984");
+    record.set_field("volume", "27");
+    record.set_field("pages", pages);
+    record.set_field("doi", "10.1093/comjnl/27.2.97");
+    record
+}
+
+fn knuth_cited() -> BibEntry {
+    let mut entry = knuth_record("97--111", "Literate Programming");
+    entry.key = "knuth1984".to_string();
+    entry.set_macro_field("journal", "CJ");
+    entry
+}
+
+async fn enrich_forced(
+    doi_cache: &DoiCache,
+    entry: BibEntry,
+    stats: Arc<Mutex<EnrichmentSummary>>,
+) -> BibEntry {
+    Enricher::enrich_single_entry(
+        &unreachable_client(),
+        doi_cache,
+        entry,
+        &[],
+        false,
+        0.82,
+        stats,
+        false,
+        false,
+        true,
+        false,
+    )
+    .await
+}
+
+/// The doi.org record disagrees on pages: the entry keeps its own pages,
+/// the record's value lands in `pages_alt`, and a forced rerun changes
+/// nothing. No network: the DOI cache is seeded and no sources are queried.
+#[tokio::test]
+async fn test_enricher_records_conflicting_pages_as_alternative_idempotently() {
+    let doi = "10.1093/comjnl/27.2.97";
+    let doi_cache = DoiCache::new();
+    doi_cache
+        .seed(doi, Some(knuth_record("97--112", "Literate Programming")))
+        .await;
+    let stats = Arc::new(Mutex::new(EnrichmentSummary::default()));
+
+    let once = enrich_forced(&doi_cache, knuth_cited(), stats.clone()).await;
+    assert_eq!(once.fields["pages"], "97--111");
+    assert_eq!(once.fields["pages_alt"], "97--112");
+    assert_eq!(once.fields["doi"], doi);
+    assert!(!once.fields.contains_key("doi_alt"));
+    assert!(once.is_macro_reference("journal"), "macro kept");
+    assert_eq!(
+        once.leading_comments,
+        vec!["%% dider-enrich: pages_alt from doi2bib"]
+    );
+    assert_eq!(stats.lock().await.alternatives, 1);
+
+    let twice = enrich_forced(&doi_cache, once.clone(), stats.clone()).await;
+    assert_eq!(twice.fields, once.fields);
+    assert_eq!(twice.leading_comments, once.leading_comments);
+    assert_eq!(stats.lock().await.alternatives, 1, "rerun adds nothing");
+}
+
+/// A DOI whose record only nearly matches is kept (not demoted to
+/// `doi_wrong`); what the record says differently is recorded instead.
+#[tokio::test]
+async fn test_enricher_keeps_nearly_matching_doi_and_records_its_title() {
+    let doi = "10.1093/comjnl/27.2.97";
+    let record = knuth_record("97--111", "Literate Programming");
+    let mut entry = knuth_cited();
+    entry.set_field("title", "Literate Programming Revisited in Practice");
+    let score = Matcher::score(&entry, &Candidate::from_bib_entry(&record, "doi2bib"));
+    let doi_cache = DoiCache::new();
+    doi_cache.seed(doi, Some(record)).await;
+
+    let (changes, _, _) = Enricher::resolve_and_apply(
+        &unreachable_client(),
+        &doi_cache,
+        &mut entry,
+        &[],
+        false,
+        score + 0.05,
+        false,
+        false,
+        false,
+    )
+    .await;
+    assert_eq!(entry.fields["doi"], doi);
+    assert!(!entry.fields.contains_key("doi_wrong"));
+    assert_eq!(entry.fields["title_alt"], "Literate Programming");
+    assert!(changes.contains(&"title_alt".to_string()));
+}
+
+#[test]
+fn test_overwrite_never_replaces_macro_reference() {
+    let mut entry = BibEntry::new("k", "article");
+    entry.set_macro_field("journal", "CJ");
+    let cand = Candidate {
+        journal: Some("The Computer Journal".to_string()),
+        pages: Some("1--2".to_string()),
+        ..Default::default()
+    };
+    let changes = Enricher::apply_candidate(&mut entry, &cand, true);
+    assert_eq!(changes, vec!["pages"]);
+    assert!(entry.is_macro_reference("journal"));
 }

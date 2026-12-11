@@ -69,6 +69,10 @@ pub fn run_metadata() {
     println!("    venues, volume, issue, page numbers, and URLs.");
     println!("  - Preserves existing fields unless -f (--overwrite) is specified.");
     println!("  - Stamps enriched entries with dider_en = {{YYYY-MM-DD}} to skip on future runs.");
+    println!(
+        "  - Records conflicting or uncertain values as <field>_alt (doi_alt, pages_alt, ...)"
+    );
+    println!("    next to the kept value, with a %% dider-enrich: comment naming the sources.");
     println!("  - Emits enriched BibTeX to stdout by default (use -i to update in place).\n");
     println!("{}", "Examples:".bold().cyan());
     print_example(
@@ -98,6 +102,10 @@ pub fn run_metadata() {
     print_example(
         "Filter API sources to Crossref and DBLP only",
         "dider enrich refs.bib -i --sources crossref,dblp",
+    );
+    print_example(
+        "List entries left with unresolved *_alt alternatives to review by hand",
+        "dider bibfile lint refs.bib",
     );
 }
 

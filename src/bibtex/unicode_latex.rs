@@ -593,7 +593,9 @@ pub fn special_to_unicode(group: &str) -> Option<String> {
 }
 
 pub fn is_verbatim_field(name: &str) -> bool {
-    VERBATIM_FIELDS.iter().any(|f| name.eq_ignore_ascii_case(f))
+    let name = name.to_ascii_lowercase();
+    let base = crate::alt_fields::formatting_base(&name);
+    VERBATIM_FIELDS.contains(&base)
 }
 
 /// Converts every entry field (except URL-like ones) and `@string` value.

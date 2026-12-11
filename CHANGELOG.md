@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `enrich metadata` records unresolved alternatives instead of silently choosing or dropping them: when sources disagree with the entry or with each other, or a candidate scores within 0.10 below `--min-score`, the differing `doi`, `title`, `year`, `volume` or `pages` values are written to `<field>_alt` (`_alt2`, `_alt3`) with a `%% dider-enrich: <field>_alt from <sources>` comment. Reruns merge without duplicates.
+- `bibfile lint` lists entries with `*_alt` fields as `[INFO]` lines (not errors).
+
+### Changed
+- `bibfile format` places `*_alt` fields right after their base field, and writes `doi_alt`/`url_alt` verbatim like `doi`/`url`.
+- Merging duplicates (`bibfile merge`, `bibfile fix`, `latex extract`) unites their `*_alt` alternatives.
+- A DOI whose record nearly matches the entry (within 0.10 below `--min-score`) is kept and its differing values recorded as alternatives, instead of being moved to `doi_wrong`.
+
+### Fixed
+- `enrich metadata --overwrite` no longer replaces an `@string` macro reference (such as `journal = CJ`) with expanded text.
+
 ## [0.2.38] - 2026-12-02
 
 ## [0.2.37] - 2026-11-19

@@ -465,6 +465,55 @@ async fn test_extract_copies_only_referenced_macros_and_keeps_target_macros() {
 }
 
 #[tokio::test]
+async fn test_extract_keeps_alternatives_without_duplicating_them() {
+    let _guard = TEST_MUTEX.lock().await;
+    let temp_dir = tempfile::tempdir().unwrap();
+    let (_main_bib, _cfg, _env_guard) = setup_test_config_and_bib(temp_dir.path(), "");
+    let source_path = temp_dir.path().join("source.bib");
+    std::fs::write(
+        &source_path,
+        concat!(
+            "%% dider-enrich: doi_alt from crossref\n",
+            "@article{cited, author = {Author A}, title = {Cited}, year = 1991,\n",
+            "  doi = {10.1000/own}, doi_alt = {10.1000/other}, pages = {1--9}, pages_alt = {1--10}}\n",
+        ),
+    )
+    .unwrap();
+    let tex_file = temp_dir.path().join("doc.tex");
+    std::fs::write(
+        &tex_file,
+        "\\documentclass{article}\\begin{document}\\cite{cited}\\end{document}",
+    )
+    .unwrap();
+    let target_path = temp_dir.path().join("doc.bib");
+    let sources = vec![source_path.to_string_lossy().to_string()];
+    for _ in 0..2 {
+        let res = run_bibfile_extract(
+            &tex_file.to_string_lossy(),
+            &sources,
+            None,
+            false,
+            true,
+            false,
+            true,
+        )
+        .await;
+        assert!(res.is_ok(), "Extraction failed: {:?}", res.err());
+    }
+
+    let content = std::fs::read_to_string(&target_path).unwrap();
+    assert_eq!(content.matches("doi_alt      = {10.1000/other}").count(), 1);
+    assert_eq!(content.matches("pages_alt    = {1--10}").count(), 1);
+    assert_eq!(
+        content
+            .matches("%% dider-enrich: doi_alt from crossref")
+            .count(),
+        1
+    );
+    assert!(!content.contains("doi_alt2") && !content.contains("pages_alt2"));
+}
+
+#[tokio::test]
 async fn test_output_target_bib_destination() {
     let _guard = TEST_MUTEX.lock().await;
     let temp_dir = tempfile::tempdir().unwrap();

@@ -28,6 +28,7 @@ A comprehensive, task-oriented guide with real-world examples for managing BibTe
 5. [3-Tier Metadata Enrichment & Asset Fetching](#5-3-tier-metadata-enrichment--asset-fetching)
    - [The 3-Tier Enrichment Architecture](#the-3-tier-enrichment-architecture)
    - [Enriching Missing Fields (DOIs, URLs, Pages)](#enriching-missing-fields-dois-urls-pages)
+   - [Unresolved Alternatives (`<field>_alt`)](#unresolved-alternatives-field_alt)
    - [Selective & Offline Enrichment Tiers](#selective--offline-enrichment-tiers)
    - [Downloading Full-Text Paper PDFs](#downloading-full-text-paper-pdfs)
 6. [LaTeX Manuscript Integration](#6-latex-manuscript-integration)
@@ -386,6 +387,28 @@ dider enrich paper.bib -o paper_enriched.bib
 # Allocate more concurrent worker threads for large bibliographies:
 dider enrich paper.bib -i --threads 16
 ```
+
+### Unresolved Alternatives (`<field>_alt`)
+When enrichment is unsure, it keeps the entry's own value and records the other plausible values next to it instead of silently choosing one or dropping the rest:
+
+```bibtex
+%% dider-enrich: doi_alt from openalex
+%% dider-enrich: pages_alt from crossref, doi2bib
+@article{knuth1984,
+  title        = {Literate Programming},
+  pages        = {97--111},
+  pages_alt    = {97--112},
+  doi          = {10.1093/comjnl/27.2.97},
+  doi_alt      = {10.1145/999.1000}
+}
+```
+
+- **When**: a source disagrees with a value the entry already has, accepted sources disagree with each other, a candidate scored within 0.10 below `--min-score` (and shares an author surname), or the entry's DOI resolves to a record that nearly matches it. In that last case the DOI is kept (not moved to `doi_wrong`) and the record's differing values, such as its title, become alternatives. DOIs that do not resolve (HTTP 404), malformed DOIs, and records far below the threshold are still moved to `doi_wrong`.
+- **Fields**: `doi`, `title`, `year`, `volume`, `pages`. Venue names are not compared, because sources spell the same venue in many ways. Fields holding an `@string` macro reference are never compared or replaced (not even with `--overwrite`).
+- **Convention**: one value per field: `<field>_alt`, then `<field>_alt2` and `<field>_alt3` (at most three, numbered consecutively). One `%% dider-enrich: <name> from <sources>` comment line above the entry names the sources of each alternative.
+- **Not conflicts**: values equal to the entry's own value, after normalizing DOI case, page dashes, a lone first page, and title case and markup. A preprint (arXiv) and its published version are different records; use `dider enrich versions` for those.
+- **Idempotent**: rerunning (for example with `--force-enrich`) merges with existing alternatives without duplicating fields or comments, and drops alternatives that now equal the entry's value.
+- **Resolving them**: there is no interactive step. Keep or replace the base value by hand, then delete the `*_alt` field; the stale comment line goes away the next time `dider` rewrites the alternatives. `dider bibfile lint` lists entries with alternatives as `[INFO]` lines (they are not errors). BibTeX ignores unknown fields, so the file compiles meanwhile. `bibfile format` places each `*_alt` field right after its base field; `latex extract`, `bibfile merge` and duplicate merging keep them, uniting the alternatives of merged entries.
 
 ### Selective & Offline Enrichment Tiers
 If working offline or in a restricted CI environment, restrict enrichment to specific tiers:

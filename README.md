@@ -17,6 +17,7 @@
   - **Tier 1 (Direct APIs)**: Queries DBLP, Crossref, arXiv DataCite, and OpenAlex in parallel with thread-safe field merging.
   - **Tier 2 (Web Search)**: Discovers candidate DOIs via DuckDuckGo Lite without external API keys.
   - **Tier 3 (AI Reasoning)**: Uses Google Gemini Flash to resolve informal working titles and disambiguate variants, with 100% ground-truth verification through `doi.org`.
+  - **Unresolved Alternatives**: When sources disagree or a match is uncertain, the entry keeps its value and the other plausible values are recorded as `doi_alt`, `pages_alt`, `year_alt`, ... (with a `%% dider-enrich:` comment naming the sources) for you to resolve by hand.
 - **LaTeX Integration (`dider latex`)**: Extracts minimal `.bib` files for manuscripts, checks citation health, and updates `\cite` references following key renames.
 - **Bibliography Management (`dider bibfile` / `dider bibfile`)**: Imports papers by DOI/arXiv or keys from `main_bib`, searches entries, computes coverage stats, and merges files safely.
 - **Automatic Macro Healing & Syntax Normalization (`dider bibfile fix`)**: Automatically detects undefined venue macros, resolves them from `shortcuts.bib` or `main_bib`, and prepends missing `@string` definitions, eliminating Biber `undefined macro` warnings.
@@ -171,6 +172,8 @@ dider enrich metadata paper.bib --tiers 1
 # Specify output file:
 dider enrich paper.bib -o enriched.bib
 ```
+
+Existing values are never overwritten silently: when a source disagrees (or a candidate is a near miss), its value is written to `<field>_alt` (then `_alt2`, `_alt3`) right after the field, with a `%% dider-enrich: <field>_alt from <sources>` comment. Pick a value by hand and delete the `*_alt` field; `dider bibfile lint` lists unresolved alternatives as `[INFO]` lines. See [the guide](docs/guide.md#unresolved-alternatives-field_alt).
 
 ### 8. Standardize Citation Keys & Sync LaTeX
 ```bash

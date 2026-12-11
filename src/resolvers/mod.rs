@@ -1,3 +1,4 @@
+pub mod alternatives;
 mod author_names;
 pub mod consensus;
 pub mod dblp_local;

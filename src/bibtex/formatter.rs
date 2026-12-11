@@ -320,21 +320,23 @@ fn is_excluded_field(name: &str) -> bool {
     EXCLUDED.iter().any(|&x| name.eq_ignore_ascii_case(x))
 }
 
-fn field_sort_key(name: &str) -> (u8, usize, &str) {
-    let lower = name.to_ascii_lowercase();
+fn field_sort_key(name: &str) -> (u8, usize, &str, usize) {
+    // `<field>_alt`, `<field>_alt2`, ... sort right after their base field.
+    let (base, alt_index) = crate::alt_fields::alt_base(name).unwrap_or((name, 0));
+    let lower = base.to_ascii_lowercase();
     if lower.starts_with("dider_") {
         let dider_idx = DIDER_ORDER
             .iter()
             .position(|&d| lower == d)
             .unwrap_or(usize::MAX);
-        (2, dider_idx, name)
+        (2, dider_idx, base, alt_index)
     } else if let Some(pos) = PREFERRED_ORDER
         .iter()
         .position(|&candidate| lower == candidate)
     {
-        (0, pos, name)
+        (0, pos, base, alt_index)
     } else {
-        (1, 0, name)
+        (1, 0, base, alt_index)
     }
 }
 
@@ -487,7 +489,10 @@ fn format_field_value_opts(
     let raw = raw.trim();
     if raw.is_empty() {
         "{}".to_string()
-    } else if matches!(field_name.to_ascii_lowercase().as_str(), "url" | "doi") {
+    } else if matches!(
+        crate::alt_fields::formatting_base(&field_name.to_ascii_lowercase()),
+        "url" | "doi"
+    ) {
         if raw.len() >= 2 && raw.starts_with('"') && raw.ends_with('"') {
             format!("{{{}}}", &raw[1..raw.len() - 1])
         } else if raw.starts_with('{') && raw.ends_with('}') {
@@ -527,8 +532,10 @@ fn format_field_line(field_name: &str, val_str: &str, is_last: bool) -> String {
 fn wrap_field_value(field_name: &str, prefix: &str, val_str: &str, comma: &str) -> String {
     let initial_line = format!("{}{}{}", prefix, val_str, comma);
     let lower_field = field_name.to_ascii_lowercase();
-    if matches!(lower_field.as_str(), "file" | "url" | "doi" | "eprint")
-        || initial_line.len() <= WRAP_COLUMN
+    if matches!(
+        crate::alt_fields::formatting_base(&lower_field),
+        "file" | "url" | "doi" | "eprint"
+    ) || initial_line.len() <= WRAP_COLUMN
         || !val_str.starts_with('{')
     {
         return initial_line;

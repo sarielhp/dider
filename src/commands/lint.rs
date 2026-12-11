@@ -6,7 +6,7 @@ use std::path::Path;
 #[derive(Parser, Debug, Clone)]
 #[command(
     about = "Strict structural & syntax validation",
-    long_about = "Performs strict structural, syntactic, and semantic validation on <file.bib>.\n\nChecks for:\n  - Unbalanced braces and quotes\n  - Missing required fields (author, title, year/date)\n  - Missing citation keys\n  - Duplicate citation keys within the database (BibTeX ignores case)\n  - % comments inside entries, repeated fields, and stray '@' between entries\n  - Duplicate entries 'bibfile fix' would merge, and suspected duplicates\n  - @string definitions out of dependency order, in cycles, or redefined differently\n  - crossref targets missing or placed before the entries citing them\n  - Empty fields\n  - Names and acronyms in titles 'bibfile fix' would brace (from its title-word cache; no network)\n  - Hyphenated surnames not written Har{-}Peled\n  - Journal or booktitle values with at most one letter\n  - Unicode, and accents or math not in braces, which 'bibfile fix' converts to LaTeX\n  - Unknown venue names that should use canonical @string macro shortcuts\n\nExits with status code 1 if errors are found."
+    long_about = "Performs strict structural, syntactic, and semantic validation on <file.bib>.\n\nChecks for:\n  - Unbalanced braces and quotes\n  - Missing required fields (author, title, year/date)\n  - Missing citation keys\n  - Duplicate citation keys within the database (BibTeX ignores case)\n  - % comments inside entries, repeated fields, and stray '@' between entries\n  - Duplicate entries 'bibfile fix' would merge, and suspected duplicates\n  - @string definitions out of dependency order, in cycles, or redefined differently\n  - crossref targets missing or placed before the entries citing them\n  - Empty fields\n  - Names and acronyms in titles 'bibfile fix' would brace (from its title-word cache; no network)\n  - Hyphenated surnames not written Har{-}Peled\n  - Journal or booktitle values with at most one letter\n  - Unicode, and accents or math not in braces, which 'bibfile fix' converts to LaTeX\n  - Unknown venue names that should use canonical @string macro shortcuts\n\nAlso lists, as [INFO] lines, entries with unresolved <field>_alt alternatives left by 'dider enrich'; they are not problems.\n\nExits with status code 1 if errors are found."
 )]
 pub struct LintArgs {
     #[arg(help = "Path to .bib file to validate")]
@@ -72,6 +72,9 @@ fn add_source_findings(
 }
 
 fn report_lint_results(results: &crate::linter::LintResult) -> anyhow::Result<()> {
+    for info in &results.infos {
+        println!("[INFO]  {}", info);
+    }
     if results.errors.is_empty() && results.warnings.is_empty() {
         println!("No issues found.");
     } else {
