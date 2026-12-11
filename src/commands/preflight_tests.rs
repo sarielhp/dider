@@ -123,6 +123,43 @@ async fn test_preflight_passes_writes_minimal_bib_and_keeps_inputs() {
 }
 
 #[tokio::test]
+async fn test_preflight_passes_when_crossref_parent_supplies_required_fields() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let tex = dir.path().join("paper.tex");
+    let bib = dir.path().join("refs.bib");
+    std::fs::write(&tex, "\\cite{paper}\n\\bibliography{refs}\n").unwrap();
+    // `paper` has no booktitle or year of its own: both come from the
+    // crossref parent (its title is the booktitle, its year inherited).
+    std::fs::write(
+        &bib,
+        "@inproceedings{paper,\n\
+           author = {Ann Author},\n\
+           title = {Beta Methods},\n\
+           crossref = {conf20},\n\
+           pages = {1--10},\n\
+         }\n\n\
+         @proceedings{conf20,\n\
+           title = {Proceedings of the Conference},\n\
+           editor = {Carl Editor},\n\
+           year = {2020},\n\
+           publisher = {Pub},\n\
+         }\n",
+    )
+    .unwrap();
+    let paper = Paper { dir, tex, bib };
+    let out = paper.dir.path().join("submission.bib");
+
+    run(args(&paper, Some(&out))).await.unwrap();
+
+    // The extraction includes the crossref target, after its referrer.
+    let written = std::fs::read_to_string(&out).unwrap();
+    let db = crate::parser::parse_bib(&written).unwrap();
+    let keys: Vec<&str> = db.entries.iter().map(|e| e.key.as_str()).collect();
+    assert_eq!(keys, ["paper", "conf20"], "{written}");
+}
+
+#[tokio::test]
 async fn test_preflight_without_output_writes_nothing() {
     let _lock = TEST_ENV_MUTEX.lock().await;
     let paper = write_paper(None);

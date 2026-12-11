@@ -188,7 +188,10 @@ impl<'a> Linter<'a> {
     }
 
     fn check_required_fields(&mut self, entry: &BibEntry) {
-        let has = |name: &str| entry.fields.get(name).is_some_and(|v| !v.trim().is_empty());
+        // Fields inherited from a `crossref` parent in this file count as
+        // present: BibTeX/biber fill them in from the parent.
+        let bib = self.bib;
+        let has = |name: &str| crate::cleanup::has_field_or_inherited(bib, entry, name);
         let has_year = has("year") || has("date");
         match entry.entry_type.to_ascii_lowercase().as_str() {
             "article" => {
@@ -619,6 +622,116 @@ mod tests {
             ),
             "{:?}",
             result.warnings
+        );
+    }
+
+    #[test]
+    fn test_crossref_parent_supplies_booktitle_and_year() {
+        let mut db = BibDatabase::new();
+        let mut entry = BibEntry::new("paper", "inproceedings");
+        entry.set_field("author", "Ann Author");
+        entry.set_field("title", "Beta Methods");
+        entry.set_field("crossref", "Proc");
+        db.insert(entry);
+        // No title of its own: the parent's title becomes its booktitle,
+        // never its title, so the missing-title warning remains.
+        let mut untitled = BibEntry::new("untitled", "inproceedings");
+        untitled.set_field("author", "Ann Author");
+        untitled.set_field("crossref", "proc");
+        db.insert(untitled);
+        let mut proc_entry = BibEntry::new("proc", "proceedings");
+        proc_entry.set_field("title", "Proceedings of the Conference");
+        proc_entry.set_field("editor", "Carl Editor");
+        proc_entry.set_field("year", "2020");
+        proc_entry.set_field("publisher", "Pub");
+        db.insert(proc_entry);
+
+        let result = Linter::lint(&db, None);
+        assert!(result.errors.is_empty(), "{:?}", result.errors);
+        assert!(
+            !result
+                .warnings
+                .iter()
+                .any(|w| w.contains("is not in this file")),
+            "{:?}",
+            result.warnings
+        );
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|w| w == "[untitled] Missing title"),
+            "{:?}",
+            result.warnings
+        );
+    }
+
+    #[test]
+    fn test_missing_crossref_target_keeps_missing_field_errors() {
+        let mut db = BibDatabase::new();
+        let mut entry = BibEntry::new("paper", "inproceedings");
+        entry.set_field("author", "Ann Author");
+        entry.set_field("title", "Beta Methods");
+        entry.set_field("crossref", "nowhere");
+        db.insert(entry);
+
+        let result = Linter::lint(&db, None);
+        assert!(
+            result
+                .errors
+                .iter()
+                .any(|e| e == "[paper] Missing booktitle"),
+            "{:?}",
+            result.errors
+        );
+        assert!(
+            result.errors.iter().any(|e| e == "[paper] Missing year"),
+            "{:?}",
+            result.errors
+        );
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|w| w == "[paper] crossref 'nowhere' is not in this file"),
+            "{:?}",
+            result.warnings
+        );
+    }
+
+    #[test]
+    fn test_crossref_inheritance_stops_at_one_level() {
+        // `grand` supplies title and year, but only to `mid`, which has
+        // neither of its own; BibTeX does not chain, so `paper` still misses
+        // the booktitle and year it would inherit from `mid`.
+        let mut db = BibDatabase::new();
+        let mut entry = BibEntry::new("paper", "inproceedings");
+        entry.set_field("author", "Ann Author");
+        entry.set_field("title", "Beta Methods");
+        entry.set_field("crossref", "mid");
+        db.insert(entry);
+        let mut mid = BibEntry::new("mid", "proceedings");
+        mid.set_field("editor", "Carl Editor");
+        mid.set_field("crossref", "grand");
+        db.insert(mid);
+        let mut grand = BibEntry::new("grand", "proceedings");
+        grand.set_field("title", "Proceedings of the Conference");
+        grand.set_field("year", "2020");
+        db.insert(grand);
+
+        let result = Linter::lint(&db, None);
+        assert!(
+            result
+                .errors
+                .iter()
+                .any(|e| e == "[paper] Missing booktitle"),
+            "{:?}",
+            result.errors
+        );
+        assert!(
+            result.errors.iter().any(|e| e == "[paper] Missing year"),
+            "{:?}",
+            result.errors
         );
     }
 }

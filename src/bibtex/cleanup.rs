@@ -1,7 +1,7 @@
 //! Whole-file structural cleanup on a parsed bibliography: orderings BibTeX
 //! depends on, and problems that are reported rather than guessed at.
 
-use crate::models::{BibDatabase, macro_identifiers_in};
+use crate::models::{BibDatabase, BibEntry, macro_identifiers_in};
 use std::collections::{HashMap, HashSet};
 
 /// Reorders `@string` definitions so each comes after every macro its value
@@ -128,6 +128,39 @@ pub fn missing_crossrefs(db: &BibDatabase) -> Vec<(String, String)> {
                 .then(|| (e.key.clone(), target.to_string()))
         })
         .collect()
+}
+
+/// The entry named by `entry`'s `crossref` field, when it is in `db`
+/// (BibTeX ignores case in keys). One level only: BibTeX does not chain
+/// crossrefs, so the parent's own fields are what count.
+pub fn crossref_parent<'a>(db: &'a BibDatabase, entry: &BibEntry) -> Option<&'a BibEntry> {
+    let target = entry.fields.get("crossref")?.trim();
+    db.entries
+        .iter()
+        .find(|e| e.key.eq_ignore_ascii_case(target))
+}
+
+fn field_present(entry: &BibEntry, name: &str) -> bool {
+    entry.fields.get(name).is_some_and(|v| !v.trim().is_empty())
+}
+
+/// Whether `entry` has a non-empty `name`, counting fields inherited from
+/// its `crossref` parent the way BibTeX does (see
+/// `interchange::bridge`): same-name fields (year, date, editor, publisher,
+/// booktitle, ...), plus the parent's `title` providing a citing entry's
+/// `booktitle`. The parent's `title` never supplies the child's own
+/// `title`. A missing parent inherits nothing.
+pub fn has_field_or_inherited(db: &BibDatabase, entry: &BibEntry, name: &str) -> bool {
+    if field_present(entry, name) {
+        return true;
+    }
+    if name == "title" {
+        return false;
+    }
+    let Some(parent) = crossref_parent(db, entry) else {
+        return false;
+    };
+    (name == "booktitle" && field_present(parent, "title")) || field_present(parent, name)
 }
 
 /// Groups of keys BibTeX would treat as the same key (it ignores case), in
@@ -482,6 +515,32 @@ mod tests {
             key_collisions(&db),
             vec![vec!["Smith20", "smith20", "SMITH20"]]
         );
+    }
+
+    #[test]
+    fn crossref_inherited_presence_follows_bibtex_mapping() {
+        let mut db = BibDatabase::new();
+        let mut child = BibEntry::new("paper", "inproceedings");
+        child.set_field("crossref", "Proc");
+        db.insert(child);
+        let mut proc_entry = BibEntry::new("proc", "proceedings");
+        proc_entry.set_field("title", "Proceedings of the Conference");
+        proc_entry.set_field("year", "2020");
+        db.insert(proc_entry);
+        let child = &db.entries[0];
+        // Case-insensitive parent lookup; the parent's title is the child's
+        // booktitle, but never the child's title.
+        assert_eq!(crossref_parent(&db, child).unwrap().key, "proc");
+        assert!(has_field_or_inherited(&db, child, "booktitle"));
+        assert!(has_field_or_inherited(&db, child, "year"));
+        assert!(!has_field_or_inherited(&db, child, "title"));
+        assert!(!has_field_or_inherited(&db, child, "publisher"));
+
+        let mut orphan = BibEntry::new("orphan", "inproceedings");
+        orphan.set_field("crossref", "nowhere");
+        assert!(crossref_parent(&db, &orphan).is_none());
+        assert!(!has_field_or_inherited(&db, &orphan, "booktitle"));
+        assert!(!has_field_or_inherited(&db, &orphan, "year"));
     }
 
     #[test]
