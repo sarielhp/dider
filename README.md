@@ -6,7 +6,7 @@
 
 ## Features
 
-- **Logical Subcommand Hierarchy**: Clean, organized CLI with 5 core command groups (`audit`, `bibfile`, `config`, `enrich`, `latex`).
+- **Logical Subcommand Hierarchy**: Clean, organized CLI with 6 core command groups (`audit`, `bibfile`, `config`, `enrich`, `latex`, `undo`).
 - **Usage Examples on Every Command (`-E`)**: Instant copy-pasteable usage examples via `dider <command> <subcommand> -E` (or `dider <command> -E`).
 - **ANSI Colorized Help**: High-contrast, styled usage screens with green headers, cyan commands, and yellow placeholders.
 - **Indentation & Formatting (`dider bibfile format file`)**: Aligns fields at column 15 and sorts them canonically (`author`, `title`, `year`, `venue`, `pages`, `doi`, `url`).
@@ -17,10 +17,14 @@
   - **Tier 1 (Direct APIs)**: Queries DBLP, Crossref, arXiv DataCite, and OpenAlex concurrently for each entry and merges the results in a fixed provider order, so the outcome does not depend on response timing.
   - **Tier 2 (Web Search)**: Discovers candidate DOIs via DuckDuckGo Lite without external API keys.
   - **Tier 3 (AI Reasoning)**: Uses Google Gemini Flash to resolve informal working titles and disambiguate variants, with 100% ground-truth verification through `doi.org`.
-  - **Unresolved Alternatives**: When sources disagree or a match is uncertain, the entry keeps its value and the other plausible values are recorded as `doi_alt`, `pages_alt`, `year_alt`, ... (with a `%% dider-enrich:` comment naming the sources) for you to resolve by hand.
-- **LaTeX Integration (`dider latex`)**: Extracts minimal `.bib` files for manuscripts, checks citation health, updates `\cite` references following key renames, and runs a one-shot pre-submission check (`dider latex preflight`).
+  - **Unresolved Alternatives (`<field>_alt` fields)**: When sources disagree or a match is uncertain, the entry keeps its value and the other plausible values are recorded as `doi_alt`, `pages_alt`, `year_alt`, ... (with a `%% dider-enrich:` comment naming the sources) for you to resolve by hand.
+- **LaTeX Integration (`dider latex`)**: Extracts minimal `.bib` files for manuscripts and checks citation health.
+- **One-Step LaTeX Re-keying (`dider latex fix-keys`)**: Re-keys the paper's declared `.bib` files and rewrites every `\cite` in the paper and its `\input` files, all-or-nothing (`-c` previews the old -> new keys).
+- **Single-Paper LaTeX Re-keying (`dider latex fix-keys-one`)**: Updates one paper's `\cite` keys from `% former-key:` comments; the `.bib` itself is unchanged.
+- **Pre-submission Check (`dider latex preflight`)**: One read-only pass over citations, the extracted `.bib`, lint, and the registry audit, ending with PASS/FAIL (`--no-audit` skips the network audit).
 - **Bibliography Management (`dider bibfile` / `dider bibfile`)**: Imports papers by DOI/arXiv or keys from `main_bib`, searches entries, computes coverage stats, and merges files safely.
-- **RIS & CSL-JSON Interchange (`dider bibfile import` / `dider bibfile export`)**: Imports publisher, Zotero, and Crossref exports as clean BibTeX (SPECS.md keys, LaTeX-safe text, venue macros, duplicates skipped) and exports any bibliography as RIS or CSL-JSON with `@string` macros expanded and LaTeX converted to Unicode.
+- **RIS & CSL-JSON Import (`dider bibfile import`)**: Imports publisher, Zotero, and Crossref exports as clean BibTeX (SPECS.md keys, LaTeX-safe text, venue macros, duplicates skipped).
+- **RIS & CSL-JSON Export (`dider bibfile export`)**: Exports any bibliography as RIS or CSL-JSON with `@string` macros expanded and LaTeX converted to Unicode.
 - **Automatic Macro Healing & Syntax Normalization (`dider bibfile fix`)**: Automatically detects undefined venue macros, resolves them from `shortcuts.bib` or `main_bib`, and prepends missing `@string` definitions, eliminating Biber `undefined macro` warnings.
 - **Manual Citation Attestation (`dider bibfile verify`)**: Marks un-indexable scholarship (personal communications, archival notes) as `dider_audit = {MANUAL}`, recognized and preserved by audit pipelines.
 - **Safe Merging Against AI Hallucinations (`dider bibfile merge`)**: Automatically skips explicitly unverified entries and hallucinations by default, with an optional `--verified-only` gate.
@@ -30,6 +34,7 @@
 - **Retraction & Correction Flags (`dider audit`)**: Reads Crossref update notices (including the Retraction Watch database) for every verified DOI; retracted, withdrawn, and expression-of-concern papers get a warning banner and a `dider_update` field with the notice DOI and date, while corrections and errata are reported as informational.
 - **Linting (`dider bibfile lint`)**: Performs strict structural and semantic validation on BibTeX files.
 - **JSON Reports (`--json`)**: `audit`, `bibfile lint`, `bibfile stats`, and `latex check` can print one machine-readable JSON document on stdout for scripts and CI.
+- **Undo In-Place Rewrites (`dider undo`)**: Swaps a file with its `<file>.bak` backup atomically; running it again switches back.
 
 ## Installation
 
@@ -61,18 +66,16 @@ The original Ruby gem implementation is preserved under [`ruby/`](ruby/). See [`
 
 ## Command Hierarchy & Usage
 
-`dider` groups commands into 7 logical suites:
+`dider` has 6 top-level commands:
 
-| Command Group | Subcommands | Description |
+| Command | Subcommands | Description |
 | :--- | :--- | :--- |
-| **`dider config`** | `init`, `show`, `set <key> <value>`, `guide-gemini`, `dblp`, `cache` | Configuration and user preferences |
-| **`dider bibfile`** | `add`, `import`, `export`, `find`, `stats`, `merge`, `format`, `extract`, `lint`, `fix`, `verify`, `pdf`, `refs` | Bibliography, entry management, formatting, linting, macro healing, and verification |
-| **`dider audit`** | *(file path)* | Comprehensive registry integrity check and AI hallucination triage |
-| **`dider bibfile format`** | `file`, `keys` | Formatting indentation, alignment, and key standardization |
-| **`dider enrich`** | `metadata`, `download`, `versions` | 3-tier progressive enrichment, PDF downloading, and companion versions |
-| **`dider latex`** | `check`, `extract`, `fix-keys`, `fix-keys-one`, `preflight` | LaTeX manuscript citation synchronization, auditing, and pre-submission checks |
-| **`dider bibfile lint`** | *(file path)* | Syntax, structural, and venue macro validation |
-| **`dider undo`** | *(file path)* | Swap a file with its `<file>.bak` backup (run again to switch back) |
+| **`audit`** | *(file path)* | Comprehensive registry integrity check and AI hallucination triage |
+| **`bibfile`** | `add`, `import`, `export`, `find`, `stats`, `merge`, `format` (`file`, `keys`), `extract`, `lint`, `fix`, `pdf`, `refs`, `verify` | Bibliography, entry management, formatting, linting, macro healing, and verification |
+| **`config`** | `init`, `show`, `set` <key> <value>, `guide-gemini`, `dblp` (`install`, `status`, `remove`), `cache` (`stats`, `clean`) | Configuration and user preferences |
+| **`enrich`** | `metadata`, `download`, `versions` | 3-tier progressive enrichment, PDF downloading, and companion versions |
+| **`latex`** | `check`, `extract`, `fix-keys`, `fix-keys-one`, `preflight` | LaTeX manuscript citation synchronization, auditing, and pre-submission checks |
+| **`undo`** | *(file path)* | Swap a file with its `<file>.bak` backup (run again to switch back) |
 
 Use the canonical command hierarchy below. `dider enrich paper.bib` is the documented default metadata workflow.
 
@@ -85,12 +88,14 @@ Every command and subcommand supports the `-E` flag that prints copy-pasteable c
 dider -E
 
 # Group-level examples:
+dider audit -E
 dider config -E
 dider bibfile -E
 dider bibfile format -E
 dider enrich -E
 dider latex -E
 dider bibfile lint -E
+dider undo -E
 
 # Subcommand-targeted examples:
 dider config init -E

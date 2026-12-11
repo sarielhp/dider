@@ -473,6 +473,9 @@ const ALL_EXAMPLE_SUBCOMMANDS: &[&[&str]] = &[
     &["bibfile", "extract"],
     &["bibfile", "refs"],
     &["bibfile", "lint"],
+    &["bibfile", "fix"],
+    &["bibfile", "pdf"],
+    &["bibfile", "verify"],
     &["bibfile", "format", "file"],
     &["bibfile", "format", "keys"],
     &["bibfile", "format"],
@@ -487,6 +490,8 @@ const ALL_EXAMPLE_SUBCOMMANDS: &[&[&str]] = &[
     &["latex", "fix-keys-one"],
     &["latex", "preflight"],
     &["latex"],
+    &["audit"],
+    &["undo"],
     &[],
 ];
 
@@ -502,6 +507,34 @@ fn test_examples_dispatch_all_subcommands() {
     assert!(!examples::dispatch(&["add"]));
     assert!(!examples::dispatch(&["download"]));
     assert!(!examples::dispatch(&["check-citations"]));
+}
+
+#[test]
+fn test_all_clap_paths_listed_in_example_coverage() {
+    use clap::CommandFactory;
+    use std::collections::BTreeSet;
+
+    fn collect(cmd: &clap::Command, path: &mut Vec<String>, out: &mut BTreeSet<Vec<String>>) {
+        out.insert(path.clone());
+        for sub in cmd.get_subcommands() {
+            path.push(sub.get_name().to_string());
+            collect(sub, path, out);
+            path.pop();
+        }
+    }
+
+    let mut cmd = Cli::command();
+    cmd.build();
+    let mut actual = BTreeSet::new();
+    collect(&cmd, &mut Vec::new(), &mut actual);
+    let listed: BTreeSet<Vec<String>> = ALL_EXAMPLE_SUBCOMMANDS
+        .iter()
+        .map(|p| p.iter().map(|s| (*s).to_string()).collect())
+        .collect();
+    assert_eq!(
+        actual, listed,
+        "ALL_EXAMPLE_SUBCOMMANDS must list every clap command path (and no others)"
+    );
 }
 
 #[test]

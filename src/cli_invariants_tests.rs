@@ -637,3 +637,36 @@ async fn test_undo_command_parses_and_dispatches() {
     assert!(parse_cli(&["dider", "undo"]).is_err());
     assert!(parse_cli(&["dider", "undo", "a.bib", "b.bib"]).is_err());
 }
+
+#[test]
+fn test_every_command_appears_in_readme_command_table() {
+    fn check(cmd: &clap::Command, table: &str, path: &str) {
+        for sub in cmd.get_subcommands() {
+            let name = sub.get_name();
+            let here = if path.is_empty() {
+                name.to_string()
+            } else {
+                format!("{path} {name}")
+            };
+            assert!(
+                table.contains(&format!("`{name}`")),
+                "`{name}` (dider {here}) missing from README.md's command table"
+            );
+            check(sub, table, &here);
+        }
+    }
+
+    let readme = include_str!("../README.md");
+    let start = readme
+        .find("## Command Hierarchy & Usage")
+        .expect("README command table heading");
+    let rest = &readme[start..];
+    let end = rest
+        .find("\n###")
+        .expect("end of README command table section");
+    let table = &rest[..end];
+
+    let mut cmd = Cli::command();
+    cmd.build();
+    check(&cmd, table, "");
+}

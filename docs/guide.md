@@ -59,17 +59,19 @@ A comprehensive, task-oriented guide with real-world examples for managing BibTe
 - **LaTeX desynchronization** (cited keys missing from `.bib`, bloated shared libraries bundled with arXiv submissions).
 - **Hallucinated or fabricated citations** in AI-assisted literature surveys and manuscripts.
 
-`dider` groups its functionality into 4 primary command suites:
+`dider` groups its functionality into 6 top-level commands:
 
 ```
 dider
-├── config   (c)  # Configuration, preferences, and API keys
-├── bibfile  (b)  # Entry management, search, merge, formatting, linting, PDF ingest
-├── enrich   (e)  # 3-tier progressive metadata enrichment & PDF downloading
-└── latex    (l)  # LaTeX manuscript sync, citation checking, key updating, preflight
+├── audit    # Registry integrity audit & AI hallucination triage
+├── bibfile  # Entry management, search, merge, formatting, linting, PDF ingest, RIS/CSL-JSON import/export
+├── config   # Configuration, preferences, and API keys
+├── enrich   # 3-tier progressive metadata enrichment & PDF downloading
+├── latex    # LaTeX manuscript sync, citation checking, key updating, pre-submission check
+└── undo     # Swap a file with its <file>.bak backup
 ```
 
-*(All commands live under the five groups `audit`, `bibfile`, `config`, `enrich`, and `latex`; there are no top-level shortcuts or aliases.)*
+*(All commands live under the six top-level commands `audit`, `bibfile`, `config`, `enrich`, `latex`, and `undo`; there are no top-level shortcuts or aliases.)*
 
 ---
 
