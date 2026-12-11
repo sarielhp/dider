@@ -197,15 +197,26 @@ pub(crate) async fn screen_considered(
         };
         status.insert(doi, answer);
     }
+    apply_doi_status(&mut considered, &status);
+    considered
+}
+
+/// Applies doi.org answers (`Some(resolves)`, `None` = unreachable) to the
+/// candidates: an unresolved DOI is stripped, an unchecked one drops its
+/// candidate.
+fn apply_doi_status(
+    considered: &mut Vec<(Candidate, f64)>,
+    status: &HashMap<String, Option<bool>>,
+) {
     considered.retain_mut(|(cand, _)| {
-        match doi_of(cand).map(|doi| status[&doi]) {
+        let doi = cand.doi.as_deref().map(Matcher::clean_doi);
+        match doi.and_then(|doi| status.get(&doi).copied()) {
             Some(None) => return false,
             Some(Some(false)) => cand.doi = None,
             _ => {}
         }
         true
     });
-    considered
 }
 
 #[cfg(test)]

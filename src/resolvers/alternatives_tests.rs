@@ -212,3 +212,44 @@ fn test_alternatives_survive_format_round_trip_with_both_parsers() {
         );
     }
 }
+
+/// A candidate whose DOI doi.org could not check (unreachable) is left for a
+/// later run; a DOI doi.org does not resolve is stripped, the rest kept.
+#[test]
+fn test_apply_doi_status_drops_unchecked_and_strips_dead() {
+    let cand = |source: &str, doi: Option<&str>| {
+        let c = Candidate {
+            source: source.to_string(),
+            pages: Some("1--2".to_string()),
+            doi: doi.map(str::to_string),
+            ..Default::default()
+        };
+        (c, 0.9)
+    };
+    let mut considered = vec![
+        cand("crossref", Some("https://doi.org/10.1000/LIVE")),
+        cand("dblp", Some("10.1000/dead")),
+        cand("arxiv", Some("10.1000/unchecked")),
+        cand("zbmath", None),
+    ];
+    let status: HashMap<String, Option<bool>> = [
+        ("10.1000/live".to_string(), Some(true)),
+        ("10.1000/dead".to_string(), Some(false)),
+        ("10.1000/unchecked".to_string(), None),
+    ]
+    .into_iter()
+    .collect();
+    apply_doi_status(&mut considered, &status);
+    let summary: Vec<(&str, Option<&str>)> = considered
+        .iter()
+        .map(|(c, _)| (c.source.as_str(), c.doi.as_deref()))
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("crossref", Some("https://doi.org/10.1000/LIVE")),
+            ("dblp", None),
+            ("zbmath", None),
+        ]
+    );
+}
