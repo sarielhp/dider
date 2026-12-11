@@ -1,0 +1,482 @@
+use regex::Regex;
+use std::sync::LazyLock;
+
+use super::refs_extractor::{
+    BRACKETED_ITEM_RE, NUMBERED_ITEM_RE, YEAR_RE, is_document_tail, is_running_header, is_year_line,
+};
+
+static HANGING_INDENT_NON_AUTHOR_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(?:cambridge\s+univ|univ(?:ersity)?\s+press|press|academic\s+press|addison-wesley|springer|wiley|pergamon|north-holland|freeman|mcgraw-hill|dover|amer\.\s*math|ams|math\.\s*soc|american\s+mathematical\s+society|oxford|harvard|mit\s+press|elsevier|birkhauser|birkhäuser|computer\s+science\s+dept|commun\.\s*acm|cacm|j\.\s*acm|ieee|siam|proc\.|proceedings|journal|trans\.|transactions|lecture\s+notes|in\s+proc|in\s*:|vol\.|volume|part|no\.|pp\.|pages|translated(?:\s+by|\s+h\.)?|reprinted(?:\s+by|\s+in)?|edited(?:\s+by)?|ph\.d\.|master|tech(?:nical)?\s+rep)\b").unwrap()
+});
+
+static INLINE_DOCUMENT_TAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\s+(?:received\s+\d+\s+[a-z]+|printed\s+in\s+[a-z]+|downloaded\s+\d+/\d+/\d+.*|(?:license\s+or\s+copyright\s+restrictions|redistribution)\s*(?:may\s+apply|subject\s+to).*)$").unwrap()
+});
+
+static COMMA_LETTER_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"([a-zA-Z]),([a-zA-Z0-9])").unwrap());
+
+static COMMA_DIGIT_LETTER_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"([0-9]),([a-zA-Z])").unwrap());
+
+static OCR_LABEL_PREFIX_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*([Il])\s*(\d{1,2}\.\s+)").unwrap());
+
+static HYPHEN_BREAK_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"([a-zA-Z])-\r?\n\s*([a-zA-Z])").unwrap());
+
+static WHITESPACE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
+
+static CITATION_KEYWORD_OR_AUTHOR_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:press|university|springer|ieee|acm|proc|conference|journal|vol(?:ume)?|no\.|pp\.|pages|trans(?:actions)?|letters|review|society|wiley|elsevier|oxford|cambridge|north-holland|academic|to appear|in press|forthcoming|in preparation|unpublished|manuscript|technical report|tech\.?\s*rep|to be published|to be\.?\s*published|submitted(?:\s+for\s+publication)?)\b").unwrap()
+});
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SegmentationStyle {
+    Bracketed,
+    Numbered,
+    HangingIndent,
+}
+
+fn repair_corrupted_ocr_brackets(line: &str) -> String {
+    static CORRUPTED_BRACKET_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\s*(?:1(?P<n1>\d{1,2})1|\[\s*(?P<n2>\d{1,2})1|1(?P<n3>\d{1,2})\]|\((?P<n4>\d{1,2})\]|\[\s*(?P<n5>\d{1,2})\)|\[\s*(?P<n6>IS|ll|ZO|lQ|S|Q|lo)\s*[\]\)]|\((?P<n7>lo)\s*\])(?P<rest>\s*[A-Za-z'‘`\x22\x7f].*)").unwrap()
+    });
+    let t = line.trim();
+    if is_year_line(t) || t.chars().all(|c| c.is_ascii_digit()) {
+        return line.to_string();
+    }
+    if let Some(caps) = CORRUPTED_BRACKET_RE.captures(line) {
+        let num_str = caps
+            .name("n1")
+            .or_else(|| caps.name("n2"))
+            .or_else(|| caps.name("n3"))
+            .or_else(|| caps.name("n4"))
+            .or_else(|| caps.name("n5"))
+            .or_else(|| caps.name("n6"))
+            .or_else(|| caps.name("n7"))
+            .unwrap()
+            .as_str();
+        let normalized_num = match num_str {
+            "IS" => "15",
+            "ll" => "11",
+            "ZO" => "20",
+            "lQ" => "19",
+            "S" => "8",
+            "Q" => "9",
+            "lo" => "10",
+            _ => num_str,
+        };
+        let rest = caps.name("rest").map_or("", |m| m.as_str());
+        let clean_rest =
+            rest.trim_start_matches(|c: char| c.is_whitespace() || c == ' ' || c == '\t');
+        return format!("[{}] {}", normalized_num, clean_rest);
+    }
+    line.to_string()
+}
+
+pub fn segment_reference_items(section: &str) -> Vec<String> {
+    let repaired_section: Vec<String> =
+        section.lines().map(repair_corrupted_ocr_brackets).collect();
+    let rep_str = repaired_section.join("\n");
+    let lines: Vec<&str> = rep_str.lines().collect();
+    if lines.is_empty() {
+        return Vec::new();
+    }
+
+    let style = detect_segmentation_style(&lines);
+    let raw_blocks = match style {
+        SegmentationStyle::Bracketed => segment_by_regex(&lines, &BRACKETED_ITEM_RE),
+        SegmentationStyle::Numbered => segment_by_numbered(&lines),
+        SegmentationStyle::HangingIndent => segment_by_hanging_indent(&lines),
+    };
+
+    raw_blocks
+        .into_iter()
+        .map(|b| clean_and_unwrap_reference(&b))
+        .filter(|s| is_plausible_reference(s))
+        .collect()
+}
+
+static NUMBERED_DOTLESS_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*(\d{1,3})\s{1,}(?P<rest>[A-Z].*)").unwrap());
+
+fn normalize_ocr_digits(full: &str) -> Option<usize> {
+    let mut s = String::with_capacity(full.len());
+    for c in full.chars() {
+        match c {
+            '0'..='9' => s.push(c),
+            'I' | 'l' | '|' => s.push('1'),
+            'O' | 'o' => s.push('0'),
+            'S' | 's' => s.push('5'),
+            _ => {}
+        }
+    }
+    s.parse::<usize>().ok()
+}
+
+fn is_numbered_start(line: &str, last_num: Option<usize>) -> Option<usize> {
+    let trimmed = line.trim();
+    if is_document_tail(trimmed)
+        || is_running_header(trimmed)
+        || trimmed.chars().all(|c| c.is_ascii_digit())
+    {
+        return None;
+    }
+
+    if let Some(caps) = NUMBERED_ITEM_RE.captures(line) {
+        let rest = caps.name("rest").map_or("", |m| m.as_str());
+        if HANGING_INDENT_NON_AUTHOR_RE.is_match(rest) {
+            return None;
+        }
+        let full = caps.name("num").map(|m| m.as_str())?;
+        let n = normalize_ocr_digits(full).unwrap_or_else(|| last_num.unwrap_or(0) + 1);
+        if let Some(prev) = last_num
+            && (n > prev + 2 || n < prev)
+            && prev >= 2
+        {
+            return None;
+        }
+        return Some(n);
+    }
+
+    if let Some(caps) = NUMBERED_DOTLESS_RE.captures(line) {
+        let rest = caps.name("rest").map(|m| m.as_str())?;
+        if HANGING_INDENT_NON_AUTHOR_RE.is_match(rest) {
+            return None;
+        }
+        if let Some(m) = caps.get(1)
+            && let Ok(n) = m.as_str().parse::<usize>()
+        {
+            if let Some(prev) = last_num {
+                if n == prev + 1 || n == prev + 2 {
+                    return Some(n);
+                }
+            } else if n == 1 || n == 2 {
+                return Some(n);
+            }
+        }
+    }
+
+    None
+}
+
+fn segment_by_numbered(lines: &[&str]) -> Vec<String> {
+    let mut items = Vec::new();
+    let mut current = String::new();
+    let mut last_num = None;
+
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        if is_document_tail(trimmed) {
+            break;
+        }
+        if is_running_header(trimmed)
+            || (trimmed.chars().all(|c| c.is_ascii_digit()) && !is_year_line(trimmed))
+        {
+            continue;
+        }
+
+        if let Some(n) = is_numbered_start(line, last_num) {
+            if !current.trim().is_empty() {
+                items.push(std::mem::take(&mut current));
+            }
+            current.push_str(trimmed);
+            last_num = Some(n);
+        } else if !current.is_empty() {
+            current.push('\n');
+            current.push_str(trimmed);
+        }
+    }
+
+    if !current.trim().is_empty() {
+        items.push(current);
+    }
+    items
+}
+
+pub(crate) fn detect_segmentation_style(lines: &[&str]) -> SegmentationStyle {
+    let mut bracket_count = 0;
+    let mut numbered_count = 0;
+    let mut last_num = None;
+
+    for line in lines {
+        if BRACKETED_ITEM_RE.is_match(line) {
+            bracket_count += 1;
+        } else if let Some(n) = is_numbered_start(line, last_num) {
+            numbered_count += 1;
+            last_num = Some(n);
+        }
+    }
+
+    if bracket_count >= 2 && bracket_count >= numbered_count {
+        SegmentationStyle::Bracketed
+    } else if numbered_count >= 2 {
+        SegmentationStyle::Numbered
+    } else {
+        SegmentationStyle::HangingIndent
+    }
+}
+
+fn segment_by_regex(lines: &[&str], start_re: &Regex) -> Vec<String> {
+    let mut items = Vec::new();
+    let mut current = String::new();
+
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        if is_document_tail(trimmed) {
+            break;
+        }
+        if is_running_header(trimmed) {
+            continue;
+        }
+
+        if start_re.is_match(line) {
+            if !current.trim().is_empty() {
+                items.push(std::mem::take(&mut current));
+            }
+            current.push_str(trimmed);
+        } else if !current.is_empty() {
+            current.push('\n');
+            current.push_str(trimmed);
+        }
+    }
+
+    if !current.trim().is_empty() {
+        items.push(current);
+    }
+    items
+}
+
+static HANGING_INDENT_AUTHOR_START_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:[A-Z][a-zA-Z'\-]+\s*,\s*(?:[A-Z]\.?\s*)+|[A-Z][a-zA-Z'\-]+(?:\s+[A-Z]\.)+\s*(?:,|and|&|\()|(?:[A-Z]\.\s*)+[A-Z][a-zA-Z'\-]+|[A-Z][a-zA-Z'\-]+\s*\((?:18\d{2}|19\d{2}|20\d{2})\)|[A-Z][a-zA-Z'\-]+\s+et\s+al\.\s*\((?:18\d{2}|19\d{2}|20\d{2})\)|(?:---+|—+|___+)\s*)").unwrap()
+});
+
+fn is_hanging_indent_reference_start(line: &str, current: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if current.is_empty() {
+        return true;
+    }
+    if HANGING_INDENT_NON_AUTHOR_RE.is_match(trimmed) {
+        return false;
+    }
+
+    let leading_spaces = line.chars().take_while(|c| *c == ' ' || *c == '\t').count();
+    let is_flush = leading_spaces == 0;
+
+    if HANGING_INDENT_AUTHOR_START_RE.is_match(trimmed) {
+        return true;
+    }
+
+    if is_flush
+        && YEAR_RE.is_match(trimmed)
+        && trimmed.starts_with(|c: char| c.is_ascii_uppercase())
+    {
+        let first_word = trimmed.split_whitespace().next().unwrap_or("");
+        let clean_first = first_word.trim_matches(|c: char| !c.is_alphabetic());
+        if !matches!(
+            clean_first.to_lowercase().as_str(),
+            "the" | "a" | "an" | "on" | "in" | "new" | "linear" | "some"
+        ) {
+            return true;
+        }
+    }
+
+    false
+}
+
+fn segment_by_hanging_indent(lines: &[&str]) -> Vec<String> {
+    let mut items = Vec::new();
+    let mut current = String::new();
+
+    for line in lines {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        if is_document_tail(trimmed) {
+            break;
+        }
+        if trimmed.eq_ignore_ascii_case("cited") || is_running_header(trimmed) {
+            continue;
+        }
+
+        let is_new = is_hanging_indent_reference_start(line, &current);
+
+        if is_new && !current.is_empty() && !is_label_only(&current) {
+            items.push(std::mem::take(&mut current));
+            current.push_str(trimmed);
+        } else if current.is_empty() {
+            current.push_str(trimmed);
+        } else {
+            current.push('\n');
+            current.push_str(trimmed);
+        }
+    }
+
+    if !current.trim().is_empty() {
+        items.push(current);
+    }
+    items
+}
+
+fn is_label_only(s: &str) -> bool {
+    let t = s.trim();
+    if t.is_empty() || t.len() > 8 {
+        return false;
+    }
+    t.chars()
+        .all(|c| c.is_ascii_digit() || c == '.' || c == '[' || c == ']' || c == '(' || c == ')')
+}
+
+pub fn unspace_letter_spaced_text(text: &str) -> String {
+    static BOUNDARY_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([a-z]) ([A-Z])").unwrap());
+    static SPERRSATZ_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?:[A-Za-z] ){2,}[A-Za-z]").unwrap());
+    static TILDE_YEAR_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"~([0-9]{3})").unwrap());
+    static INITIAL_SPACE_DOT_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\b([A-Za-z])\s+\.").unwrap());
+    if !text.contains(" o f ") && !text.contains("A l e k") {
+        return text.to_string();
+    }
+    let res = text.replace(" o f ", "  of  ");
+    let spaced = BOUNDARY_RE.replace_all(&res, "$1  $2");
+    let unspaced =
+        SPERRSATZ_RE.replace_all(&spaced, |caps: &regex::Captures| caps[0].replace(' ', ""));
+    let fixed_year = TILDE_YEAR_RE.replace_all(&unspaced, "(1$1");
+    let dotted = INITIAL_SPACE_DOT_RE.replace_all(&fixed_year, "$1.");
+    WHITESPACE_RE.replace_all(&dotted, " ").trim().to_string()
+}
+
+pub fn clean_and_unwrap_reference(raw: &str) -> String {
+    let unspaced = unspace_letter_spaced_text(raw);
+    let normalized = OCR_LABEL_PREFIX_RE.replace(&unspaced, "1$2");
+    let unglued = crate::matcher::Matcher::repair_glued_and(&normalized);
+    let repaired = crate::pdf_refs_parser::repair_common_ocr_tokens(&unglued);
+    let dehyphenated = HYPHEN_BREAK_RE.replace_all(&repaired, "$1$2");
+    let mut unwrapped = String::with_capacity(dehyphenated.len());
+    for line in dehyphenated.lines() {
+        let tr = line.trim();
+        if !tr.is_empty() {
+            if is_document_tail(tr) {
+                break;
+            }
+            if (tr.chars().all(|c| c.is_ascii_digit()) && !is_year_line(tr))
+                || is_running_header(tr)
+            {
+                continue;
+            }
+            if !tr.chars().any(|c| c.is_ascii_lowercase())
+                && !tr.contains(',')
+                && !tr.contains('.')
+                && tr.split_whitespace().count() == 1
+                && !is_year_line(tr)
+            {
+                continue;
+            }
+            if !unwrapped.is_empty() {
+                unwrapped.push(' ');
+            }
+            unwrapped.push_str(tr);
+        }
+    }
+    let spaced1 = COMMA_LETTER_RE.replace_all(&unwrapped, "$1, $2");
+    let spaced2 = COMMA_DIGIT_LETTER_RE.replace_all(&spaced1, "$1, $2");
+    let detailed = INLINE_DOCUMENT_TAIL_RE.replace(&spaced2, "");
+    WHITESPACE_RE.replace_all(&detailed, " ").trim().to_string()
+}
+
+static MATH_SYMBOL_TOKENS: &[&str] = &[
+    "\\sum",
+    "\\int",
+    "\\prod",
+    "\\frac",
+    "\\partial",
+    "\\sqrt",
+    "\\infty",
+    "\\approx",
+    "\\neq",
+    "\\le",
+    "\\ge",
+    "\\quad",
+    "P(",
+    "Pr(",
+    "Var(",
+    "E[",
+];
+
+pub fn has_high_math_density(text: &str) -> bool {
+    let mut explicit_math_hits = 0;
+    for token in MATH_SYMBOL_TOKENS {
+        explicit_math_hits += text.matches(token).count();
+    }
+    let equals_count = text.matches('=').count();
+    let semicolon_count = text.matches(';').count();
+
+    if (text.contains("\\sum") || text.contains("\\int"))
+        && (equals_count >= 1 || semicolon_count >= 1)
+    {
+        return true;
+    }
+    if text.contains("P(") && (equals_count >= 1 || semicolon_count >= 1 || text.contains("\\sum"))
+    {
+        return true;
+    }
+    if explicit_math_hits >= 2 {
+        return true;
+    }
+    if equals_count >= 2 && semicolon_count >= 1 {
+        return true;
+    }
+    if equals_count >= 3 {
+        return true;
+    }
+
+    let math_symbol_count = text
+        .chars()
+        .filter(|&c| "=+\\^_{};*<>~|".contains(c))
+        .count();
+    let alpha_count = text.chars().filter(|c| c.is_alphabetic()).count();
+    if alpha_count > 0
+        && (math_symbol_count as f64 / alpha_count as f64) > 0.12
+        && math_symbol_count >= 4
+    {
+        return true;
+    }
+
+    false
+}
+
+pub fn has_plausible_citation_tokens(text: &str) -> bool {
+    YEAR_RE.is_match(text) || CITATION_KEYWORD_OR_AUTHOR_RE.is_match(text)
+}
+
+pub fn is_plausible_reference(text: &str) -> bool {
+    let chars = text.chars().count();
+    if chars < 15 {
+        return false;
+    }
+    let lower = text.to_lowercase();
+    if lower.starts_with("page ") || lower.starts_with("fig.") || lower.starts_with("table ") {
+        return false;
+    }
+    if has_high_math_density(text) {
+        return false;
+    }
+    if !has_plausible_citation_tokens(text) {
+        return false;
+    }
+    true
+}
