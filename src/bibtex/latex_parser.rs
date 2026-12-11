@@ -13,7 +13,7 @@ pub(crate) static CITE_CMD_START: LazyLock<Regex> =
 pub(crate) static CITE_ARG_GROUP: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\A((?:\s*\[[^\]]*\])*\s*\{)([^}]+)(\})").unwrap());
 pub(crate) static INCLUDE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\\(?:input|include)\s*\{([^}]+)\}").unwrap());
+    LazyLock::new(|| Regex::new(r"\\(?:input|include|subfile)\s*\{([^}]+)\}").unwrap());
 static BIBLIOGRAPHY_CMD_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\\(?:bibliography|addbibresource)\s*(?:\[[^\]]*\])?\s*\{([^}]+)\}").unwrap()
 });
@@ -38,20 +38,222 @@ pub(crate) fn is_multicite_command(cmd: &str) -> bool {
             | "autocites"
             | "Autocites"
             | "fullcites"
+            | "Fullcites"
             | "footfullcites"
+            | "Footfullcites"
+            | "Supercites"
+            | "Footcites"
+            | "Footcitetexts"
     )
 }
 
-/// Strips LaTeX comments from every line of `raw` and joins the result, so
-/// multi-line arguments can be matched by a single regex pass.
+/// Strips LaTeX comments from `raw`, so multi-line arguments can be matched
+/// by a single regex pass. Literal/ignored regions are blanked to spaces
+/// (newlines preserved) in the same pass: bodies of `verbatim`-family,
+/// `lstlisting`, `minted`, `comment` and `filecontents` environments, which
+/// LaTeX does not execute, and inline `\verb`/`\lstinline` spans. A `%`
+/// inside such a region is not a comment, and a commented-out
+/// `\begin{verbatim}` does not start a region.
 pub(crate) fn strip_latex_comments(raw: &str) -> String {
-    raw.lines()
-        .map(strip_latex_comment)
-        .collect::<Vec<_>>()
-        .join("\n")
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut state = ScanState::Normal;
+    let mut i = 0;
+    while i < bytes.len() {
+        i = scan_step(bytes, i, &mut state, &mut out);
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
-/// Resolves a relative `\input`/`\include`/`\bibliography` argument the way
+enum ScanState {
+    Normal,
+    Comment,
+    IgnoredEnv(Vec<u8>),
+    Inline(u8),
+    BracedInline(u32),
+}
+
+fn blank_byte(b: u8) -> u8 {
+    if matches!(b, b'\n' | b'\r') { b } else { b' ' }
+}
+
+fn push_blank_range(out: &mut Vec<u8>, range: &[u8]) {
+    out.extend(range.iter().map(|&b| blank_byte(b)));
+}
+
+fn preceded_by_odd_backslashes(bytes: &[u8], idx: usize) -> bool {
+    let mut count = 0usize;
+    let mut j = idx;
+    while j > 0 && bytes[j - 1] == b'\\' {
+        count += 1;
+        j -= 1;
+    }
+    count % 2 == 1
+}
+
+fn scan_step(bytes: &[u8], i: usize, state: &mut ScanState, out: &mut Vec<u8>) -> usize {
+    match state {
+        ScanState::Comment => {
+            out.push(blank_byte(bytes[i]));
+            if bytes[i] == b'\n' {
+                *state = ScanState::Normal;
+            }
+            i + 1
+        }
+        ScanState::IgnoredEnv(marker) => {
+            if bytes[i..].starts_with(marker.as_slice()) {
+                let end = i + marker.len();
+                push_blank_range(out, &bytes[i..end]);
+                *state = ScanState::Normal;
+                end
+            } else {
+                out.push(blank_byte(bytes[i]));
+                i + 1
+            }
+        }
+        ScanState::Inline(delim) => {
+            let delim = *delim;
+            out.push(blank_byte(bytes[i]));
+            if bytes[i] == delim || bytes[i] == b'\n' {
+                *state = ScanState::Normal;
+            }
+            i + 1
+        }
+        ScanState::BracedInline(depth) => {
+            let (b, old) = (bytes[i], *depth);
+            out.push(blank_byte(b));
+            let new_depth = match b {
+                b'{' => old + 1,
+                b'}' => old.saturating_sub(1),
+                _ => old,
+            };
+            if new_depth == 0 {
+                *state = ScanState::Normal;
+            } else if let ScanState::BracedInline(d) = state {
+                *d = new_depth;
+            }
+            i + 1
+        }
+        ScanState::Normal => scan_normal_step(bytes, i, state, out),
+    }
+}
+
+fn scan_normal_step(bytes: &[u8], i: usize, state: &mut ScanState, out: &mut Vec<u8>) -> usize {
+    let b = bytes[i];
+    if b == b'%' && !preceded_by_odd_backslashes(bytes, i) {
+        *state = ScanState::Comment;
+        out.push(b' ');
+        return i + 1;
+    }
+    if b != b'\\' || preceded_by_odd_backslashes(bytes, i) {
+        out.push(b);
+        return i + 1;
+    }
+    if let Some((name, after)) = parse_ignored_begin(bytes, i) {
+        let line_end = find_byte(bytes, after, b'\n').unwrap_or(bytes.len());
+        push_blank_range(out, &bytes[i..line_end]);
+        *state = ScanState::IgnoredEnv(format!("\\end{{{name}}}").into_bytes());
+        return line_end;
+    }
+    if let Some((next_state, content_start)) = parse_inline_literal(bytes, i) {
+        push_blank_range(out, &bytes[i..content_start]);
+        *state = next_state;
+        return content_start;
+    }
+    out.push(b);
+    i + 1
+}
+
+fn find_byte(bytes: &[u8], from: usize, target: u8) -> Option<usize> {
+    bytes[from..]
+        .iter()
+        .position(|&b| b == target)
+        .map(|p| from + p)
+}
+
+fn skip_spaces_tabs(bytes: &[u8], mut j: usize) -> usize {
+    while j < bytes.len() && matches!(bytes[j], b' ' | b'\t') {
+        j += 1;
+    }
+    j
+}
+
+fn parse_ignored_begin(bytes: &[u8], i: usize) -> Option<(String, usize)> {
+    if !bytes[i..].starts_with(b"\\begin") {
+        return None;
+    }
+    let j = skip_ascii_whitespace(bytes, i + 6);
+    if bytes.get(j) != Some(&b'{') {
+        return None;
+    }
+    let start = j + 1;
+    let mut k = start;
+    while k < bytes.len() && !matches!(bytes[k], b'}' | b'\n') {
+        k += 1;
+    }
+    if bytes.get(k) != Some(&b'}') {
+        return None;
+    }
+    let name = std::str::from_utf8(&bytes[start..k]).ok()?.trim();
+    is_ignored_environment(name).then(|| (name.to_string(), k + 1))
+}
+
+fn skip_ascii_whitespace(bytes: &[u8], mut j: usize) -> usize {
+    while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+        j += 1;
+    }
+    j
+}
+
+fn is_ignored_environment(name: &str) -> bool {
+    [
+        "verbatim",
+        "verbatim*",
+        "Verbatim",
+        "Verbatim*",
+        "BVerbatim",
+        "BVerbatim*",
+        "LVerbatim",
+        "LVerbatim*",
+        "lstlisting",
+        "lstlisting*",
+        "minted",
+        "comment",
+        "filecontents",
+        "filecontents*",
+    ]
+    .contains(&name)
+}
+
+fn parse_inline_literal(bytes: &[u8], i: usize) -> Option<(ScanState, usize)> {
+    let name_start = i + 1;
+    let mut j = name_start;
+    while j < bytes.len() && bytes[j].is_ascii_alphabetic() {
+        j += 1;
+    }
+    let name = std::str::from_utf8(bytes.get(name_start..j)?).ok()?;
+    if !["verb", "Verb", "lstinline"].contains(&name) {
+        return None;
+    }
+    if bytes.get(j) == Some(&b'*') {
+        j += 1;
+    }
+    j = skip_spaces_tabs(bytes, j);
+    if name == "lstinline" && bytes.get(j) == Some(&b'[') {
+        j = skip_spaces_tabs(bytes, find_byte(bytes, j, b']')? + 1);
+    }
+    let opener = *bytes.get(j)?;
+    if opener == b'\n' || opener == b'\\' {
+        return None;
+    }
+    if opener == b'{' {
+        Some((ScanState::BracedInline(1), j + 1))
+    } else {
+        Some((ScanState::Inline(opener), j + 1))
+    }
+}
+
+/// Resolves a relative `\input`/`\include`/`\subfile`/`\bibliography` argument the way
 /// LaTeX does: against the root document's directory first, then against the
 /// directory of the including file. `ext` (e.g. `tex`) is appended when the
 /// name does not already carry it. Returns the canonical path only when it
@@ -93,6 +295,8 @@ pub(crate) fn is_non_citation_command(cmd: &str) -> bool {
         cmd,
         "citestyle"
             | "citestyle*"
+            | "setcitestyle"
+            | "setcitestyle*"
             | "citereset"
             | "citereset*"
             | "citeresetracker"
@@ -125,6 +329,15 @@ pub struct CitedKeys {
     pub all: bool,
 }
 
+/// Reads a `.tex` source decoding invalid UTF-8 lossily: sources may be in
+/// Latin-1 (`\usepackage[latin1]{inputenc}`), and the ASCII commands and
+/// keys this parser extracts survive the replacement characters.
+fn read_tex_file_lossy(path: &Path) -> anyhow::Result<String> {
+    let bytes = std::fs::read(path)
+        .map_err(|e| anyhow::anyhow!("Failed to read LaTeX file {}: {e}", path.display()))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 pub struct LatexParser {
     keys: HashSet<String>,
     cites_all: bool,
@@ -139,8 +352,8 @@ impl LatexParser {
         Ok(Self::extract_citations(tex_path)?.keys)
     }
 
-    /// The explicitly cited keys of `tex_path` (following `\input` and
-    /// `\include`), plus whether `\nocite{*}` cites every entry.
+    /// The explicitly cited keys of `tex_path` (following `\input`,
+    /// `\include` and `\subfile`), plus whether `\nocite{*}` cites every entry.
     pub fn extract_citations(tex_path: &Path) -> anyhow::Result<CitedKeys> {
         if !tex_path.exists() {
             anyhow::bail!("LaTeX document not found: {}", tex_path.display());
@@ -168,7 +381,7 @@ impl LatexParser {
     fn parse_file(&mut self, path: &Path, depth: usize) -> anyhow::Result<()> {
         if depth > Self::MAX_INCLUDE_DEPTH {
             anyhow::bail!(
-                "\\input/\\include nesting exceeds {} levels at {}",
+                "\\input/\\include/\\subfile nesting exceeds {} levels at {}",
                 Self::MAX_INCLUDE_DEPTH,
                 path.display()
             );
@@ -186,8 +399,7 @@ impl LatexParser {
             return Ok(());
         }
 
-        let raw_content = std::fs::read_to_string(&canonical)
-            .map_err(|e| anyhow::anyhow!("Failed to read LaTeX file {}: {e}", path.display()))?;
+        let raw_content = read_tex_file_lossy(path)?;
 
         let content = strip_latex_comments(&raw_content);
         drop(raw_content);
@@ -216,6 +428,9 @@ impl LatexParser {
 
     fn extract_citations_from_text(&mut self, content: &str) {
         for mat in CITE_CMD_START.find_iter(content) {
+            if preceded_by_odd_backslashes(content.as_bytes(), mat.start()) {
+                continue;
+            }
             let cmd_str = mat.as_str().trim_start_matches('\\');
             if is_non_citation_command(cmd_str) {
                 continue;
@@ -241,6 +456,10 @@ impl LatexParser {
         let including_dir = canonical.parent().unwrap_or(&self.root_dir);
         INCLUDE_RE
             .captures_iter(content)
+            .filter(|cap| {
+                !cap.get(0)
+                    .is_some_and(|m| preceded_by_odd_backslashes(content.as_bytes(), m.start()))
+            })
             .filter_map(|cap| resolve_tex_resource(&self.root_dir, including_dir, &cap[1], "tex"))
             .collect()
     }
@@ -271,7 +490,14 @@ impl LatexParser {
         depth: usize,
         docs: &mut Vec<PathBuf>,
     ) -> anyhow::Result<()> {
-        if depth > Self::MAX_INCLUDE_DEPTH || !path.exists() {
+        if depth > Self::MAX_INCLUDE_DEPTH {
+            anyhow::bail!(
+                "\\input/\\include/\\subfile nesting exceeds {} levels at {}",
+                Self::MAX_INCLUDE_DEPTH,
+                path.display()
+            );
+        }
+        if !path.exists() {
             return Ok(());
         }
         let Ok(canonical) = path.canonicalize() else {
@@ -282,7 +508,7 @@ impl LatexParser {
         }
         docs.push(canonical.clone());
 
-        let Ok(raw_content) = std::fs::read_to_string(&canonical) else {
+        let Ok(raw_content) = read_tex_file_lossy(&canonical) else {
             return Ok(());
         };
         let content = strip_latex_comments(&raw_content);
@@ -304,6 +530,12 @@ impl LatexParser {
         bibs: &mut Vec<PathBuf>,
     ) {
         for cap in BIBLIOGRAPHY_CMD_RE.captures_iter(content) {
+            if cap
+                .get(0)
+                .is_some_and(|m| preceded_by_odd_backslashes(content.as_bytes(), m.start()))
+            {
+                continue;
+            }
             let Some(arg) = cap.get(1) else { continue };
             for bib_name in arg.as_str().split(',') {
                 if let Some(canonical) =
@@ -327,7 +559,7 @@ impl LatexParser {
         let mut seen = HashSet::new();
 
         for doc in &docs {
-            let Ok(raw_content) = std::fs::read_to_string(doc) else {
+            let Ok(raw_content) = read_tex_file_lossy(doc) else {
                 continue;
             };
             let including_dir = doc.parent().unwrap_or(&root_dir);
@@ -345,247 +577,9 @@ impl LatexParser {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
+#[path = "latex_parser_tests.rs"]
+mod tests;
 
-    #[test]
-    fn test_nocite_star_sets_cites_all() {
-        let dir = tempfile::tempdir().unwrap();
-        let main = dir.path().join("main.tex");
-        std::fs::write(&main, "\\cite{a}\n\\input{sub}\n").unwrap();
-        std::fs::write(dir.path().join("sub.tex"), "\\nocite{ b , * }\n").unwrap();
-        let cited = LatexParser::extract_citations(&main).unwrap();
-        assert_eq!(cited.keys, ["a", "b"]);
-        assert!(cited.all);
-        std::fs::write(dir.path().join("sub.tex"), "% \\nocite{*}\n").unwrap();
-        assert!(!LatexParser::extract_citations(&main).unwrap().all);
-    }
-
-    #[test]
-    fn test_following_brace_group_is_not_a_key() {
-        let dir = tempfile::tempdir().unwrap();
-        let main = dir.path().join("main.tex");
-        std::fs::write(
-            &main,
-            concat!(
-                "\\cite{a}{not_a_key} \\citetalias{b} {Not, keys}\n",
-                "\\textcite[p. 1]{c}{also_not}\n",
-                "\\cites{m1}{m2} \\Parencites*[pre][post]{m3}[x]{m4}\n",
-                "\\nocite{n}{not_n}\n"
-            ),
-        )
-        .unwrap();
-        let keys = LatexParser::extract_keys(&main).unwrap();
-        assert_eq!(keys, vec!["a", "b", "c", "m1", "m2", "m3", "m4", "n"]);
-    }
-
-    #[test]
-    fn test_is_multicite_command_allowlist() {
-        for cmd in [
-            "cites",
-            "Cites*",
-            "parencites",
-            "footfullcites",
-            "Autocites",
-        ] {
-            assert!(is_multicite_command(cmd), "{cmd}");
-        }
-        for cmd in ["cite", "citetalias", "citeauthors", "nocite", "textcites_x"] {
-            assert!(!is_multicite_command(cmd), "{cmd}");
-        }
-    }
-
-    #[test]
-    fn test_root_relative_nested_input_resolution() {
-        let dir = tempfile::tempdir().unwrap();
-        let chapters = dir.path().join("chapters");
-        std::fs::create_dir_all(&chapters).unwrap();
-        // LaTeX resolves `\input{chapters/sub}` against the root document's
-        // directory, not against chapters/.
-        std::fs::write(
-            chapters.join("intro.tex"),
-            "\\cite{intro_key}\\input{chapters/sub}",
-        )
-        .unwrap();
-        std::fs::write(chapters.join("sub.tex"), "\\cite{deep_key}\\input{local}").unwrap();
-        // Including-file-relative resolution is still honoured as a fallback.
-        std::fs::write(chapters.join("local.tex"), "\\cite{local_key}").unwrap();
-        let main = dir.path().join("main.tex");
-        std::fs::write(&main, "\\input{chapters/intro}").unwrap();
-
-        let keys = LatexParser::extract_keys(&main).unwrap();
-        assert_eq!(keys, vec!["deep_key", "intro_key", "local_key"]);
-
-        let docs = LatexParser::extract_document_files(&main).unwrap();
-        assert_eq!(docs.len(), 4);
-        assert!(docs.contains(&chapters.join("sub.tex").canonicalize().unwrap()));
-    }
-
-    #[test]
-    fn test_extract_bib_files_multiline_argument() {
-        let dir = tempfile::tempdir().unwrap();
-        let a = dir.path().join("a.bib");
-        let b = dir.path().join("b.bib");
-        std::fs::write(&a, "@misc{a, title={A}}\n").unwrap();
-        std::fs::write(&b, "@misc{b, title={B}}\n").unwrap();
-        let main = dir.path().join("main.tex");
-        std::fs::write(
-            &main,
-            "\\bibliographystyle{plain}\n\\bibliography{a, % first\n  b}\n% \\bibliography{commented}\n",
-        )
-        .unwrap();
-        let bibs = LatexParser::extract_bib_files(&main).unwrap();
-        assert_eq!(
-            bibs,
-            vec![a.canonicalize().unwrap(), b.canonicalize().unwrap()]
-        );
-    }
-
-    #[test]
-    fn test_latex_parser_missing_file_bails() {
-        let result = LatexParser::extract_keys(Path::new("/nonexistent/latex_doc.tex"));
-        assert!(result.is_err());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("LaTeX document not found")
-        );
-    }
-
-    #[test]
-    fn test_latex_cyclic_include_termination() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let a_path = temp_dir.path().join("a.tex");
-        let b_path = temp_dir.path().join("b.tex");
-
-        std::fs::write(&a_path, r"\cite{keyA}\input{b.tex}").unwrap();
-        std::fs::write(&b_path, r"\cite{keyB}\include{a.tex}").unwrap();
-
-        let keys = LatexParser::extract_keys(&a_path).unwrap();
-        assert_eq!(keys, vec!["keyA", "keyB"]);
-    }
-
-    #[test]
-    fn test_latex_parser_rejects_directory_traversal_and_absolute_paths() {
-        let root_dir = tempfile::tempdir().unwrap();
-        let outside_dir = tempfile::tempdir().unwrap();
-
-        let secret_file = outside_dir.path().join("secret.tex");
-        std::fs::write(&secret_file, r"\cite{leaked_secret_key}").unwrap();
-
-        let sub_dir = root_dir.path().join("sub");
-        std::fs::create_dir_all(&sub_dir).unwrap();
-        let sub_file = sub_dir.join("chapter.tex");
-        std::fs::write(&sub_file, r"\cite{valid_sub_key}").unwrap();
-
-        // Include absolute path, relative escape traversal, and valid internal include
-        let secret_str = secret_file.to_string_lossy();
-        let main_path = root_dir.path().join("main.tex");
-        let content = format!(
-            r"\cite{{valid_root_key}}\input{{{secret_str}}}\input{{../../secret.tex}}\include{{sub/chapter}}"
-        );
-        std::fs::write(&main_path, content).unwrap();
-
-        let keys = LatexParser::extract_keys(&main_path).unwrap();
-        assert_eq!(keys, vec!["valid_root_key", "valid_sub_key"]);
-        assert!(!keys.contains(&"leaked_secret_key".to_string()));
-    }
-
-    #[test]
-    fn test_latex_parser_all_standard_citation_commands() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let main_path = temp_dir.path().join("main.tex");
-        let content = r"
-            \documentclass{article}
-            \begin{document}
-            Standard: \cite{key_cite} and \citep[p. 4]{key_citep}.
-            Text: \citet[see][]{key_citet} and \nocite{key_nocite1, key_nocite2}.
-            BibLaTeX: \autocite{key_autocite}, \textcite{key_textcite}, \parencite{key_parencite}.
-            Footnote: \footcite{key_footcite} and capitalized \Autocite{key_Autocite}.
-            Multi: \cites{key_cites1}{key_cites2}.
-            Starred: \cite*{key_citestar} and \parencites[pre][post]{key_pcites1}[post]{key_pcites2}.
-            Ignored command: \citestyle{plain}.
-            Ignored wildcard: \nocite{*}.
-            % \cite{commented_out_key}
-            Escaped percent: 100\% \cite{after_escaped_percent}
-            \end{document}
-        ";
-        std::fs::write(&main_path, content).unwrap();
-
-        let keys = LatexParser::extract_keys(&main_path).unwrap();
-        assert!(keys.contains(&"key_cite".to_string()));
-        assert!(keys.contains(&"key_citep".to_string()));
-        assert!(keys.contains(&"key_citet".to_string()));
-        assert!(keys.contains(&"key_nocite1".to_string()));
-        assert!(keys.contains(&"key_nocite2".to_string()));
-        assert!(keys.contains(&"key_autocite".to_string()));
-        assert!(keys.contains(&"key_textcite".to_string()));
-        assert!(keys.contains(&"key_parencite".to_string()));
-        assert!(keys.contains(&"key_footcite".to_string()));
-        assert!(keys.contains(&"key_Autocite".to_string()));
-        assert!(keys.contains(&"key_cites1".to_string()));
-        assert!(keys.contains(&"key_cites2".to_string()));
-        assert!(keys.contains(&"key_citestar".to_string()));
-        assert!(keys.contains(&"key_pcites1".to_string()));
-        assert!(keys.contains(&"key_pcites2".to_string()));
-        assert!(keys.contains(&"after_escaped_percent".to_string()));
-
-        assert!(!keys.contains(&"commented_out_key".to_string()));
-        assert!(!keys.contains(&"plain".to_string()));
-        assert!(!keys.contains(&"*".to_string()));
-    }
-
-    #[test]
-    fn test_latex_parser_recursion_depth_limit() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        // Create a chain of 35 files: c0.tex -> c1.tex -> ... -> c35.tex
-        for i in 0..35 {
-            let file_path = temp_dir.path().join(format!("c{i}.tex"));
-            let content = format!("\\input{{c{}.tex}}\n", i + 1);
-            std::fs::write(&file_path, content).unwrap();
-        }
-        let leaf = temp_dir.path().join("c35.tex");
-        std::fs::write(&leaf, "\\cite{deep_key}\n").unwrap();
-
-        let root_file = temp_dir.path().join("c0.tex");
-        let result = LatexParser::extract_keys(&root_file);
-        assert!(result.is_err(), "Chain exceeding depth limit should fail");
-        let err = result.unwrap_err().to_string();
-        assert!(
-            err.contains("nesting exceeds 32 levels"),
-            "Error should report nesting limit exceeded: {err}"
-        );
-    }
-
-    #[test]
-    fn test_extract_bib_files_rejects_directory_traversal_and_absolute_paths() {
-        let root_dir = tempfile::tempdir().unwrap();
-        let outside_dir = tempfile::tempdir().unwrap();
-
-        let secret_bib = outside_dir.path().join("secret.bib");
-        std::fs::write(&secret_bib, "@article{outside, title={Secret}}\n").unwrap();
-
-        let valid_bib = root_dir.path().join("valid.bib");
-        std::fs::write(&valid_bib, "@article{inside, title={Inside}}\n").unwrap();
-
-        let sub_dir = root_dir.path().join("sub");
-        std::fs::create_dir_all(&sub_dir).unwrap();
-        let sub_bib = sub_dir.join("chapter.bib");
-        std::fs::write(&sub_bib, "@article{sub, title={Sub}}\n").unwrap();
-
-        let secret_str = secret_bib.to_string_lossy();
-        let main_path = root_dir.path().join("main.tex");
-        let content = format!(
-            "\\bibliography{{{secret_str}}}\n\\addbibresource{{../../secret.bib}}\n\\bibliography{{valid}}\n\\addbibresource{{sub/chapter.bib}}\n"
-        );
-        std::fs::write(&main_path, content).unwrap();
-
-        let bibs = LatexParser::extract_bib_files(&main_path).unwrap();
-        let valid_canon = valid_bib.canonicalize().unwrap();
-        let sub_canon = sub_bib.canonicalize().unwrap();
-
-        assert_eq!(bibs, vec![valid_canon, sub_canon]);
-        assert!(!bibs.contains(&secret_bib));
-    }
-}
+#[cfg(test)]
+#[path = "latex_parser_bug_hunt_tests.rs"]
+mod bug_hunt_tests;
