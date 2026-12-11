@@ -1,4 +1,7 @@
 use super::*;
+use crate::models::BibEntry;
+use reqwest::Client;
+use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 // Shared with every test that flips the global request policy (offline, no-cache).

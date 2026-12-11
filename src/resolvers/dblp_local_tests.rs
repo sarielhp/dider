@@ -1,5 +1,8 @@
 use super::*;
+use rusqlite::Connection;
 use std::fmt::Write as _;
+use std::fs;
+use std::path::Path;
 
 #[test]
 fn test_xml_entity_references_survive_stream_ingestion() {
