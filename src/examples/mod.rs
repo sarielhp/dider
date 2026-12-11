@@ -141,8 +141,12 @@ fn print_root_groups_3_and_4() {
                 "dider latex extract paper.tex -o minimal.bib",
             ),
             (
-                "Update \\cite keys in .tex from rename log",
+                "Re-key the paper's .bib files and \\cite keys",
                 "dider latex fix-keys paper.tex",
+            ),
+            (
+                "Update \\cite keys from former-key comments",
+                "dider latex fix-keys-one paper.tex",
             ),
         ],
     );

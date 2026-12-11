@@ -66,7 +66,7 @@ The original Ruby gem implementation is preserved under [`ruby/`](ruby/). See [`
 | **`dider audit`** | *(file path)* | Comprehensive registry integrity check and AI hallucination triage |
 | **`dider bibfile format`** | `file`, `keys` | Formatting indentation, alignment, and key standardization |
 | **`dider enrich`** | `metadata`, `download`, `versions` | 3-tier progressive enrichment, PDF downloading, and companion versions |
-| **`dider latex`** | `check`, `extract`, `fix-keys` | LaTeX manuscript citation synchronization and auditing |
+| **`dider latex`** | `check`, `extract`, `fix-keys`, `fix-keys-one` | LaTeX manuscript citation synchronization and auditing |
 | **`dider bibfile lint`** | *(file path)* | Syntax, structural, and venue macro validation |
 
 Use the canonical command hierarchy below. `dider enrich paper.bib` is the documented default metadata workflow.
@@ -174,12 +174,22 @@ dider enrich paper.bib -o enriched.bib
 
 ### 8. Standardize Citation Keys & Sync LaTeX
 ```bash
-# Standardize keys in place:
-dider bibfile format keys paper.bib -i
-
-# Updates \cite{} references across your LaTeX documents:
+# One step: re-key the .bib files named by \bibliography / \addbibresource
+# (as 'bibfile format keys -i' does) and rewrite every \cite in the paper
+# and its \input files:
 dider latex fix-keys paper.tex
+
+# Preview the old -> new key mapping without writing anything:
+dider latex fix-keys paper.tex -c
+
+# Or in two steps, e.g. for a .bib file shared by several papers:
+dider bibfile format keys paper.bib -i
+dider latex fix-keys-one paper.tex
 ```
+
+`latex fix-keys` writes all files together: if anything fails (a parse error, two `.bib` files
+producing the same key, a write error), no file changes. Changed files are backed up once to
+`<file>.bak` (`--no-backup` skips this), and a second run changes nothing.
 
 ### 9. Audit LaTeX Manuscript Citations
 ```bash

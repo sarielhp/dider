@@ -11,6 +11,7 @@ pub mod find;
 pub mod fix;
 mod fix_doi;
 pub mod fix_keys;
+pub mod fix_keys_one;
 mod fix_report;
 pub mod format;
 pub mod format_keys;

@@ -92,6 +92,36 @@ fn test_config_short_help_line_count() {
 }
 
 #[test]
+fn test_latex_subcommands_short_help_and_examples() {
+    let mut cmd = Cli::command();
+    cmd.build();
+    let latex = cmd.find_subcommand_mut("latex").expect("latex cmd");
+    let names: Vec<String> = latex
+        .get_subcommands()
+        .map(|s| s.get_name().to_string())
+        .collect();
+    assert_eq!(names, ["check", "extract", "fix-keys", "fix-keys-one"]);
+    for name in &names {
+        let sub = latex.find_subcommand_mut(name).expect("latex subcommand");
+        let short = sub.render_help().to_string();
+        let lines = short.lines().count();
+        assert!(
+            lines <= 21,
+            "dider latex {name} -h has {lines} lines (max 21)"
+        );
+        let long = sub.render_long_help().to_string();
+        assert!(
+            long.len() > short.len(),
+            "dider latex {name} -H adds nothing"
+        );
+        assert!(
+            crate::examples::dispatch(&["latex", name.as_str()]),
+            "dider latex {name} -E has no examples"
+        );
+    }
+}
+
+#[test]
 fn test_about_and_help_lengths_within_limits() {
     fn check_cmd(cmd: &clap::Command) {
         if let Some(about) = cmd.get_about() {

@@ -42,10 +42,42 @@ pub enum LatexAction {
     },
 
     #[command(
-        about = "Update \\cite keys in LaTeX document",
-        long_about = "Updates \\cite{...} citation tags across the specified LaTeX document (.tex) using former-key comments from the bibliography (.bib).\n\nHandles multiple comma-separated keys inside \\cite, \\citep, \\citet, etc."
+        about = "Re-key paper's .bib files and its \\cite keys",
+        long_about = "Re-keys the bibliography of a LaTeX paper and rewrites its \\cite keys in one step.\n\nThe .bib files are the ones named by \\bibliography{...} or \\addbibresource{...} in the document or the files it \\input's (only files inside the document's directory), or those given with -b. Each is re-keyed exactly as 'dider bibfile format keys -i' does, recording every old key as a '% former-key:' comment; @string definitions, @preamble, comments and macro references are kept. Then every \\cite, \\citep, \\parencite, ... in the document and its \\input files is rewritten to the new keys.\n\nAll files are computed first and written together: if anything fails (a parse error, two .bib files producing the same key, a write error), no file is changed. Changed files are backed up once to <file>.bak unless --no-backup is given. Running it again changes nothing.\n\nThe globally configured main bibliography is never re-keyed through discovery; pass it with -b to re-key it on purpose. Other papers sharing a re-keyed .bib file can then be updated with 'dider latex fix-keys-one'."
     )]
     FixKeys {
+        #[arg(help = "LaTeX document (.tex) to update")]
+        file: String,
+        #[arg(
+            short = 'b',
+            long = "bib",
+            help = "Bibliography file to re-key (repeatable)",
+            long_help = "Bibliography file (.bib) to re-key; repeat for several files (default: the files named by \\bibliography or \\addbibresource)"
+        )]
+        bib: Vec<String>,
+        #[arg(
+            short = 's',
+            long,
+            help = "Key style (specs, bbt, alpha, ...)",
+            long_help = "Key style to use (specs, bbt, alpha, author_year, emacs, or custom pattern)"
+        )]
+        key_style: Option<String>,
+        #[arg(
+            short = 'c',
+            long = "dry-run",
+            help = "Print old -> new keys; modify nothing",
+            long_help = "Print the old -> new key mapping and the files that would change; write nothing"
+        )]
+        dry_run: bool,
+        #[arg(long = "no-backup", help = "Skip creating .bak files")]
+        no_backup: bool,
+    },
+
+    #[command(
+        about = "Update \\cite keys from former-key comments",
+        long_about = "Updates \\cite{...} citation tags across the specified LaTeX document (.tex) and its \\input files using the '% former-key:' comments already in the bibliography (.bib); the bibliography itself is not changed.\n\nUse it for a paper whose .bib file was re-keyed elsewhere, e.g. by 'dider bibfile format keys -i' or by 'dider latex fix-keys' on another paper sharing the file.\n\nHandles multiple comma-separated keys inside \\cite, \\citep, \\citet, etc."
+    )]
+    FixKeysOne {
         #[arg(help = "LaTeX document (.tex) to update")]
         file: String,
         #[arg(
@@ -73,7 +105,22 @@ pub async fn run(action: LatexAction) -> anyhow::Result<()> {
             };
             crate::commands::extract::run(&file, output, opts).await
         }
-        LatexAction::FixKeys { file, bib } => handle_fix_keys(file, bib).await,
+        LatexAction::FixKeys {
+            file,
+            bib,
+            key_style,
+            dry_run,
+            no_backup,
+        } => {
+            let opts = crate::commands::fix_keys::FixKeysOptions {
+                bibs: bib,
+                key_style,
+                dry_run,
+                no_backup,
+            };
+            crate::commands::fix_keys::run(&file, opts).await
+        }
+        LatexAction::FixKeysOne { file, bib } => handle_fix_keys_one(file, bib).await,
     }
 }
 
@@ -81,6 +128,6 @@ async fn handle_check(file: String, bib: Option<String>) -> anyhow::Result<()> {
     crate::commands::check_citations::run(&file, bib).await
 }
 
-async fn handle_fix_keys(file: String, bib: Option<String>) -> anyhow::Result<()> {
-    crate::commands::fix_keys::run(&file, bib.as_deref()).await
+async fn handle_fix_keys_one(file: String, bib: Option<String>) -> anyhow::Result<()> {
+    crate::commands::fix_keys_one::run(&file, bib.as_deref()).await
 }
