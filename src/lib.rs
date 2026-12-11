@@ -37,6 +37,7 @@ pub use pdf::refs_ocr_tables as pdf_refs_ocr_tables;
 pub use pdf::refs_parser as pdf_refs_parser;
 
 // Re-exports for bibtex domain
+pub use bibtex::alt_fields;
 pub use bibtex::cleanup;
 pub use bibtex::dedup;
 pub use bibtex::formatter;

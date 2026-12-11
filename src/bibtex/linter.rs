@@ -43,6 +43,8 @@ fn forward_macro_uses(bib: &BibDatabase) -> Vec<String> {
 pub struct LintResult {
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
+    /// Not problems: notes for the user, such as unresolved `*_alt` fields.
+    pub infos: Vec<String>,
 }
 
 pub struct Linter<'a> {
@@ -50,6 +52,7 @@ pub struct Linter<'a> {
     shortcuts: Option<&'a ShortcutRegistry>,
     errors: Vec<String>,
     warnings: Vec<String>,
+    infos: Vec<String>,
 }
 
 impl<'a> Linter<'a> {
@@ -59,11 +62,13 @@ impl<'a> Linter<'a> {
             shortcuts,
             errors: Vec::new(),
             warnings: Vec::new(),
+            infos: Vec::new(),
         };
         linter.run();
         LintResult {
             errors: linter.errors,
             warnings: linter.warnings,
+            infos: linter.infos,
         }
     }
 
@@ -77,6 +82,20 @@ impl<'a> Linter<'a> {
             self.check_braces(entry);
             self.check_pages(entry);
             self.check_doi_url(entry);
+            self.note_alternatives(entry);
+        }
+    }
+
+    /// `<field>_alt` fields left by `enrich` are expected and harmless (BibTeX
+    /// ignores unknown fields); they are listed so the user can resolve them.
+    fn note_alternatives(&mut self, entry: &BibEntry) {
+        let names = crate::alt_fields::unresolved_names(entry);
+        if !names.is_empty() {
+            self.infos.push(format!(
+                "[{}] unresolved alternatives: {} (keep or replace the base value by hand, then delete them)",
+                entry.key,
+                names.join(", ")
+            ));
         }
     }
 

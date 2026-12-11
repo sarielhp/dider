@@ -5,9 +5,10 @@ use crate::resolvers::{Candidate, CrossrefResolver, DblpResolver};
 use crate::shortcut_registry::ShortcutRegistry;
 use colored::Colorize;
 use reqwest::Client;
-use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
-use tokio::sync::{Mutex, OnceCell};
+use tokio::sync::Mutex;
+
+pub use super::doi_cache::{DoiCache, DoiLookup};
 
 pub const ENRICHED_FIELD: &str = "dider_en";
 pub const LEGACY_ENRICHED_FIELD: &str = "dider_enriched";
@@ -52,85 +53,6 @@ pub fn clean_doi_preserving_case(doi: &str) -> String {
     s.trim().to_string()
 }
 
-/// Outcome of a DOI resolution against doi.org. Only `NotFound` is a
-/// definitive answer (HTTP 404); `Unreachable` covers offline mode, timeouts,
-/// rate limiting and upstream errors and must never be treated as evidence
-/// that the DOI is fabricated.
-#[derive(Debug, Clone)]
-pub enum DoiLookup {
-    Found(BibEntry),
-    NotFound,
-    Unreachable,
-    Malformed,
-}
-
-impl DoiLookup {
-    pub fn into_found(self) -> Option<BibEntry> {
-        match self {
-            DoiLookup::Found(entry) => Some(entry),
-            _ => None,
-        }
-    }
-}
-
-type CacheCell = Arc<OnceCell<Option<BibEntry>>>;
-
-#[derive(Clone, Default)]
-pub struct DoiCache {
-    entries: Arc<Mutex<HashMap<String, CacheCell>>>,
-}
-
-impl DoiCache {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub async fn get_or_fetch(&self, client: &Client, doi: &str) -> Option<BibEntry> {
-        self.lookup(client, doi).await.into_found()
-    }
-
-    pub async fn lookup(&self, client: &Client, doi: &str) -> DoiLookup {
-        let clean = Matcher::clean_doi(doi);
-        if clean.is_empty() || !crate::matcher::DOI_OK.is_match(&clean) {
-            return DoiLookup::Malformed;
-        }
-
-        let cell = {
-            let mut map = self.entries.lock().await;
-            map.entry(clean.clone())
-                .or_insert_with(|| Arc::new(OnceCell::new()))
-                .clone()
-        };
-
-        let result = cell
-            .get_or_try_init(|| async {
-                crate::fetcher::Fetcher::fetch_doi_with_client(client, &clean).await
-            })
-            .await;
-
-        match result {
-            Ok(Some(entry)) => DoiLookup::Found(entry.clone()),
-            Ok(None) => DoiLookup::NotFound,
-            Err(e) => {
-                eprintln!("  [WARN] Failed to fetch canonical metadata for DOI {clean}: {e:#}");
-                let mut map = self.entries.lock().await;
-                map.remove(&clean);
-                DoiLookup::Unreachable
-            }
-        }
-    }
-
-    /// Pre-seeds a definitive answer (`None` = HTTP 404) for tests, so that
-    /// resolution paths can be exercised without network access.
-    #[cfg(test)]
-    pub(crate) async fn seed(&self, doi: &str, value: Option<BibEntry>) {
-        let clean = Matcher::clean_doi(doi);
-        let cell = Arc::new(OnceCell::new());
-        cell.set(value).expect("fresh cell");
-        self.entries.lock().await.insert(clean, cell);
-    }
-}
-
 static SHARED_CLIENT: LazyLock<Arc<Client>> =
     LazyLock::new(|| Arc::new(crate::transport::Transport::global().client().clone()));
 
@@ -157,6 +79,37 @@ pub struct EnrichmentSummary {
     pub added_doi: usize,
     pub added_fields: usize,
     pub doi_demoted: usize,
+    /// Entries that gained or changed `<field>_alt` alternatives.
+    pub alternatives: usize,
+}
+
+/// Best candidate so far plus every candidate plausible enough to be
+/// recorded as an alternative (see [`super::alternatives`]).
+#[derive(Default)]
+struct Ranking {
+    best: Option<(Candidate, f64)>,
+    considered: Vec<(Candidate, f64)>,
+}
+
+impl Ranking {
+    fn offer(&mut self, candidate: Candidate, score: f64, min_score: f64) {
+        if score >= super::alternatives::plausible_floor(min_score) {
+            self.considered.push((candidate.clone(), score));
+        }
+        Enricher::consider_best(&mut self.best, candidate, score, min_score);
+    }
+}
+
+/// Result of checking the entry's declared DOI against doi.org.
+#[derive(Default)]
+struct Triage {
+    changes: Vec<String>,
+    /// The doi.org record, when it matched and was applied.
+    applied: Option<Candidate>,
+    /// The doi.org record with its score, when it was at least plausible.
+    considered: Option<(Candidate, f64)>,
+    /// The DOI was demoted to `doi_wrong`.
+    demoted: bool,
 }
 
 impl Enricher {
@@ -355,29 +308,91 @@ impl Enricher {
         ai: bool,
         force_resolve: bool,
     ) -> (Vec<String>, Option<Candidate>, f64) {
-        let (mut changes, mut best_cand, dead_doi) =
+        let triage =
             Self::triage_existing_doi(client, doi_cache, entry, overwrite, min_score).await;
+        let (mut changes, mut best_cand, dead_doi) =
+            (triage.changes, triage.applied, triage.demoted);
+        // A DOI whose record only nearly matches stays, but is not trusted
+        // when ranking the other candidates.
+        let doubtful_doi = triage.considered.is_some() && best_cand.is_none();
+        let mut considered: Vec<(Candidate, f64)> = triage.considered.into_iter().collect();
         let mut best_score = 1.0;
 
-        if force_resolve || dead_doi || Self::needs_enrichment(entry, overwrite) {
-            let (cand_opt, score) = Self::resolve_candidates(
-                client, doi_cache, entry, sources, min_score, web_search, ai, dead_doi,
+        if force_resolve || dead_doi || doubtful_doi || Self::needs_enrichment(entry, overwrite) {
+            let (cand_opt, score, plausible) = Self::resolve_candidates(
+                client,
+                doi_cache,
+                entry,
+                sources,
+                min_score,
+                web_search,
+                ai,
+                dead_doi || doubtful_doi,
             )
             .await;
+            considered.extend(plausible);
             if let Some(cand) = cand_opt {
                 best_score = score;
-                let cand_to_apply = Self::prepare_candidate_for_enrichment(client, cand).await;
-                if dead_doi && cand_to_apply.doi.is_some() {
-                    entry.fields.remove("doi");
-                }
-                changes.extend(Self::apply_candidate(entry, &cand_to_apply, overwrite));
-                best_cand = Some(cand_to_apply);
+                let cand = Self::prepare_candidate_for_enrichment(client, cand).await;
+                let (applied, chosen) = Self::settle_candidate(
+                    entry,
+                    cand,
+                    score,
+                    (dead_doi, doubtful_doi),
+                    overwrite,
+                    &mut considered,
+                );
+                changes.extend(applied);
+                best_cand = chosen.or(best_cand);
             }
         }
 
+        changes.extend(super::alternatives::record_alternatives(
+            entry,
+            &considered,
+            min_score,
+        ));
         changes.sort();
         changes.dedup();
         (changes, best_cand, best_score)
+    }
+
+    /// Applies the accepted candidate and adds it to `considered`. When the
+    /// entry keeps a doubtful DOI (`doi_state.1`) that the candidate does not
+    /// share, the candidate may describe a different work: filling the
+    /// entry's gaps from it would mix two records, so its values are only
+    /// recorded as alternatives. A dead DOI (`doi_state.0`) gives way to the
+    /// candidate's DOI. Returns the changed fields and the applied candidate.
+    fn settle_candidate(
+        entry: &mut BibEntry,
+        cand: Candidate,
+        score: f64,
+        doi_state: (bool, bool),
+        overwrite: bool,
+        considered: &mut Vec<(Candidate, f64)>,
+    ) -> (Vec<String>, Option<Candidate>) {
+        let (dead_doi, doubtful_doi) = doi_state;
+        if doubtful_doi && !Self::shares_own_doi(entry, &cand) {
+            eprintln!(
+                "  [UNSURE] Best match for entry '{}' ({}) does not share its doubtful DOI; recording its values as *_alt fields only.",
+                entry.key, cand.source
+            );
+            considered.push((cand, score));
+            return (Vec::new(), None);
+        }
+        if dead_doi && cand.doi.is_some() {
+            entry.fields.remove("doi");
+        }
+        let changes = Self::apply_candidate(entry, &cand, overwrite);
+        considered.push((cand.clone(), score));
+        (changes, Some(cand))
+    }
+
+    /// Whether the candidate carries the same DOI as the entry.
+    fn shares_own_doi(entry: &BibEntry, cand: &Candidate) -> bool {
+        let own = entry.fields.get("doi").map(|d| Matcher::clean_doi(d));
+        let theirs = cand.doi.as_deref().map(Matcher::clean_doi);
+        matches!((own, theirs), (Some(a), Some(b)) if !a.is_empty() && a == b)
     }
 
     fn demote_doi(entry: &mut BibEntry, doi: String, why: &str) {
@@ -391,52 +406,73 @@ impl Enricher {
         entry.fields.insert("doi_wrong".to_string(), doi);
     }
 
-    /// Checks the entry's declared DOI against doi.org. Returns the applied
-    /// changes, the canonical candidate (if it matched) and whether the DOI was
-    /// demoted to `doi_wrong`. Demotion only happens on malformed syntax, a
-    /// definitive 404, or a resolved record that does not match the entry;
-    /// network failures leave the `doi` field untouched.
+    /// Checks the entry's declared DOI against doi.org. Demotion to
+    /// `doi_wrong` only happens on malformed syntax, a definitive 404, or a
+    /// resolved record far below the acceptance threshold. A record that
+    /// nearly matches (within the plausible margin) is unsure: the DOI stays
+    /// and the record's differing values become `<field>_alt` alternatives.
+    /// Network failures leave the `doi` field untouched.
     async fn triage_existing_doi(
         client: &Client,
         doi_cache: &DoiCache,
         entry: &mut BibEntry,
         overwrite: bool,
         min_score: f64,
-    ) -> (Vec<String>, Option<Candidate>, bool) {
+    ) -> Triage {
         let Some(doi) = entry.fields.get("doi").cloned() else {
-            return (Vec::new(), None, false);
+            return Triage::default();
         };
         let clean_doi = Matcher::clean_doi(&doi);
+        let demoted = Triage {
+            demoted: true,
+            ..Triage::default()
+        };
         if clean_doi.is_empty() || !crate::matcher::DOI_OK.is_match(&clean_doi) {
             Self::demote_doi(entry, doi, "is not a syntactically valid DOI");
-            return (Vec::new(), None, true);
+            return demoted;
         }
 
         match doi_cache.lookup(client, &clean_doi).await {
             DoiLookup::Found(canonical) => {
-                let cand = Candidate::from_bib_entry(&canonical, "doi2bib");
+                let cand =
+                    Candidate::from_bib_entry(&canonical, super::alternatives::OWN_DOI_SOURCE);
                 let prepared = Matcher::prepare_entry(entry);
                 let score = Matcher::score_prepared(&prepared, &cand);
                 if score >= min_score {
-                    let changes = Self::apply_candidate(entry, &cand, overwrite);
-                    return (changes, Some(cand), false);
+                    return Triage {
+                        changes: Self::apply_candidate(entry, &cand, overwrite),
+                        applied: Some(cand.clone()),
+                        considered: Some((cand, score)),
+                        demoted: false,
+                    };
+                }
+                if score >= super::alternatives::plausible_floor(min_score) {
+                    eprintln!(
+                        "  [UNSURE] DOI {} in entry '{}' nearly matches its record (score: {score:.2} < {min_score:.2}); keeping it and recording differing values as *_alt fields.",
+                        doi.trim(),
+                        entry.key
+                    );
+                    return Triage {
+                        considered: Some((cand, score)),
+                        ..Triage::default()
+                    };
                 }
                 let why = format!(
                     "does not match the record it resolves to (score: {score:.2} < {min_score:.2})"
                 );
                 Self::demote_doi(entry, doi, &why);
-                (Vec::new(), None, true)
+                demoted
             }
             DoiLookup::NotFound => {
                 Self::demote_doi(entry, doi, "does not resolve (HTTP 404 on doi.org)");
-                (Vec::new(), None, true)
+                demoted
             }
             DoiLookup::Unreachable | DoiLookup::Malformed => {
                 eprintln!(
                     "  [WARN] Could not verify DOI {} in entry '{}' (doi.org unreachable); leaving it unchanged.",
                     clean_doi, entry.key
                 );
-                (Vec::new(), None, false)
+                Triage::default()
             }
         }
     }
@@ -516,7 +552,14 @@ impl Enricher {
             if changes.contains(&"doi".to_string()) {
                 s.added_doi += 1;
             }
-            s.added_fields += changes.len();
+            let alternatives = changes
+                .iter()
+                .filter(|f| crate::alt_fields::is_alt_field(f))
+                .count();
+            s.added_fields += changes.len() - alternatives;
+            if alternatives > 0 {
+                s.alternatives += 1;
+            }
 
             let source = best_cand
                 .map(|c| c.source)
@@ -605,18 +648,18 @@ impl Enricher {
         prepared: &crate::matcher::PreparedEntry<'_>,
         sources: &[String],
         min_score: f64,
-        best: &mut Option<(Candidate, f64)>,
+        ranking: &mut Ranking,
     ) {
         if sources.iter().any(|s| s == "crossref") {
             for c in CrossrefResolver::resolve(client, entry).await {
                 let score = Matcher::score_prepared(prepared, &c);
-                Self::consider_best(best, c, score, min_score);
+                ranking.offer(c, score, min_score);
             }
         }
         if sources.iter().any(|s| s == "dblp") {
             for c in DblpResolver::resolve(client, entry).await {
                 let score = Matcher::score_prepared(prepared, &c);
-                Self::consider_best(best, c, score, min_score);
+                ranking.offer(c, score, min_score);
             }
         }
         if sources.iter().any(|s| s == "openalex")
@@ -624,7 +667,7 @@ impl Enricher {
         {
             for c in crate::resolvers::openalex::OpenAlexResolver::resolve(client, entry).await {
                 let score = Matcher::score_prepared(prepared, &c);
-                Self::consider_best(best, c, score, min_score);
+                ranking.offer(c, score, min_score);
             }
         }
         if sources.iter().any(|s| s == "semanticscholar" || s == "s2")
@@ -636,7 +679,7 @@ impl Enricher {
                     .await
             {
                 let score = Matcher::score_prepared(prepared, &c);
-                Self::consider_best(best, c, score, min_score);
+                ranking.offer(c, score, min_score);
             }
         }
         if sources.iter().any(|s| s == "arxiv")
@@ -648,16 +691,16 @@ impl Enricher {
         {
             for c in crate::resolvers::ArxivResolver::resolve(client, entry).await {
                 let score = Matcher::score_prepared(prepared, &c);
-                Self::consider_best(best, c, score, min_score);
+                ranking.offer(c, score, min_score);
             }
         }
         if entry.entry_type.eq_ignore_ascii_case("book")
             || sources.iter().any(|s| s == "openlibrary")
-            || (best.is_none() && sources.iter().any(|s| s == "crossref" || s == "dblp"))
+            || (ranking.best.is_none() && sources.iter().any(|s| s == "crossref" || s == "dblp"))
         {
             for c in crate::openlibrary::OpenLibraryResolver::resolve(client, entry).await {
                 let score = Matcher::score_prepared(prepared, &c);
-                Self::consider_best(best, c, score, min_score);
+                ranking.offer(c, score, min_score);
             }
         }
         if (sources.iter().any(|s| s == "zbmath" || s == "zbl") || entry.fields.contains_key("zbl"))
@@ -665,7 +708,7 @@ impl Enricher {
         {
             for c in crate::resolvers::zbmath::ZbMathResolver::resolve(client, entry).await {
                 let score = Matcher::score_prepared(prepared, &c);
-                Self::consider_best(best, c, score, min_score);
+                ranking.offer(c, score, min_score);
             }
         }
     }
@@ -680,17 +723,22 @@ impl Enricher {
         web_search: bool,
         ai: bool,
         dead_doi: bool,
-    ) -> (Option<Candidate>, f64) {
-        let mut best: Option<(Candidate, f64)> = None;
+    ) -> (Option<Candidate>, f64, Vec<(Candidate, f64)>) {
+        let mut ranking = Ranking::default();
         let mut prepared = Matcher::prepare_entry(entry);
         if dead_doi {
             prepared.cleaned_doi = None;
         }
 
-        Self::resolve_academic_apis(client, entry, &prepared, sources, min_score, &mut best).await;
+        Self::resolve_academic_apis(client, entry, &prepared, sources, min_score, &mut ranking)
+            .await;
 
         let has_doi = prepared.cleaned_doi.is_some()
-            || best.as_ref().and_then(|(c, _)| c.doi.as_deref()).is_some();
+            || ranking
+                .best
+                .as_ref()
+                .and_then(|(c, _)| c.doi.as_deref())
+                .is_some();
 
         if !has_doi
             && web_search
@@ -706,11 +754,15 @@ impl Enricher {
             )
             .await
         {
-            Self::consider_best(&mut best, verified, score, min_score);
+            ranking.offer(verified, score, min_score);
         }
 
-        let has_doi_after_web =
-            has_doi || best.as_ref().and_then(|(c, _)| c.doi.as_deref()).is_some();
+        let has_doi_after_web = has_doi
+            || ranking
+                .best
+                .as_ref()
+                .and_then(|(c, _)| c.doi.as_deref())
+                .is_some();
 
         if !has_doi_after_web
             && ai
@@ -726,57 +778,100 @@ impl Enricher {
             )
             .await
         {
-            Self::consider_best(&mut best, verified, score, min_score);
+            ranking.offer(verified, score, min_score);
         }
 
-        if let Some((mut cand, score)) = best {
-            if let Some(ref d) = cand.doi.clone() {
-                let clean_d = Matcher::clean_doi(d);
-                if clean_d.is_empty() || !crate::matcher::DOI_OK.is_match(&clean_d) {
-                    cand.doi = None;
-                } else {
-                    match Self::verify_discovered_doi(
-                        client,
-                        doi_cache,
-                        &prepared,
-                        &clean_d,
-                        &cand.source,
-                        min_score,
-                    )
-                    .await
-                    {
-                        Some((verified_cand, verified_score)) => {
-                            cand.doi = Some(clean_d);
-                            if cand.journal.is_none() {
-                                cand.journal = verified_cand.journal;
-                            }
-                            if cand.volume.is_none() {
-                                cand.volume = verified_cand.volume;
-                            }
-                            if cand.pages.is_none() {
-                                cand.pages = verified_cand.pages;
-                            }
-                            if let Some(authors) = super::author_names::merge_author_names(
-                                &cand.authors.join(" and "),
-                                &verified_cand.authors.join(" and "),
-                            ) {
-                                cand.authors = vec![authors];
-                            }
-                            return (Some(cand), verified_score.max(score));
-                        }
-                        None => {
-                            eprintln!(
-                                "  [REJECT] Discovered DOI {} failed verification against entry '{}'; rejecting candidate to prevent contamination.",
-                                clean_d, entry.key
-                            );
-                            return (None, 0.0);
-                        }
-                    }
-                }
+        let best_doi = ranking
+            .best
+            .as_ref()
+            .and_then(|(c, _)| c.doi.as_deref())
+            .map(Matcher::clean_doi);
+        let verified = match ranking.best {
+            Some((cand, score)) => {
+                Self::verify_best(client, doi_cache, entry, &prepared, cand, score, min_score).await
             }
-            return (Some(cand), score);
+            None => Some((None, 0.0)),
+        };
+        // doi.org unreachable: record no alternatives either.
+        let Some((chosen, score)) = verified else {
+            return (None, 0.0, Vec::new());
+        };
+        let rejected_doi = if chosen.is_none() { best_doi } else { None };
+        let considered = super::alternatives::screen_considered(
+            client,
+            doi_cache,
+            rejected_doi,
+            ranking.considered,
+        )
+        .await;
+        (chosen, score, considered)
+    }
+
+    /// Verifies the best candidate's DOI against doi.org and fills gaps from
+    /// the record it resolves to. A DOI that fails verification rejects the
+    /// candidate, which is then dropped from the alternatives as well. `None`
+    /// means doi.org could not be reached: nothing is decided, so a later run
+    /// can retry.
+    async fn verify_best(
+        client: &Client,
+        doi_cache: &DoiCache,
+        entry: &BibEntry,
+        prepared: &crate::matcher::PreparedEntry<'_>,
+        mut cand: Candidate,
+        score: f64,
+        min_score: f64,
+    ) -> Option<(Option<Candidate>, f64)> {
+        let Some(d) = cand.doi.clone() else {
+            return Some((Some(cand), score));
+        };
+        let clean_d = Matcher::clean_doi(&d);
+        if clean_d.is_empty() || !crate::matcher::DOI_OK.is_match(&clean_d) {
+            cand.doi = None;
+            return Some((Some(cand), score));
         }
-        (None, 0.0)
+        if matches!(
+            doi_cache.lookup(client, &clean_d).await,
+            DoiLookup::Unreachable
+        ) {
+            eprintln!(
+                "  [WARN] Could not verify discovered DOI {} for entry '{}' (doi.org unreachable); leaving the entry unchanged.",
+                clean_d, entry.key
+            );
+            return None;
+        }
+        let verified = Self::verify_discovered_doi(
+            client,
+            doi_cache,
+            prepared,
+            &clean_d,
+            &cand.source,
+            min_score,
+        )
+        .await;
+        let Some((verified_cand, verified_score)) = verified else {
+            eprintln!(
+                "  [REJECT] Discovered DOI {} failed verification against entry '{}'; rejecting candidate to prevent contamination.",
+                clean_d, entry.key
+            );
+            return Some((None, 0.0));
+        };
+        cand.doi = Some(clean_d);
+        if cand.journal.is_none() {
+            cand.journal = verified_cand.journal;
+        }
+        if cand.volume.is_none() {
+            cand.volume = verified_cand.volume;
+        }
+        if cand.pages.is_none() {
+            cand.pages = verified_cand.pages;
+        }
+        if let Some(authors) = super::author_names::merge_author_names(
+            &cand.authors.join(" and "),
+            &verified_cand.authors.join(" and "),
+        ) {
+            cand.authors = vec![authors];
+        }
+        Some((Some(cand), verified_score.max(score)))
     }
 
     fn consider_best(
@@ -833,7 +928,7 @@ impl Enricher {
             || !entry.fields.contains_key("volume")
     }
 
-    fn resolve_field_value(field: &str, clean: &str) -> Option<String> {
+    pub(crate) fn resolve_field_value(field: &str, clean: &str) -> Option<String> {
         if field == "pages" {
             Some(Self::normalize_pages(clean))
         } else if field == "url" {
@@ -871,7 +966,11 @@ impl Enricher {
                 continue;
             };
             let clean = val.trim();
-            if clean.is_empty() || (!overwrite && entry.fields.contains_key(field)) {
+            // `--overwrite` never replaces an `@string` reference with text.
+            if clean.is_empty()
+                || entry.is_macro_reference(field)
+                || (!overwrite && entry.fields.contains_key(field))
+            {
                 continue;
             }
             if let Some(final_val) = Self::resolve_field_value(field, clean) {
@@ -914,7 +1013,13 @@ impl Enricher {
         let pct = (score * 100.0).round();
         let fields_str = changes
             .iter()
-            .map(|f| format!("+{}", f).green().to_string())
+            .map(|f| {
+                if crate::alt_fields::is_alt_field(f) {
+                    format!("?{}", f).yellow().to_string()
+                } else {
+                    format!("+{}", f).green().to_string()
+                }
+            })
             .collect::<Vec<_>>()
             .join(" ");
 
@@ -944,6 +1049,12 @@ impl Enricher {
             "  Total fields added: {}",
             stats.added_fields.to_string().green()
         );
+        if stats.alternatives > 0 {
+            eprintln!(
+                "  Entries with unresolved alternatives (*_alt fields): {}; review them by hand ('dider bibfile lint' lists them).",
+                stats.alternatives.to_string().yellow()
+            );
+        }
         if stats.doi_demoted > 0 {
             eprintln!(
                 "  {} {} DOI(s) moved to doi_wrong (malformed, HTTP 404, or mismatching record); review them before relying on this bibliography.",

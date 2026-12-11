@@ -381,8 +381,10 @@ fn merge_keywords(survivor: &mut BibEntry, duplicate: &BibEntry) {
     }
 }
 
+/// `*_alt` alternatives are united by the merge, so they are neither
+/// filled nor differing.
 fn is_bibliographic(name: &str) -> bool {
-    !name.starts_with("dider_") && name != "keywords"
+    !name.starts_with("dider_") && name != "keywords" && !crate::alt_fields::is_alt_field(name)
 }
 
 /// Fields `dup` would fill in `kept`, and non-core fields whose values differ.

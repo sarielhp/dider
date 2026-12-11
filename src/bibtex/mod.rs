@@ -1,6 +1,7 @@
 //! Core BibTeX domain: data models, parsing, formatting, key generation,
 //! matching, merging, and linting.
 
+pub mod alt_fields;
 pub mod cleanup;
 pub mod dedup;
 pub mod formatter;

@@ -223,8 +223,21 @@ impl Merger {
 
         let matched_key = matched_key.to_string();
         if !Self::is_entry_verified(source_entry) {
+            // Unresolved `*_alt` alternatives are kept even from an
+            // unverified duplicate: they are open questions, not values. An
+            // entry marked as a hallucination contributes nothing.
+            let trusted = !source_entry.is_explicitly_unverified() || options.allow_unverified;
+            let united = trusted
+                && target_bib
+                    .get_mut(&matched_key)
+                    .is_some_and(|target| crate::alt_fields::absorb_entry(target, source_entry));
+            let what = if united {
+                "Skipping (kept its *_alt alternatives)"
+            } else {
+                "Skipping"
+            };
             println!(
-                "Duplicate found for [{}] -> [{}]. Skipping.",
+                "Duplicate found for [{}] -> [{}]. {what}.",
                 source_entry.key, matched_key
             );
             return;
@@ -284,11 +297,15 @@ impl Merger {
         changed |= Self::fill_missing_fields(target, source);
         changed |= Self::record_provenance(target, source);
         for comment in &source.leading_comments {
-            if !target.leading_comments.contains(comment) {
+            if !crate::alt_fields::is_alt_comment(comment)
+                && !target.leading_comments.contains(comment)
+            {
                 target.leading_comments.push(comment.clone());
                 changed = true;
             }
         }
+        // `*_alt` fields and their source comments are united, not copied.
+        changed |= crate::alt_fields::absorb_entry(target, source);
         changed
     }
 
@@ -298,7 +315,7 @@ impl Merger {
     fn fill_missing_fields(target: &mut BibEntry, source: &BibEntry) -> bool {
         let mut changed = false;
         for (k, v) in &source.fields {
-            if k.starts_with("dider_") || k == "keywords" {
+            if k.starts_with("dider_") || k == "keywords" || crate::alt_fields::is_alt_field(k) {
                 continue;
             }
             let is_missing_or_empty = match target.fields.get(k) {

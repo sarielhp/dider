@@ -1,7 +1,9 @@
+pub mod alternatives;
 mod author_names;
 pub mod consensus;
 pub mod crossref_updates;
 pub mod dblp_local;
+pub mod doi_cache;
 pub mod downloader;
 pub mod enricher;
 pub mod gallica;

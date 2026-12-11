@@ -26,17 +26,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answer (offline, rate limited, or `-s` without `crossref`), the recorded notices are kept; when the DOI
   changed or was removed, the stale field is dropped. DOIs whose Crossref lookup failed are counted in the
   report so an unchecked entry is not mistaken for a clean one.
+- `enrich metadata` records unresolved alternatives instead of silently choosing or dropping them: when sources disagree with the entry or with each other, or a candidate of the same kind (preprint, conference, journal, book) scores within 0.10 below `--min-score`, the differing `doi`, `title`, `year`, `volume` or `pages` values are written to `<field>_alt` (`_alt2`, `_alt3`) with a `%% dider-enrich: <field>_alt from <sources>` comment. Reruns merge without duplicates.
+- `bibfile lint` lists entries with `*_alt` fields as `[INFO]` lines (not errors).
 
 ### Changed
 - The previous `dider latex fix-keys` behavior (rewrite `\cite` keys from existing `% former-key:` comments
   without changing the bibliography) is now `dider latex fix-keys-one`. Rename hints printed by
   `bibfile format`, `bibfile format keys`, and merges now point to `fix-keys-one`.
 - `dider latex check` without `--bib` under `--nocfg` now says to pass `--bib`, instead of suggesting `dider config init`.
+- `bibfile format` places `*_alt` fields right after their base field, and writes `doi_alt`/`url_alt` verbatim like `doi`/`url`.
+- Merging duplicates (`bibfile merge`, `bibfile fix`, `latex extract`) unites their `*_alt` alternatives; `bibfile merge` keeps them even from an unverified duplicate it otherwise skips (not from one marked as a hallucination).
+- A DOI whose record nearly matches the entry (within 0.10 below `--min-score`) is kept and its differing values recorded as alternatives, instead of being moved to `doi_wrong`. While such a DOI is kept, a match that does not carry the same DOI fills no missing fields (it may be another version of the work); its values are only recorded as alternatives. DOIs that fail verification or do not resolve (HTTP 404) are never recorded as `doi_alt`.
 
 ### Fixed
 - `dider latex extract` honors `\nocite{*}`: every entry of the source bibliography is extracted, as BibTeX would print it. `dider latex preflight` treats such entries as cited (none are reported unused).
 - Audit title comparison ignores the `RETRACTED:` / `RETRACTED ARTICLE:` prefix that registries add to
   retracted works, so they are no longer misclassified as semantic mismatches.
+- `enrich metadata --overwrite` no longer replaces an `@string` macro reference (such as `journal = CJ`) with expanded text.
 
 ## [0.2.38] - 2026-12-02
 
