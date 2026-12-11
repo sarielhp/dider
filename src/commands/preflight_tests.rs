@@ -82,6 +82,12 @@ fn args(paper: &Paper, output: Option<&Path>) -> PreflightArgs {
     }
 }
 
+fn args_without_bib(paper: &Paper, output: Option<&Path>) -> PreflightArgs {
+    let mut cmd = args(paper, output);
+    cmd.bib = None;
+    cmd
+}
+
 fn snapshot(paper: &Paper) -> (String, String, String) {
     (
         std::fs::read_to_string(&paper.tex).unwrap(),
@@ -177,6 +183,144 @@ async fn test_preflight_rejects_embedded_thebibliography() {
     .unwrap();
     let err = run(args(&paper, None)).await.unwrap_err().to_string();
     assert!(err.contains("thebibliography"), "{err}");
+}
+
+#[tokio::test]
+async fn test_preflight_without_bib_uses_declared_bib_under_nocfg() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let _nocfg = crate::config::TestNocfgGuard::set(true);
+    // `paper.tex` declares `\bibliography{refs}` next to `refs.bib`.
+    let paper = write_paper(None);
+
+    let (paths, explicit) = resolve_bib_files(&paper.tex, None).unwrap();
+    assert!(explicit, "a declared bibliography is the paper's own");
+    assert_eq!(paths, vec![paper.bib.canonicalize().unwrap()]);
+    let source = load_source_bibs(&paths).unwrap();
+    let cited =
+        extract::effective_cited_keys(LatexParser::extract_citations(&paper.tex).unwrap(), &source);
+    let citations = check(cited, &source, explicit);
+    assert!(citations.missing.is_empty(), "{:?}", citations.missing);
+    assert_eq!(citations.unused, Some(vec!["gamma".to_string()]));
+
+    // End to end under `--nocfg`: no `-b` and no configuration needed.
+    let out = paper.dir.path().join("submission.bib");
+    run(args_without_bib(&paper, Some(&out))).await.unwrap();
+    let written = std::fs::read_to_string(&out).unwrap();
+    assert!(written.contains("@article{alpha,"), "{written}");
+    assert!(!written.contains("@misc{gamma,"), "{written}");
+}
+
+#[tokio::test]
+async fn test_preflight_without_bib_uses_every_declared_bib() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let _nocfg = crate::config::TestNocfgGuard::set(true);
+    let dir = tempfile::tempdir().unwrap();
+    let tex = dir.path().join("paper.tex");
+    let refs = dir.path().join("refs.bib");
+    let other = dir.path().join("other.bib");
+    std::fs::write(
+        &tex,
+        "\\cite{alpha} \\cite{beta}\n\\bibliography{refs}\n\\addbibresource{other.bib}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &refs,
+        "@misc{alpha, author = {Ann Author}, title = {Alpha Results}, year = {2020}}\n\
+         @misc{refs_unused, author = {Rae Unused}, title = {Refs Unused}, year = {2019}}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &other,
+        "@misc{beta, author = {Bob Writer}, title = {Beta Methods}, year = {2020}}\n\
+         @misc{other_unused, author = {Otto Unused}, title = {Other Unused}, year = {2019}}\n",
+    )
+    .unwrap();
+    let paper = Paper {
+        dir,
+        tex: tex.clone(),
+        bib: refs.clone(),
+    };
+
+    let (paths, explicit) = resolve_bib_files(&tex, None).unwrap();
+    assert!(explicit);
+    assert_eq!(paths.len(), 2, "{paths:?}");
+    let source = load_source_bibs(&paths).unwrap();
+    assert!(source.get("alpha").is_some(), "first declared bib used");
+    assert!(source.get("beta").is_some(), "second declared bib used");
+    let cited =
+        extract::effective_cited_keys(LatexParser::extract_citations(&tex).unwrap(), &source);
+    let citations = check(cited, &source, explicit);
+    assert!(citations.missing.is_empty(), "{:?}", citations.missing);
+    assert_eq!(
+        citations.unused,
+        Some(vec!["refs_unused".to_string(), "other_unused".to_string()])
+    );
+
+    // `-o` must be refused against every declared bib, not just the first.
+    let err = run(args_without_bib(&paper, Some(&other)))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Refusing to overwrite"), "{err}");
+
+    let out = paper.dir.path().join("submission.bib");
+    run(args_without_bib(&paper, Some(&out))).await.unwrap();
+    let written = std::fs::read_to_string(&out).unwrap();
+    assert!(written.contains("@misc{alpha,"), "{written}");
+    assert!(written.contains("@misc{beta,"), "{written}");
+    assert!(!written.contains("refs_unused"), "{written}");
+    assert!(!written.contains("other_unused"), "{written}");
+}
+
+#[tokio::test]
+async fn test_preflight_explicit_bib_wins_over_declared_bib() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let paper = write_paper(None);
+    let explicit_bib = paper.dir.path().join("explicit.bib");
+    std::fs::write(
+        &explicit_bib,
+        "@article{alpha, author = {Ann Author}, title = {Explicit Alpha Title}, \
+         journal = {Journal}, year = {2020}}\n\
+         @inproceedings{beta, author = {Bob Writer}, title = {Beta Methods}, \
+         booktitle = {Proceedings}, year = {2020}}\n",
+    )
+    .unwrap();
+
+    let (paths, explicit) =
+        resolve_bib_files(&paper.tex, Some(explicit_bib.to_string_lossy().to_string())).unwrap();
+    assert!(explicit);
+    assert_eq!(paths, vec![explicit_bib.clone()]);
+
+    let out = paper.dir.path().join("submission.bib");
+    let mut cmd = args_without_bib(&paper, Some(&out));
+    cmd.bib = Some(explicit_bib.to_string_lossy().to_string());
+    run(cmd).await.unwrap();
+    let written = std::fs::read_to_string(&out).unwrap();
+    assert!(written.contains("Explicit Alpha Title"), "{written}");
+    assert!(!written.contains("Alpha Results"), "{written}");
+    assert!(!written.contains("@misc{gamma,"), "{written}");
+}
+
+#[tokio::test]
+async fn test_preflight_without_declared_bib_or_config_keeps_nocfg_error() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let _nocfg = crate::config::TestNocfgGuard::set(true);
+    let paper = write_paper(None);
+    std::fs::write(&paper.tex, "\\cite{alpha}\n").unwrap();
+
+    let err = resolve_bib_files(&paper.tex, None).unwrap_err().to_string();
+    assert!(
+        err.contains("--nocfg ignores main_bib; pass the bibliography with --bib."),
+        "{err}"
+    );
+    let err = run(args_without_bib(&paper, None))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("--nocfg ignores main_bib; pass the bibliography with --bib."),
+        "{err}"
+    );
 }
 
 #[test]

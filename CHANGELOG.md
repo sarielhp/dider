@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- `dider latex preflight <paper.tex>` without `-b` now uses the paper's own bibliography — the existing `.bib` files named by `\bibliography` / `\addbibresource` (following `\input`) — and reports their unused entries, as with an explicit `-b`. Only when the document declares none does it fall back to the configured `main_bib` (the global one, else the project one), so `--nocfg` no longer fails when the paper names its bibliography.
+
 ### Fixed
 - `dider latex fix-keys` no longer suggests `fix-keys-one` for a bibliography where a key moved to another entry; it now says those `\cite` commands must be updated by hand.
 
