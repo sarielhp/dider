@@ -78,6 +78,89 @@ enum RawItem<'a> {
     },
 }
 
+/// Depths beyond which the biblatex crate's own recursion (it expands
+/// macros and copies inherited fields per level) becomes superlinear and
+/// risks exhausting the stack, which aborts the whole process and cannot
+/// be caught. Cyclic graphs are always a risk, at any depth.
+const BIBLATEX_MAX_INHERITANCE_DEPTH: usize = 128;
+const BIBLATEX_MAX_MACRO_DEPTH: usize = 512;
+
+/// True when `edges` contains a cycle, or a chain longer than
+/// `depth_limit` (counted in nodes). Iterative, so very deep graphs are
+/// measured without recursing.
+fn graph_has_cycle_or_too_deep(edges: &[Vec<usize>], depth_limit: usize) -> bool {
+    // 0 = unvisited, 1 = on the current path, 2 = finished.
+    let mut state = vec![0u8; edges.len()];
+    for root in 0..edges.len() {
+        if state[root] != 0 {
+            continue;
+        }
+        state[root] = 1;
+        let mut stack: Vec<(usize, usize, usize)> = vec![(root, 0, 1)];
+        while let Some(&(node, child_idx, depth)) = stack.last() {
+            if child_idx >= edges[node].len() {
+                state[node] = 2;
+                stack.pop();
+                continue;
+            }
+            if let Some(frame) = stack.last_mut() {
+                frame.1 += 1;
+            }
+            let child = edges[node][child_idx];
+            match state[child] {
+                1 => return true,
+                0 => {
+                    if depth + 1 > depth_limit {
+                        return true;
+                    }
+                    state[child] = 1;
+                    stack.push((child, 0, depth + 1));
+                }
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
+/// `crossref`/`xdata` edges between scanned entries, by folded key.
+fn inheritance_edges(entries: &[ScannedEntry]) -> Vec<Vec<usize>> {
+    let mut by_key: HashMap<String, Vec<usize>> = HashMap::new();
+    for (idx, entry) in entries.iter().enumerate() {
+        by_key
+            .entry(entry.raw_key.trim().to_lowercase())
+            .or_default()
+            .push(idx);
+    }
+    let mut edges: Vec<Vec<usize>> = vec![Vec::new(); entries.len()];
+    for (idx, entry) in entries.iter().enumerate() {
+        for field in ["crossref", "xdata"] {
+            if let Some(value) = entry.fields.get(field) {
+                push_value_edges(&mut edges, &by_key, idx, value);
+            }
+        }
+    }
+    edges
+}
+
+fn push_value_edges(
+    edges: &mut [Vec<usize>],
+    by_key: &HashMap<String, Vec<usize>>,
+    idx: usize,
+    value: &str,
+) {
+    for part in value.split(',') {
+        let target = part.trim().trim_matches(|c| c == '{' || c == '"');
+        if let Some(targets) = by_key.get(&target.trim().to_lowercase()) {
+            for &target_idx in targets {
+                if !edges[idx].contains(&target_idx) {
+                    edges[idx].push(target_idx);
+                }
+            }
+        }
+    }
+}
+
 fn is_name_byte(b: u8) -> bool {
     !b.is_ascii_whitespace() && !b"{}()\",=#%@'".contains(&b)
 }
@@ -548,6 +631,48 @@ impl ScanData {
         text.push_str(&placeholders);
         text.push('\n');
         std::borrow::Cow::Owned(text)
+    }
+
+    /// True when handing this source to the biblatex crate could recurse
+    /// without bound (a cycle in `@string` uses, or in `crossref`/`xdata`
+    /// inheritance) or unreasonably deep. The crate expands macros and
+    /// inherits fields recursively, so a cycle overflows the stack and
+    /// aborts the process; callers fall back to the scan validated by the
+    /// nom grammar, which carries the same data.
+    pub(super) fn biblatex_recursion_risk(&self) -> bool {
+        self.macro_recursion_risk() || self.inheritance_recursion_risk()
+    }
+
+    fn macro_recursion_risk(&self) -> bool {
+        let mut index_of: HashMap<String, usize> = HashMap::new();
+        for (name, _) in &self.macros {
+            let folded = name.trim().to_ascii_lowercase();
+            if !index_of.contains_key(&folded) {
+                let idx = index_of.len();
+                index_of.insert(folded, idx);
+            }
+        }
+        let mut edges: Vec<Vec<usize>> = vec![Vec::new(); index_of.len()];
+        for (name, value) in &self.macros {
+            let Some(&idx) = index_of.get(&name.trim().to_ascii_lowercase()) else {
+                continue;
+            };
+            for dep in crate::models::macro_identifiers_in(value) {
+                if let Some(&target) = index_of.get(&dep.to_ascii_lowercase())
+                    && !edges[idx].contains(&target)
+                {
+                    edges[idx].push(target);
+                }
+            }
+        }
+        graph_has_cycle_or_too_deep(&edges, BIBLATEX_MAX_MACRO_DEPTH)
+    }
+
+    fn inheritance_recursion_risk(&self) -> bool {
+        graph_has_cycle_or_too_deep(
+            &inheritance_edges(&self.entries),
+            BIBLATEX_MAX_INHERITANCE_DEPTH,
+        )
     }
 
     pub(super) fn into_database(self) -> anyhow::Result<BibDatabase> {

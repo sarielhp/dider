@@ -55,6 +55,31 @@ pub(crate) async fn run_legacy(
     let keys = effective_cited_keys(LatexParser::extract_citations(tex_path)?, &main_bib);
 
     let (mut extracted_bib, missing) = collect_cited_entries(&keys, &main_bib);
+    // Say when a cited key only resolved through a former-key comment or
+    // a case difference, so the rename does not pass unnoticed.
+    let main_map = main_bib.key_map();
+    for key in &keys {
+        if let Some(&entry) = main_map.get(key.as_str())
+            && entry.key != *key
+        {
+            let via_former = entry
+                .former_keys
+                .iter()
+                .any(|former| former.trim().to_lowercase() == key.trim().to_lowercase());
+            let note = if via_former {
+                format!(
+                    "Citation key '{key}' resolved via former-key comment to '{}.'",
+                    entry.key
+                )
+            } else {
+                format!(
+                    "Citation key '{key}' matches entry '{}' (keys are case-insensitive).",
+                    entry.key
+                )
+            };
+            eprintln!("{}", crate::ui::warning(&note));
+        }
+    }
     for key in &missing {
         eprintln!(
             "{}",
@@ -68,6 +93,11 @@ pub(crate) async fn run_legacy(
         auto_enrich_missing_entries(&mut extracted_bib, &config).await;
     }
     extracted_bib.macros = extracted_bib.required_macros(&main_bib.macros);
+    // The formatter writes venue literals matching the shortcuts registry
+    // as bare macro names; pull those definitions (transitively) in too,
+    // so the extracted file stays self-contained.
+    let shortcuts = crate::shortcut_registry::ShortcutRegistry::load(None);
+    extracted_bib.resolve_macros_from_shortcuts(&shortcuts, Some(&main_bib));
 
     let formatted = formatter::format_bibliography(&extracted_bib);
     crate::fs_utils::backup_before_rewrite(&out_path, formatted.as_bytes())?;

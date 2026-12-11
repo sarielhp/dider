@@ -196,6 +196,10 @@ pub(crate) fn check(cited: Vec<String>, source: &BibDatabase, explicit_bib: bool
 pub(crate) fn extract_minimal(cited: &[String], source: &BibDatabase) -> BibDatabase {
     let (mut db, _missing) = extract::collect_cited_entries(cited, source);
     db.macros = db.required_macros(&source.macros);
+    // As in `latex extract`: definitions behind shortcut-canonicalized
+    // venue macros belong in the minimal file too.
+    let shortcuts = crate::shortcut_registry::ShortcutRegistry::load(None);
+    db.resolve_macros_from_shortcuts(&shortcuts, Some(source));
     db
 }
 

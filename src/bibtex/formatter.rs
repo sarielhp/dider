@@ -71,8 +71,12 @@ pub fn format_bibliography(bib: &BibDatabase) -> String {
 pub fn format_bibliography_with_options(bib: &BibDatabase, prune_junk_fields: bool) -> String {
     let mut parts = Vec::new();
     format_comments(&bib.comments, &mut parts);
+    // Definitions come before every use: entries and `@preamble`
+    // concatenations alike, with each `@string` after the macros its
+    // value references, as BibTeX reads them top to bottom.
+    let ordered_macros = crate::models::order_macro_definitions(&bib.macros);
+    format_macros(&ordered_macros, &mut parts);
     format_preambles(&bib.preambles, &mut parts);
-    format_macros(&bib.macros, &mut parts);
 
     let shortcuts = crate::shortcut_registry::ShortcutRegistry::load(None);
 
@@ -572,3 +576,7 @@ fn wrap_field_value(field_name: &str, prefix: &str, val_str: &str, comma: &str) 
 #[cfg(test)]
 #[path = "formatter_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "formatter_bug_hunt_tests.rs"]
+mod bug_hunt_tests;

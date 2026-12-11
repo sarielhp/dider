@@ -67,6 +67,14 @@ impl BibParser for BiblatexAdapter {
         if nom_bibtex::Bibtex::raw_parse(&nom_input).is_err() {
             return NomAdapter::parse(content);
         }
+        // The biblatex crate recurses over macro uses and crossref/xdata
+        // inheritance: a cycle there overflows the stack and aborts the
+        // process, and a deep chain costs superlinearly. The scan (already
+        // validated by the nom grammar above) carries the same data, so
+        // skip the crate's validation for such graphs instead of dying.
+        if scan.biblatex_recursion_risk() {
+            return scan.into_database();
+        }
         if let Err(e) = Bibliography::parse(&scan.biblatex_input(content)) {
             // The nom fallback keeps every copy and reports each duplicate key.
             if let ParseErrorKind::DuplicateKey(_) = e.kind {
@@ -189,3 +197,7 @@ impl BibParser for NomAdapter {
 #[cfg(test)]
 #[path = "engines_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "engines_bug_hunt_tests.rs"]
+mod bug_hunt_tests;

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 const REFERENCE_FIELDS: &[&str] = &["crossref", "xref", "xdata", "related", "entryset"];
 
@@ -57,6 +57,86 @@ pub fn macro_identifiers_in(value: &str) -> Vec<String> {
     idents
 }
 
+/// Case folding for citation keys: BibTeX ignores case, and dider keys may
+/// be non-ASCII (`MÜLLER20` collides with `müller20`), matching
+/// `cleanup::fold_key`.
+fn fold_key(key: &str) -> String {
+    key.trim().to_lowercase()
+}
+
+/// Strips one layer of wrapping braces or quotes (plus surrounding
+/// whitespace) from a referenced key, in case a value reached the model
+/// still delimited (`{parent}`, `"parent"`).
+fn strip_key_delimiters(part: &str) -> &str {
+    let mut stripped = part.trim();
+    while stripped.len() >= 2
+        && ((stripped.starts_with('{') && stripped.ends_with('}'))
+            || (stripped.starts_with('"') && stripped.ends_with('"')))
+    {
+        stripped = stripped[1..stripped.len() - 1].trim();
+    }
+    stripped
+}
+
+/// Orders `@string` definitions so each comes after every (distinct) macro
+/// its value uses, as BibTeX reads them top to bottom. Ties keep the
+/// earliest definition first, matching `cleanup::order_macros`; names in a
+/// dependency cycle stay in their original relative order at the end (the
+/// linter reports those). A name repeated with several definitions is
+/// "emitted" at its first definition, so a macro defined between two
+/// redefinitions keeps the value it originally saw first.
+pub(crate) fn order_macro_definitions(macros: &[(String, String)]) -> Vec<(String, String)> {
+    let mut defined: HashSet<String> = HashSet::new();
+    for (name, _) in macros {
+        defined.insert(name.to_ascii_lowercase());
+    }
+    let mut dependents: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut remaining: Vec<usize> = Vec::with_capacity(macros.len());
+    let mut ready: BTreeSet<usize> = BTreeSet::new();
+    for (idx, (name, value)) in macros.iter().enumerate() {
+        let own = name.to_ascii_lowercase();
+        let mut deps: Vec<String> = Vec::new();
+        for dep in macro_identifiers_in(value) {
+            let dep = dep.to_ascii_lowercase();
+            if dep != own && defined.contains(&dep) && !deps.contains(&dep) {
+                deps.push(dep);
+            }
+        }
+        if deps.is_empty() {
+            ready.insert(idx);
+        }
+        remaining.push(deps.len());
+        for dep in deps {
+            dependents.entry(dep).or_default().push(idx);
+        }
+    }
+    let mut emitted_names: HashSet<String> = HashSet::new();
+    let mut emitted = vec![false; macros.len()];
+    let mut order: Vec<usize> = Vec::with_capacity(macros.len());
+    while let Some(&idx) = ready.iter().next() {
+        ready.remove(&idx);
+        emitted[idx] = true;
+        order.push(idx);
+        let name = macros[idx].0.to_ascii_lowercase();
+        if emitted_names.insert(name.clone())
+            && let Some(waiting) = dependents.get(&name)
+        {
+            for &waiting_idx in waiting {
+                remaining[waiting_idx] -= 1;
+                if remaining[waiting_idx] == 0 {
+                    ready.insert(waiting_idx);
+                }
+            }
+        }
+    }
+    for (idx, done) in emitted.iter().enumerate() {
+        if !done {
+            order.push(idx);
+        }
+    }
+    order.into_iter().map(|idx| macros[idx].clone()).collect()
+}
+
 impl BibEntry {
     /// Sets a field whose value is a raw macro reference such as `DCG` or
     /// `LNCS # " 1234"`; the formatter emits it verbatim instead of bracing it.
@@ -80,7 +160,7 @@ impl BibEntry {
             .iter()
             .filter_map(|field| self.fields.get(*field))
             .flat_map(|value| value.split(','))
-            .map(str::trim)
+            .map(strip_key_delimiters)
             .filter(|key| !key.is_empty())
             .map(str::to_owned)
             .collect()
@@ -219,6 +299,32 @@ impl BibEntry {
     }
 }
 
+/// Lookup by citation key as BibTeX resolves one: case-insensitively
+/// (see [`BibDatabase::key_map`]), so `get`/`contains_key` fold the
+/// probed key the same way the map was built.
+#[derive(Debug, Default)]
+pub struct KeyMap<'a> {
+    by_key: HashMap<String, &'a BibEntry>,
+}
+
+impl<'a> KeyMap<'a> {
+    pub fn get(&self, key: &str) -> Option<&&'a BibEntry> {
+        self.by_key.get(&fold_key(key))
+    }
+
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.by_key.contains_key(&fold_key(key))
+    }
+
+    pub fn len(&self) -> usize {
+        self.by_key.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_key.is_empty()
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct BibDatabase {
     pub entries: Vec<BibEntry>,
@@ -257,8 +363,24 @@ impl BibDatabase {
     pub fn key_set(&self) -> std::collections::HashSet<&str> {
         self.entries.iter().map(|e| e.key.as_str()).collect()
     }
-    pub fn key_map(&self) -> std::collections::HashMap<&str, &BibEntry> {
-        self.entries.iter().map(|e| (e.key.as_str(), e)).collect()
+    /// Every entry by the keys BibTeX would resolve to it: its own key
+    /// (case-insensitively folded, first entry wins where keys collide —
+    /// BibTeX cites the first of duplicates), plus each of its former keys
+    /// (`% former-key:` comments, and the `ids` aliases the parser folds
+    /// into `former_keys`) where no real key or earlier former key already
+    /// claims the folded name. Callers that need the canonical key read
+    /// `entry.key` from the result.
+    pub fn key_map(&self) -> KeyMap<'_> {
+        let mut by_key: HashMap<String, &BibEntry> = HashMap::with_capacity(self.entries.len());
+        for entry in &self.entries {
+            by_key.entry(fold_key(&entry.key)).or_insert(entry);
+        }
+        for entry in &self.entries {
+            for former in &entry.former_keys {
+                by_key.entry(fold_key(former)).or_insert(entry);
+            }
+        }
+        KeyMap { by_key }
     }
 
     pub fn undefined_macros(
@@ -301,23 +423,40 @@ impl BibDatabase {
     }
 
     /// Selects, from `candidates`, the macro definitions this database's
-    /// entries actually need: every macro referenced by an entry field plus,
-    /// transitively, every macro referenced inside a selected macro's value.
-    /// Source order and duplicate definitions of a needed name are preserved.
+    /// entries and preambles actually need: every macro referenced by an
+    /// entry field or a `@preamble` concatenation, plus, transitively,
+    /// every macro referenced inside a selected macro's value. Duplicate
+    /// definitions of a needed name are all kept, and the result is ordered
+    /// so each definition comes after every macro it uses (see
+    /// [`order_macro_definitions`]). Runs in time linear in the candidates
+    /// plus the selected definitions' values: names index the candidates
+    /// once instead of being rescanned per needed macro.
     pub fn required_macros(&self, candidates: &[(String, String)]) -> Vec<(String, String)> {
-        let mut needed: std::collections::HashSet<String> = self
+        let mut needed: HashSet<String> = self
             .entries
             .iter()
             .flat_map(|e| e.referenced_macros())
             .map(|m| m.to_ascii_uppercase())
             .collect();
+        for preamble in &self.preambles {
+            for ident in macro_identifiers_in(preamble) {
+                needed.insert(ident.to_ascii_uppercase());
+            }
+        }
+        let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+        for (idx, (name, _)) in candidates.iter().enumerate() {
+            by_name
+                .entry(name.to_ascii_uppercase())
+                .or_default()
+                .push(idx);
+        }
         let mut pending: Vec<String> = needed.iter().cloned().collect();
         while let Some(name) = pending.pop() {
-            for (k, v) in candidates {
-                if !k.eq_ignore_ascii_case(&name) {
-                    continue;
-                }
-                for dep in macro_identifiers_in(v) {
+            let Some(indices) = by_name.get(&name) else {
+                continue;
+            };
+            for &idx in indices {
+                for dep in macro_identifiers_in(&candidates[idx].1) {
                     let upper = dep.to_ascii_uppercase();
                     if needed.insert(upper.clone()) {
                         pending.push(upper);
@@ -325,11 +464,12 @@ impl BibDatabase {
                 }
             }
         }
-        candidates
+        let selected: Vec<(String, String)> = candidates
             .iter()
             .filter(|(k, _)| needed.contains(&k.to_ascii_uppercase()))
             .cloned()
-            .collect()
+            .collect();
+        order_macro_definitions(&selected)
     }
 
     pub fn resolve_macros_from_shortcuts(
@@ -579,3 +719,7 @@ mod tests {
         assert!(db.undefined_macros(None).is_empty());
     }
 }
+
+#[cfg(test)]
+#[path = "models_bug_hunt_tests.rs"]
+mod bug_hunt_tests;

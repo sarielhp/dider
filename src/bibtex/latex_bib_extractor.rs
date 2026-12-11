@@ -710,3 +710,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "latex_extract_bug_hunt_tests.rs"]
+mod bug_hunt_tests;

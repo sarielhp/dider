@@ -39,13 +39,21 @@ pub(crate) fn dependency_keys(
             required.push(key);
             continue;
         }
-        if !seen.insert(key.clone()) {
-            continue;
-        }
-        pending.push((key.clone(), true));
-        if let Some(entry) = target_map
+        // Resolve case differences and former keys to the entry's own key,
+        // so citing both spellings yields the entry once, under its
+        // current key (the maps fold keys and know former keys).
+        let canonical = target_map
             .get(key.as_str())
             .or_else(|| source_map.get(key.as_str()))
+            .map(|entry| entry.key.clone())
+            .unwrap_or_else(|| key.clone());
+        if !seen.insert(canonical.clone()) {
+            continue;
+        }
+        pending.push((canonical.clone(), true));
+        if let Some(entry) = target_map
+            .get(canonical.as_str())
+            .or_else(|| source_map.get(canonical.as_str()))
         {
             pending.extend(entry.referenced_keys().into_iter().map(|key| (key, false)));
         }
@@ -95,9 +103,11 @@ pub(crate) fn sync_keys_to_db(
 /// reference and that it does not already define. Macros already present in
 /// the target are never removed or overridden.
 pub(crate) fn sync_macros_and_preambles(source_db: &BibDatabase, target_db: &mut BibDatabase) {
+    // Preambles first: macros they reference are then part of the
+    // required set computed below.
+    sync_preambles(source_db, target_db);
     let required = target_db.required_macros(&source_db.macros);
     push_undefined_macros(required, target_db);
-    sync_preambles(source_db, target_db);
 }
 
 /// Merges every header (all macros and preambles) of a source bibliography
