@@ -12,8 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `dider bibfile import <file.ris|file.json>`: converts RIS and CSL-JSON records (publisher, Zotero, Mendeley, Crossref exports) to BibTeX with SPECS.md keys, LaTeX-safe text, month macros, and venue shortcuts, and appends them like `bibfile add` (to `-f`, `main_bib`, or stdout). Records already in the target (same DOI or title) are skipped; a distinct work with a taken key gets a collision suffix. The format is detected from the content.
 - `dider bibfile export <file.bib> --format ris|csl-json [-o FILE]`: writes a bibliography as RIS or CSL-JSON with `@string` macros expanded (file, then shortcuts, then month names), crossref fields inherited, LaTeX converted to Unicode, names split into family/given, and case-protected title text kept as CSL `nocase` spans.
 
+### Fixed
+
+- `@string` definitions keep the padding inside their braces (`@string{pre = {Proc. }}` was rewritten as `{Proc.}` by every command that rewrites the file), so concatenations such as `pre # SODA` keep their space, in the file and in exports.
+
 ### Changed
 
+- `dider bibfile import` writes LaTeX-safe text: `^`, `~` and a lone `\` become text commands, an unpaired `$` is escaped, and RIS `N1` notes are imported. `dider bibfile export` keeps `howpublished`, turns an arXiv `eprint` into its URL, and keeps math with sub- or superscripts as TeX so a round trip restores it.
 - `dider bibfile -h` omits the one-line description (still shown by `dider -h` and `dider bibfile -H`) to keep the short help within 21 lines with thirteen subcommands.
 
 ## [0.2.38] - 2026-12-02

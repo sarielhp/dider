@@ -137,6 +137,7 @@ fn record_to_work(record: &[(String, String)]) -> Work {
         (ADDRESS, &["CY", "PP"][..]),
         (ABSTRACT, &["AB", "N2"][..]),
         (EDITION, &["ET"][..]),
+        (NOTE, &["N1"][..]),
     ];
     for (name, tags) in simple {
         work.set(name, first(tags).unwrap_or_default(), false);

@@ -611,7 +611,13 @@ fn macro_value(pieces: &[Piece]) -> String {
     let [piece] = pieces else {
         return pieces_source(pieces);
     };
-    let text = piece.literal();
+    // A braced definition keeps its padding: `{Proc. }` concatenated with
+    // `#` must still read `Proc. ...`, and the file must keep its text.
+    let text = if piece.kind == PieceKind::Braced {
+        piece.text
+    } else {
+        piece.literal()
+    };
     let quoted = text.len() >= 2 && text.starts_with('"') && text.ends_with('"');
     if !piece.is_name() && (is_one_braced_group(text) || text.contains('#') || quoted) {
         format!("{{{text}}}")

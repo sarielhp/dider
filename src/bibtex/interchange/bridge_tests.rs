@@ -180,3 +180,68 @@ fn import_maps_containers_publishers_and_months_by_kind() {
         "ETH Z{\\\"u}rich"
     );
 }
+
+#[test]
+fn export_keeps_padding_of_concatenated_macros() {
+    let src = "@string{pre = {Proc. }}\n@string{q = \"Quo \"}\n\
+               @string{xx = pre # \"Foo \" # {Bar}}\n\
+               @proceedings{soda01, title = {T}, booktitle = xx, series = q # {Bar}, year = 2001}";
+    for engine in [Engine::Nom, Engine::Biblatex] {
+        let db = engine.parse(src).unwrap();
+        let works = export(&db, false);
+        assert_eq!(works[0].get(CONTAINER), Some("Proc. Foo Bar"), "{engine:?}");
+        assert_eq!(works[0].get(SERIES), Some("Quo Bar"), "{engine:?}");
+    }
+}
+
+#[test]
+fn export_keeps_howpublished_and_arxiv_eprints() {
+    let src = "@misc{arx, author = {Doe, Jane}, title = {T}, year = 2020,\n\
+               howpublished = {arXiv preprint arXiv:2001.00001},\n\
+               eprint = {2001.00001}, archiveprefix = {arXiv}}";
+    let db = Engine::Nom.parse(src).unwrap();
+    let works = export(&db, false);
+    assert_eq!(
+        works[0].get(CONTAINER),
+        Some("arXiv preprint arXiv:2001.00001")
+    );
+    assert_eq!(works[0].get(URL), Some("https://arxiv.org/abs/2001.00001"));
+    for format in [Format::Ris, Format::CslJson] {
+        let text = format.write(&works).unwrap();
+        let back = work_to_entry(&format.parse(&text).unwrap()[0]);
+        assert_eq!(
+            back.fields["howpublished"], "arXiv preprint arXiv:2001.00001",
+            "{format:?}"
+        );
+        assert_eq!(back.fields["url"], "https://arxiv.org/abs/2001.00001");
+    }
+}
+
+#[test]
+fn notes_survive_a_ris_round_trip() {
+    let src = "@misc{c-d-99, author = {Doe, Um}, title = {T}, year = 1999,\n\
+               note = {50\\% off \\& ~more---really}}";
+    let db = Engine::Nom.parse(src).unwrap();
+    let text = Format::Ris.write(&export(&db, false)).unwrap();
+    assert!(text.contains("N1  - 50% off & more\u{2014}really"));
+    let back = work_to_entry(&ris::parse(&text)[0]);
+    assert_eq!(back.fields["note"], "50\\% off \\& more---really");
+}
+
+#[test]
+fn math_with_scripts_survives_a_round_trip_as_latex() {
+    let src = "@article{k, author = {Doe, Jane}, year = 2001,\n\
+               title = {On $O(n^2)$ Triangulations in $\\mathbb{R}^d$}}";
+    let db = Engine::Nom.parse(src).unwrap();
+    let works = export(&db, false);
+    assert_eq!(
+        works[0].get(TITLE),
+        Some("On $O(n^2)$ Triangulations in $\\mathbb{R}^d$")
+    );
+    let text = Format::Ris.write(&works).unwrap();
+    let back = work_to_entry(&ris::parse(&text)[0]);
+    assert_eq!(
+        back.fields["title"],
+        "On {$O(n^2)$} Triangulations in {$\\mathbb{R}^d$}"
+    );
+}

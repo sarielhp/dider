@@ -56,6 +56,13 @@ const MATH_OPERATORS: &[&str] = &[
     "dim", "gcd", "Pr",
 ];
 
+/// Text-mode commands for characters LaTeX reserves, as `to_latex` writes them.
+const TEXT_SYMBOLS: &[(&str, char)] = &[
+    ("textasciicircum", '^'),
+    ("textasciitilde", '~'),
+    ("textbackslash", '\\'),
+];
+
 /// Single-letter accent commands (`\H{o}`, `\v c`).
 const LETTER_ACCENTS: &[char] = &['H', 'v', 'c', 'd', 'b', 'k', 'u', 'r'];
 
@@ -189,7 +196,9 @@ impl<'a> Decoder<'a> {
         {
             return end;
         }
-        if let Some(text) = special_to_unicode(&format!("{{\\{name}}}")) {
+        if let Some((_, symbol)) = TEXT_SYMBOLS.iter().find(|(n, _)| *n == name) {
+            self.out.push(*symbol);
+        } else if let Some(text) = special_to_unicode(&format!("{{\\{name}}}")) {
             self.out.push_str(&text);
         } else if let Some(symbol) = math_command_to_unicode(&format!("\\{name}")) {
             self.out.push(symbol);
@@ -277,8 +286,12 @@ fn math_len(s: &str) -> Option<usize> {
 }
 
 /// Unicode text of simple math (`\alpha`, `\le`, `n \log n`); `None` when a
-/// command has no Unicode form, so the caller keeps the TeX source.
+/// command has no Unicode form or the math has sub- or superscripts, so the
+/// caller keeps the TeX source (`R^d` in plain text would lose the math).
 fn decode_math(body: &str) -> Option<String> {
+    if body.contains(['^', '_']) {
+        return None;
+    }
     let mut out = String::new();
     let mut chars = body.char_indices().peekable();
     while let Some((j, c)) = chars.next() {
@@ -316,25 +329,80 @@ fn collapse_whitespace(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// LaTeX form of an imported text value: whitespace collapsed, `&`, `%`,
-/// `#` and `_` escaped, unbalanced braces dropped, and Unicode converted
-/// with the shared tables. Balanced braces are kept as case protection.
+/// LaTeX form of an imported text value: whitespace collapsed, unbalanced
+/// braces dropped, special characters escaped (see [`escape_specials`]),
+/// and Unicode converted with the shared tables. Balanced braces are kept
+/// as case protection.
 pub fn to_latex(text: &str) -> String {
-    let mut escaped = String::with_capacity(text.len() + 8);
-    let mut prev = None;
-    for c in text.chars() {
-        if matches!(c, '&' | '%' | '#' | '_') && prev != Some('\\') {
-            escaped.push('\\');
-        }
-        escaped.push(c);
-        prev = Some(c);
-    }
-    let balanced = if braces_balanced(&escaped) {
-        escaped
+    let balanced = if braces_balanced(text) {
+        text.to_string()
     } else {
-        escaped.replace(['{', '}'], "")
+        drop_unescaped_braces(text)
     };
-    convert_value(&collapse_whitespace(&balanced)).0
+    convert_value(&escape_specials(&collapse_whitespace(&balanced))).0
+}
+
+/// Escapes what LaTeX reads specially in text. `$...$` stays math when the
+/// value has an even number of unescaped `$` (and no `$$`); otherwise each
+/// `$` is a literal `\$`. Outside math, `_`, `^` and `~` become text
+/// characters; `&`, `%` and `#` are escaped everywhere. An escape that is
+/// already there (`\&`, `\$`) and commands (`\alpha`) are kept; a backslash
+/// before whitespace or at the end is literal: `\textbackslash{}`.
+fn escape_specials(text: &str) -> String {
+    let math_ok = unescaped_dollars(text).is_multiple_of(2) && !text.contains("$$");
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut in_math = false;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some(next) if !next.is_whitespace() => {
+                    out.push('\\');
+                    out.push(next);
+                }
+                next => {
+                    out.push_str("\\textbackslash{}");
+                    out.extend(next);
+                }
+            },
+            '$' if math_ok => {
+                in_math = !in_math;
+                out.push('$');
+            }
+            '$' | '&' | '%' | '#' => {
+                out.push('\\');
+                out.push(c);
+            }
+            '_' if !in_math => out.push_str("\\_"),
+            '^' if !in_math => out.push_str("\\textasciicircum{}"),
+            '~' if !in_math => out.push_str("\\textasciitilde{}"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+/// Number of `$` not escaped by a backslash.
+fn unescaped_dollars(s: &str) -> usize {
+    let (mut n, mut escaped) = (0, false);
+    for c in s.chars() {
+        n += usize::from(c == '$' && !escaped);
+        escaped = c == '\\' && !escaped;
+    }
+    n
+}
+
+/// `s` without its unescaped `{` and `}`.
+fn drop_unescaped_braces(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut escaped = false;
+    for c in s.chars() {
+        if escaped || !matches!(c, '{' | '}') {
+            out.push(c);
+        }
+        escaped = c == '\\' && !escaped;
+    }
+    out
 }
 
 fn braces_balanced(s: &str) -> bool {
@@ -433,5 +501,31 @@ mod tests {
         assert_eq!(to_latex("{NP} is } hard {"), "NP is hard");
         assert_eq!(to_latex("On {NP}-hard"), "On {NP}-hard");
         assert_eq!(to_latex("Gödel"), "G{\\\"o}del");
+    }
+
+    #[test]
+    fn encode_makes_reserved_characters_latex_safe() {
+        assert_eq!(
+            to_latex("An O(n^2) bound for x_i with $5 cost #1 ~tilde \\ backslash {brace"),
+            "An O(n\\textasciicircum{}2) bound for x\\_i with \\$5 cost \\#1 \
+             \\textasciitilde{}tilde \\textbackslash{} backslash brace"
+        );
+        assert_eq!(to_latex("ends in \\"), "ends in \\textbackslash{}");
+        assert_eq!(to_latex("x\\{y"), "x\\{y");
+        assert_eq!(to_latex("{a \\} b"), "a \\} b");
+        // Balanced math is kept as math, scripts and all.
+        assert_eq!(to_latex("in $R^d$ for x_i"), "in {$R^d$} for x\\_i");
+        assert_eq!(to_latex("$5 and $10"), "{$5 and $}10");
+        assert_eq!(to_latex("$$x$$"), "\\$\\$x\\$\\$");
+        for text in ["x^2 ~ y", "a \\ b", "cost: $5", "x_i^2"] {
+            assert_eq!(to_unicode(&to_latex(text)), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn math_with_scripts_keeps_its_tex_source() {
+        assert_eq!(to_unicode("$O(n^2)$ time"), "$O(n^2)$ time");
+        assert_eq!(to_unicode("$x_i$"), "$x_i$");
+        assert_eq!(to_unicode("\\textasciitilde{}x"), "~x");
     }
 }

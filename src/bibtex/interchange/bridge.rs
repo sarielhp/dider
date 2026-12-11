@@ -117,14 +117,13 @@ impl<'a> ExportContext<'a> {
     }
 
     /// The text of a macro's stored value (see `parser::macro_value`).
+    /// A delimited value keeps its inner whitespace, as in BibTeX, so
+    /// `@string{pre = {Proc. }}` concatenates as `Proc. ...`.
     fn macro_text(&self, value: &str, depth: usize) -> String {
         if value.contains('#') {
             return self.expand(value, depth);
         }
-        strip_delimiters(value.trim())
-            .unwrap_or(value)
-            .trim()
-            .to_string()
+        strip_delimiters(value.trim()).unwrap_or(value).to_string()
     }
 
     /// The last definition of `name` in the file (BibTeX names are
@@ -232,16 +231,33 @@ pub fn entry_to_work(entry: &BibEntry, ctx: &ExportContext) -> Work {
     if let Some(doi) = ctx.value(entry, "doi") {
         work.set(DOI, &crate::matcher::Matcher::clean_doi(&doi), true);
     }
-    if let Some(url) = ctx.value(entry, "url") {
+    if let Some(url) = ctx.value(entry, "url").or_else(|| arxiv_url(entry, ctx)) {
         work.set(URL, &url, true);
     }
     set_date(&mut work, entry, ctx);
     work
 }
 
+/// The abstract page of an arXiv `eprint`, which neither RIS nor CSL-JSON
+/// can carry otherwise.
+fn arxiv_url(entry: &BibEntry, ctx: &ExportContext) -> Option<String> {
+    let archive = ctx
+        .value(entry, "archiveprefix")
+        .or_else(|| ctx.value(entry, "eprinttype"))?;
+    if !archive.eq_ignore_ascii_case("arxiv") {
+        return None;
+    }
+    let eprint = ctx.value(entry, "eprint")?;
+    let id = eprint.trim_start_matches("arXiv:").trim();
+    (!id.is_empty()).then(|| format!("https://arxiv.org/abs/{id}"))
+}
+
 /// Work fields and the BibTeX fields that supply them, in priority order.
 const TEXT_SOURCES: &[(&str, &[&str])] = &[
-    (CONTAINER, &["journal", "journaltitle", "booktitle"]),
+    (
+        CONTAINER,
+        &["journal", "journaltitle", "booktitle", "howpublished"],
+    ),
     (SERIES, &["series"]),
     (VOLUME, &["volume"]),
     (NUMBER, &["number", "issue"]),
