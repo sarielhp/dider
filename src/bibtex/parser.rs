@@ -392,6 +392,9 @@ fn is_name_byte(b: u8) -> bool {
     !b.is_ascii_whitespace() && !b"{}()\",=#%@'".contains(&b)
 }
 
+/// Source spans parallel to the scanned items (`(0, 0)` for free text).
+type ItemSpans = Vec<(usize, usize)>;
+
 /// Byte-level scanner over BibTeX source following nom-bibtex's grammar,
 /// but keeping the exact text (and position) of every value piece.
 struct Scanner<'a> {
@@ -486,17 +489,27 @@ impl<'a> Scanner<'a> {
         Some(RawField { name, pieces })
     }
 
-    fn items(&mut self) -> Option<Vec<RawItem<'a>>> {
+    fn items(&mut self) -> Option<(Vec<RawItem<'a>>, ItemSpans)> {
         let mut items = Vec::new();
+        let mut spans = Vec::new();
         loop {
             let rest = &self.src[self.pos..];
             let Some(at) = self.next_item_start(rest) else {
                 push_text_item(&mut items, rest);
-                return Some(items);
+                if spans.len() < items.len() {
+                    spans.push((0, 0));
+                }
+                return Some((items, spans));
             };
             push_text_item(&mut items, &rest[..at]);
+            if spans.len() < items.len() {
+                spans.push((0, 0));
+            }
+            let item_start = self.pos + at;
             self.pos += at + 1;
-            items.push(self.item()?);
+            let item = self.item()?;
+            spans.push((item_start, self.pos));
+            items.push(item);
         }
     }
 
@@ -643,6 +656,13 @@ fn preamble_text(pieces: &[Piece]) -> String {
     piece.literal().trim().to_string()
 }
 
+/// True when the biblatex crate can validate this preamble as written: a
+/// single quoted piece whose text has no quote character at all (its
+/// preamble parser stops at the first quote, even inside braces).
+fn preamble_biblatex_safe(pieces: &[Piece]) -> bool {
+    matches!(pieces, [piece] if piece.kind == PieceKind::Quoted && !piece.text.contains('"'))
+}
+
 /// One entry occurrence as written in the source.
 struct ScannedEntry {
     raw_key: String,
@@ -690,6 +710,9 @@ impl ScannedEntry {
 struct ScanData {
     macros: Vec<(String, String)>,
     preambles: Vec<String>,
+    /// Source spans of `@preamble` items the biblatex crate cannot
+    /// validate as written (see `biblatex_input`).
+    preamble_spans: Vec<(usize, usize)>,
     comments: Vec<String>,
     entries: Vec<ScannedEntry>,
     /// Every macro name referenced by an entry, macro or preamble.
@@ -707,7 +730,7 @@ fn scan_source(content: &str) -> Option<ScanData> {
         pos: 0,
         commented_ats: Vec::new(),
     };
-    let items = scanner.items()?;
+    let (items, spans) = scanner.items()?;
     let mut data = ScanData {
         commented_ats: scanner.commented_ats,
         ..ScanData::default()
@@ -724,6 +747,9 @@ fn scan_source(content: &str) -> Option<ScanData> {
                 push_comment_blob(&mut data.comments, body, false, false);
             }
             RawItem::Preamble(pieces) => {
+                if !preamble_biblatex_safe(pieces) {
+                    data.preamble_spans.push(spans[i]);
+                }
                 data.note_references(pieces);
                 let text = preamble_text(pieces);
                 if !text.is_empty() {
@@ -804,19 +830,33 @@ impl ScanData {
     /// and nom accept, so a placeholder definition is appended for every
     /// referenced name without an exact definition. Placeholders exist only
     /// in this validation input and are never part of the parsed data.
+    /// The biblatex crate also accepts only a single quoted `@preamble`
+    /// piece, so other preamble forms (braced pieces, concatenations) are
+    /// replaced by a quoted placeholder here; their syntax is already
+    /// validated by the scan and the nom grammar.
     fn biblatex_input<'c>(&self, content: &'c str) -> std::borrow::Cow<'c, str> {
         let defined: std::collections::HashSet<&str> =
             self.macros.iter().map(|(k, _)| k.as_str()).collect();
-        let mut text = String::new();
+        let mut placeholders = String::new();
         for name in &self.references {
             if !defined.contains(name.as_str()) {
-                text.push_str(&format!("\n@string{{{name} = {{}}}}"));
+                placeholders.push_str(&format!("\n@string{{{name} = {{}}}}"));
             }
         }
-        if text.is_empty() {
+        if self.preamble_spans.is_empty() && placeholders.is_empty() {
             return std::borrow::Cow::Borrowed(content);
         }
-        std::borrow::Cow::Owned(format!("{content}\n{text}\n"))
+        let mut text = String::with_capacity(content.len() + placeholders.len());
+        let mut pos = 0;
+        for &(start, end) in &self.preamble_spans {
+            text.push_str(&content[pos..start]);
+            text.push_str("@preamble{\"validated\"}");
+            pos = end;
+        }
+        text.push_str(&content[pos..]);
+        text.push_str(&placeholders);
+        text.push('\n');
+        std::borrow::Cow::Owned(text)
     }
 
     fn into_database(self) -> anyhow::Result<BibDatabase> {
@@ -923,7 +963,10 @@ impl NomAdapter {
 impl BibParser for NomAdapter {
     /// nom-bibtex validates the syntax; the data comes from the exact source
     /// scan, which keeps every macro reference, concatenation piece and
-    /// comment verbatim and per entry occurrence.
+    /// comment verbatim and per entry occurrence. With a successful scan
+    /// the raw (unexpanded) grammar validates: the expanding parse would
+    /// reject undefined or differently-cased macro references (e.g. in
+    /// `@preamble` values) that the scan preserves verbatim.
     fn parse(content: &str) -> anyhow::Result<BibDatabase> {
         use nom_bibtex::Bibtex;
         let scan = scan_source(content);
@@ -931,11 +974,16 @@ impl BibParser for NomAdapter {
             Some(scan) => scan.nom_input(content),
             None => std::borrow::Cow::Borrowed(content),
         };
-        let bib =
-            Bibtex::parse(&nom_input).map_err(|e| anyhow::anyhow!("NomBibtex Error: {}", e))?;
+        if scan.is_some() {
+            Bibtex::raw_parse(&nom_input).map_err(|e| anyhow::anyhow!("NomBibtex Error: {}", e))?;
+        }
         match scan {
             Some(scan) => scan.into_database(),
-            None => Self::parse_engine_data(content, &bib),
+            None => {
+                let bib = Bibtex::parse(&nom_input)
+                    .map_err(|e| anyhow::anyhow!("NomBibtex Error: {}", e))?;
+                Self::parse_engine_data(content, &bib)
+            }
         }
     }
 }

@@ -493,7 +493,8 @@ fn format_field_value_opts(
     } else if matches!(
         crate::alt_fields::formatting_base(&field_name.to_ascii_lowercase()),
         "url" | "doi"
-    ) {
+    ) && !is_macro_ref
+    {
         if raw.len() >= 2 && raw.starts_with('"') && raw.ends_with('"') {
             format!("{{{}}}", &raw[1..raw.len() - 1])
         } else if raw.starts_with('{') && raw.ends_with('}') {
@@ -533,11 +534,13 @@ fn format_field_line(field_name: &str, val_str: &str, is_last: bool) -> String {
 fn wrap_field_value(field_name: &str, prefix: &str, val_str: &str, comma: &str) -> String {
     let initial_line = format!("{}{}{}", prefix, val_str, comma);
     let lower_field = field_name.to_ascii_lowercase();
+    // Only a single braced literal may be rewrapped; a concatenation whose
+    // first piece is braced is not fully braced and must stay verbatim.
     if matches!(
         crate::alt_fields::formatting_base(&lower_field),
         "file" | "url" | "doi" | "eprint"
     ) || initial_line.len() <= WRAP_COLUMN
-        || !val_str.starts_with('{')
+        || !is_fully_braced(val_str)
     {
         return initial_line;
     }
