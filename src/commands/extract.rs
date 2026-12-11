@@ -188,7 +188,7 @@ async fn execute_embedded_bib_pipeline(
     };
 
     let mut resolved =
-        crate::commands::refs::resolve_all_references(&parsed_refs, source_arc, opts.offline)
+        crate::commands::refs::resolve_all_references(parsed_refs, source_arc, opts.offline)
             .await?;
 
     let write_opts = crate::commands::refs_writer::WriteResolvedOptions {

@@ -163,3 +163,7 @@ pub fn check_author_overlap(entry: &BibEntry, authors: Option<&str>) -> bool {
 
     entry_lasts.iter().any(|e| raw_lasts.contains(e))
 }
+
+#[cfg(test)]
+#[path = "refs_matcher_tests.rs"]
+mod tests;

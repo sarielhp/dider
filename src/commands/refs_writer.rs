@@ -169,9 +169,10 @@ pub async fn format_single_resolved_citation(
     };
     used_keys.insert(key_candidate.clone());
     entry.key = key_candidate;
-    r.entry = entry.clone();
 
-    (formatter::format_entry(&entry), is_verified)
+    let formatted = formatter::format_entry(&entry);
+    r.entry = entry;
+    (formatted, is_verified)
 }
 
 /// Note recorded on entries that could not be verified. Offline runs are
@@ -338,3 +339,7 @@ pub fn overwrite_to_file(target: &Path, entries: &[String], backup: bool) -> any
     crate::fs_utils::replace_atomically(&write_target, content.as_bytes())?;
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "refs_writer_tests.rs"]
+mod tests;

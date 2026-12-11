@@ -1,5 +1,6 @@
 use super::refs::{CitationStatus, ResolvedCitation};
 use colored::Colorize;
+use std::path::Path;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct RefsRunLog {
@@ -218,11 +219,8 @@ fn print_flagged_anomalies(resolved: &[ResolvedCitation]) {
 
     println!("\n{}", "Flagged Anomalies:".bold().yellow());
     for a in anomalies {
-        let label = a
-            .parsed
-            .label
-            .clone()
-            .unwrap_or_else(|| a.index.to_string());
+        let index_str = a.index.to_string();
+        let label = a.parsed.label.as_deref().unwrap_or(&index_str);
         let title = a.parsed.title.as_deref().unwrap_or(&a.parsed.raw);
         let auth = a.parsed.authors.as_deref().unwrap_or("Unknown");
         let yr = a.parsed.year.as_deref().unwrap_or("n.d.");
@@ -257,3 +255,88 @@ fn print_flagged_anomalies(resolved: &[ResolvedCitation]) {
         }
     }
 }
+
+/// Append one JSONL run record for a finished `refs` run. Takes the pipeline
+/// summary (or the error message) by value so its fields move into the
+/// record instead of being cloned out of a borrowed summary.
+pub(crate) fn record_run_log(
+    log_file: &str,
+    pdf_file: &str,
+    output: Option<&str>,
+    summary: Option<RefsPipelineSummary>,
+    error: Option<String>,
+    duration_ms: u128,
+) {
+    let now = jiff::Timestamp::now().to_string();
+    let stats = match summary {
+        Some(summary) => {
+            let total = summary.total_refs;
+            let verified = summary.verified_refs;
+            let unverified = total.saturating_sub(verified);
+            let rate = if total > 0 {
+                (verified as f64) / (total as f64)
+            } else {
+                0.0
+            };
+            let status = if total == 0 {
+                "no_references".to_string()
+            } else {
+                "success".to_string()
+            };
+            RefsRunLog {
+                timestamp: now,
+                pdf: pdf_file.to_string(),
+                paper_title: summary.paper_title,
+                paper_doi: summary.paper_doi,
+                paper_verified: summary.paper_verified,
+                total_refs: total,
+                verified_refs: verified,
+                unverified_refs: unverified,
+                verification_rate: rate,
+                duration_ms,
+                output_bib: summary.output_path,
+                status,
+                error: None,
+            }
+        }
+        None => RefsRunLog {
+            timestamp: now,
+            pdf: pdf_file.to_string(),
+            paper_title: None,
+            paper_doi: None,
+            paper_verified: false,
+            total_refs: 0,
+            verified_refs: 0,
+            unverified_refs: 0,
+            verification_rate: 0.0,
+            duration_ms,
+            output_bib: output.map(|s| s.to_string()),
+            status: "error".to_string(),
+            error,
+        },
+    };
+
+    if let Err(e) = append_run_log(Path::new(log_file), &stats) {
+        eprintln!("Warning: Failed to write to log file '{}': {}", log_file, e);
+    }
+}
+
+pub(crate) fn append_run_log(log_path: &Path, stats: &RefsRunLog) -> anyhow::Result<()> {
+    use std::io::Write;
+    if let Some(parent) = log_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_path)?;
+    let line = serde_json::to_string(stats)?;
+    writeln!(file, "{}", line)?;
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "refs_report_tests.rs"]
+mod tests;
