@@ -956,6 +956,29 @@ mod tests {
     }
 
     #[test]
+    fn test_merger_unites_update_notices_of_verified_duplicate() {
+        let doi = "10.1000/abc";
+        let mut target_bib = BibDatabase::new();
+        let mut target_entry = BibEntry::new("k1", "article");
+        target_entry.set_field("title", "Title One");
+        target_entry.set_field("doi", doi);
+        target_bib.insert(target_entry);
+
+        let retraction = "RETRACTION doi:10.1000/ret via:crossref; for:10.1000/abc";
+        let mut source_bib = BibDatabase::new();
+        let mut source_entry = BibEntry::new("k1", "article");
+        source_entry.set_field("title", "Title One");
+        source_entry.set_field("doi", doi);
+        source_entry.set_field("dider_verified", "true");
+        source_entry.set_field("dider_update", retraction);
+        source_bib.insert(source_entry);
+
+        let merged = Merger::merge(&source_bib, target_bib);
+        let entry = merged.get("k1").unwrap();
+        assert_eq!(entry.fields["dider_update"], retraction);
+    }
+
+    #[test]
     fn test_merger_skips_unverified_imported_duplicate() {
         let mut target_bib = BibDatabase::new();
         let mut target_entry = BibEntry::new("k1", "article");

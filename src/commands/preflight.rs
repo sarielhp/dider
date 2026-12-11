@@ -6,13 +6,16 @@
 //! a final PASS/FAIL line. The `.tex` sources and the bibliography read are
 //! never modified; the extracted bibliography is written only with `-o`.
 
+use crate::commands::audit::UpdateCheck;
 use crate::commands::audit::{AuditStatus, AuditedItem, HallucinationReason};
 use crate::commands::{audit, check_citations, extract, lint};
 use crate::enricher::DoiCache;
 use crate::latex_parser::LatexParser;
 use crate::linter::LintResult;
 use crate::models::BibDatabase;
-use crate::resolvers::crossref_updates::CrossrefWorks;
+use crate::resolvers::crossref_updates::{
+    CrossrefWorks, UPDATE_FIELD, decode_update_field, update_field_is_for,
+};
 use clap::Args;
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -381,9 +384,8 @@ impl Report {
         if !self.lint.errors.is_empty() {
             out.push(format!("{} lint error(s)", self.lint.errors.len()));
         }
-        let findings = self.hallucinations().count()
-            + self.wrong_dois().len()
-            + self.serious_notices().count();
+        let findings =
+            self.hallucinations().count() + self.wrong_dois().len() + self.serious_notices().len();
         if findings > 0 {
             out.push(format!("{findings} audit finding(s)"));
         }
@@ -411,27 +413,52 @@ impl Report {
         })
     }
 
-    /// Entries with a publisher update notice, found now or carried over
-    /// from an earlier `dider audit`, paired with whether one is serious
-    /// (retraction, withdrawal, expression of concern).
-    fn noticed(&self) -> impl Iterator<Item = (&AuditedItem, bool)> {
-        self.audited_items()
-            .iter()
-            .filter(|i| !i.updates.notices().is_empty())
-            .map(|i| (i, i.updates.has_serious()))
+    /// Entries with publisher update notices: found by the audit or carried
+    /// over from an earlier `dider audit`. When the audit is skipped, the
+    /// notices recorded in `dider_update` for the entry's current DOI.
+    fn noticed(&self) -> Vec<(&str, UpdateCheck)> {
+        match &self.audit {
+            AuditOutcome::Done { items, .. } => items
+                .iter()
+                .filter(|i| !i.updates.notices().is_empty())
+                .map(|i| (i.entry.key.as_str(), i.updates.clone()))
+                .collect(),
+            AuditOutcome::Skipped(_) => self
+                .extracted
+                .entries
+                .iter()
+                .filter_map(|e| {
+                    let recorded = e.fields.get(UPDATE_FIELD)?;
+                    let doi = e.fields.get("doi")?;
+                    let notices = decode_update_field(recorded);
+                    (update_field_is_for(recorded, doi) && !notices.is_empty())
+                        .then_some((e.key.as_str(), UpdateCheck::Carried(notices)))
+                })
+                .collect(),
+        }
     }
 
-    fn serious_notices(&self) -> impl Iterator<Item = &AuditedItem> {
+    /// Keys with a serious notice (retraction, withdrawal, expression of
+    /// concern): the work should not be cited as valid.
+    fn serious_notices(&self) -> Vec<&str> {
         self.noticed()
-            .filter_map(|(item, serious)| serious.then_some(item))
+            .into_iter()
+            .filter_map(|(key, check)| check.has_serious().then_some(key))
+            .collect()
     }
 
     /// Keys with at least one audit finding (each counted once).
     fn flagged_keys(&self) -> BTreeSet<&str> {
         let mut keys: BTreeSet<&str> = self.hallucinations().map(|(k, _)| k).collect();
         keys.extend(self.wrong_dois().iter().map(|w| w.key.as_str()));
-        keys.extend(self.serious_notices().map(|i| i.entry.key.as_str()));
+        keys.extend(self.serious_notices());
         keys
+    }
+
+    fn render_notices(&self, out: &mut String) {
+        for (key, check) in self.noticed() {
+            out.push_str(&describe_notices(key, &check));
+        }
     }
 
     /// The sectioned report, ending with the `Result:` line.
@@ -504,6 +531,7 @@ impl Report {
         let (items, notes) = match &self.audit {
             AuditOutcome::Skipped(reason) => {
                 out.push_str(&format!("  {reason}\n"));
+                self.render_notices(out);
                 return;
             }
             AuditOutcome::Done { items, notes, .. } => (items, notes),
@@ -530,9 +558,7 @@ impl Report {
                 w.key, w.declared, w.registered
             ));
         }
-        for (item, serious) in self.noticed() {
-            out.push_str(&describe_notices(item, serious));
-        }
+        self.render_notices(out);
         if !unverified.is_empty() {
             out.push_str(&format!(
                 "  [WARN]  unverified: {}\n",
@@ -547,19 +573,13 @@ impl Report {
 
 /// Report lines for an entry's publisher update notices: an error when one
 /// is serious (the work should not be cited as valid), else a note.
-fn describe_notices(item: &AuditedItem, serious: bool) -> String {
-    let notices: Vec<String> = item
-        .updates
-        .notices()
-        .iter()
-        .map(|n| n.describe())
-        .collect();
-    let carried = item
-        .updates
+fn describe_notices(key: &str, check: &UpdateCheck) -> String {
+    let notices: Vec<String> = check.notices().iter().map(|n| n.describe()).collect();
+    let carried = check
         .carry_note()
         .map_or(String::new(), |n| format!(" ({n})"));
-    let line = format!("[{}] {}{carried}", item.entry.key, notices.join("; "));
-    if serious {
+    let line = format!("[{key}] {}{carried}", notices.join("; "));
+    if check.has_serious() {
         format!("  [ERROR] {line}; do not cite as valid work\n")
     } else {
         format!("  Note: {line}\n")

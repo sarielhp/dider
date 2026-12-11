@@ -360,14 +360,20 @@ mod tests {
         );
     }
 
+    /// `bibfile format file <src> -o <out> [--no-backup] --no-rewrite-keys`.
     async fn format_to_output(src: &Path, out: &Path, no_backup: bool) {
-        let dest = FormatDestination::OutputFile {
-            path: out.to_str().unwrap().to_string(),
+        handle_format_file(
+            src.to_str().unwrap().to_string(),
+            false,
+            false,
+            Some(out.to_str().unwrap().to_string()),
             no_backup,
-        };
-        run_format_file_dest(src.to_str().unwrap(), dest, Some(false), None)
-            .await
-            .unwrap();
+            false,
+            true,
+            None,
+        )
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

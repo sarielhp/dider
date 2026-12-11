@@ -328,6 +328,7 @@ fn absorb(
     merge_keywords(survivor, &duplicate);
     if survivor.fields.get(UPDATE_FIELD) != own_update.as_ref() {
         filled.push(UPDATE_FIELD.to_string());
+        filled.sort();
     }
     keep_foreign_update_notice(survivor, &duplicate);
     // Nothing is lost: values the kept entry overrides stay as comments.

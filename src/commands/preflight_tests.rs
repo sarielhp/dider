@@ -453,6 +453,43 @@ async fn test_recorded_retraction_fails_preflight_without_crossref() {
     assert_eq!(report.failures(), ["1 audit finding(s)"]);
 }
 
+#[test]
+fn test_recorded_retraction_fails_preflight_when_audit_is_skipped() {
+    let mut report = report_with(AuditOutcome::Skipped("skipped (--no-audit)".to_string()));
+    let alpha = report
+        .extracted
+        .entries
+        .iter_mut()
+        .find(|e| e.key == "alpha")
+        .unwrap();
+    alpha
+        .fields
+        .insert("doi".to_string(), "10.1000/alpha".to_string());
+    alpha.fields.insert(
+        "dider_update".to_string(),
+        "RETRACTION doi:10.1000/ret; for:10.1000/alpha".to_string(),
+    );
+    let text = report.render();
+    assert!(text.contains("skipped (--no-audit)"), "{text}");
+    assert!(
+        text.contains("[ERROR] [alpha] RETRACTION notice 10.1000/ret"),
+        "{text}"
+    );
+    assert_eq!(report.failures(), ["1 audit finding(s)"]);
+
+    // A field recorded for another DOI is stale and ignored.
+    let alpha = report
+        .extracted
+        .entries
+        .iter_mut()
+        .find(|e| e.key == "alpha")
+        .unwrap();
+    alpha
+        .fields
+        .insert("doi".to_string(), "10.1000/other".to_string());
+    assert!(report.failures().is_empty());
+}
+
 fn crossref_message(fixture: &str) -> serde_json::Value {
     let doc: serde_json::Value = serde_json::from_str(fixture).unwrap();
     doc["message"].clone()

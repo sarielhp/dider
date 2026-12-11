@@ -50,7 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `dider enrich metadata` (and automatic enrichment) now queries the Tier 1 APIs for an entry concurrently instead of one after another, so an entry takes about as long as its slowest API. Results are still merged in a fixed provider order, so the output is identical to the sequential version. A failing or slow API no longer delays the others. Local DBLP lookups run on a blocking thread so they do not stall the network requests.
 
 ### Fixed
-- Merging duplicates (`bibfile fix`, `bibfile merge`, `dider audit`) keeps the removed entry's publisher update notices: a `dider_update` recorded for the kept entry's DOI is united with the kept entry's own notices (the report lists it as filled), and one recorded for another DOI stays as a `% dider: merged [key] had dider_update = {...}` comment. Before, a retraction flag on the removed duplicate was dropped.
+- Merging duplicates keeps the removed entry's publisher update notices. `bibfile fix` and `dider audit` unite a `dider_update` recorded for the kept entry's DOI with the kept entry's own notices (the report lists it as filled) and keep one recorded for another DOI as a `% dider: merged [key] had dider_update = {...}` comment; `bibfile merge` unites the notices of a verified duplicate recorded for the same DOI. Before, a retraction flag on the removed duplicate was dropped.
 - `latex fix-keys` writes its `<file>.bak` backups only after every file is in place, so a failed run no longer replaces the backups of an earlier write.
 - `bibfile format file -o <out> --no-backup` no longer backs up an existing `<out>`.
 - `dider -h` fits in 21 lines again: the tagline sits directly above the usage line.
