@@ -100,7 +100,10 @@ fn test_latex_subcommands_short_help_and_examples() {
         .get_subcommands()
         .map(|s| s.get_name().to_string())
         .collect();
-    assert_eq!(names, ["check", "extract", "fix-keys", "fix-keys-one"]);
+    assert_eq!(
+        names,
+        ["check", "extract", "fix-keys", "fix-keys-one", "preflight"]
+    );
     for name in &names {
         let sub = latex.find_subcommand_mut(name).expect("latex subcommand");
         let short = sub.render_help().to_string();
