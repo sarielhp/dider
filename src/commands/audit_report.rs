@@ -2,7 +2,9 @@
 //! rendered either as terminal text or as one `--json` document. Child
 //! module of `commands::audit`; the data model lives there.
 
+use super::updates::UpdateCheck;
 use super::{AuditArgs, AuditStatus, AuditedItem, DOI_UNREACHABLE_REASON, HallucinationReason};
+use crate::resolvers::crossref_updates::UpdateRelation;
 use colored::Colorize;
 use std::path::PathBuf;
 
@@ -127,6 +129,8 @@ pub(super) struct AuditJson<'a> {
     pub backup: Option<String>,
     pub summary: AuditSummary,
     pub duplicates: &'a crate::dedup::DedupReport,
+    /// Verified DOIs whose Crossref update-notice lookup failed this run.
+    pub updates_unavailable: usize,
     pub entries: Vec<AuditEntryJson<'a>>,
 }
 
@@ -139,6 +143,56 @@ pub(super) struct AuditEntryJson<'a> {
     pub title: Option<&'a str>,
     #[serde(flatten)]
     pub status: &'a AuditStatus,
+    /// Publisher update notices (Crossref / Retraction Watch).
+    pub updates: UpdatesJson,
+}
+
+/// Publisher update notices of one entry; `check` is `checked`, `carried`,
+/// `unavailable` or `not_checked` (see [`UpdateCheck`]).
+#[derive(serde::Serialize)]
+pub(super) struct UpdatesJson {
+    pub check: &'static str,
+    pub notices: Vec<NoticeJson>,
+}
+
+/// One notice: `kind` is the lower-case Crossref type (`retraction`, ...),
+/// `relation` is `updated_by` or `notice_for`.
+#[derive(serde::Serialize)]
+pub(super) struct NoticeJson {
+    pub kind: String,
+    pub serious: bool,
+    pub relation: &'static str,
+    pub doi: Option<String>,
+    pub date: Option<String>,
+    pub sources: Vec<String>,
+}
+
+fn updates_json(check: &UpdateCheck) -> UpdatesJson {
+    let label = match check {
+        UpdateCheck::NotChecked => "not_checked",
+        UpdateCheck::Checked(_) => "checked",
+        UpdateCheck::Carried(_) => "carried",
+        UpdateCheck::Unavailable(_) => "unavailable",
+    };
+    let notices = check
+        .notices()
+        .iter()
+        .map(|n| NoticeJson {
+            kind: n.kind.token().to_ascii_lowercase(),
+            serious: n.is_serious(),
+            relation: match n.relation {
+                UpdateRelation::UpdatedBy => "updated_by",
+                UpdateRelation::NoticeFor => "notice_for",
+            },
+            doi: n.doi.clone(),
+            date: n.date.clone(),
+            sources: n.sources.clone(),
+        })
+        .collect();
+    UpdatesJson {
+        check: label,
+        notices,
+    }
 }
 
 pub(super) fn build_json_report<'a>(
@@ -163,6 +217,7 @@ pub(super) fn build_json_report<'a>(
             entry_type: &item.entry.entry_type,
             title: item.entry.fields.get("title").map(String::as_str),
             status: &item.status,
+            updates: updates_json(&item.updates),
         })
         .collect();
     AuditJson {
@@ -172,6 +227,11 @@ pub(super) fn build_json_report<'a>(
         backup,
         summary: AuditSummary::from_items(&outcome.items),
         duplicates: &outcome.dedup,
+        updates_unavailable: outcome
+            .items
+            .iter()
+            .filter(|a| a.updates.lookup_failed())
+            .count(),
         entries,
     }
 }

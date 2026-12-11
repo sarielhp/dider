@@ -843,6 +843,7 @@ fn test_audit_json_report_shape_for_every_status() {
     assert_eq!(v["mode"], "in_place");
     assert_eq!(v["written_to"], "refs.bib");
     assert_eq!(v["backup"], "refs.bib.bak");
+    assert_eq!(v["updates_unavailable"], 0);
     let s = &v["summary"];
     assert_eq!(s["total"], 4);
     assert_eq!(s["verified"], 1);
@@ -861,7 +862,7 @@ fn test_audit_json_report_shape_for_every_status() {
         e[0],
         serde_json::json!({"key": "ok", "entry_type": "article", "title": "Title ok",
             "status": "verified", "source": "doi", "resolved_title": "Title ok",
-            "fixed_doi": "10.1/x"})
+            "fixed_doi": "10.1/x", "updates": {"check": "not_checked", "notices": []}})
     );
     assert_eq!(e[1]["status"], "unverified");
     assert_eq!(e[1]["reason"], "HISTORICAL_INSUFFICIENT_CONSENSUS");
@@ -869,7 +870,7 @@ fn test_audit_json_report_shape_for_every_status() {
         e[2],
         serde_json::json!({"key": "fake", "entry_type": "article", "title": "Title fake",
             "status": "hallucination", "kind": "fabricated_doi", "doi": DEAD_DOI,
-            "status_code": 404})
+            "status_code": 404, "updates": {"check": "not_checked", "notices": []}})
     );
     assert_eq!(e[3]["kind"], "semantic_mismatch");
     assert_eq!(e[3]["identifier"], "10.2/y");

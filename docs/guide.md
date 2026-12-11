@@ -772,6 +772,7 @@ When a command fails before it has a report (file not found, unparsable file, `m
 | `ok` | bool | `true` when there are no errors (warnings allowed) |
 | `errors` | array of strings | Each error, worded as in the text report |
 | `warnings` | array of strings | Each warning, worded as in the text report |
+| `infos` | array of strings | Entries with unresolved `*_alt` alternatives (the `[INFO]` lines); never affect `ok` |
 
 **`dider bibfile stats --json`**:
 
@@ -803,9 +804,12 @@ When a command fails before it has a report (file not found, unparsable file, `m
 | `backup` | string or null | Backup copy created by this run, if any |
 | `summary` | object | `total`, `verified`, `historical_unverified`, `modern_unverified`, `hallucinations` (numbers), `integrity_score` (percent verified, 0-100, unrounded), `risk` (`LOW`, `MEDIUM`, `HIGH`), `verdict` (string) |
 | `duplicates` | object | `removed`: entries folded into an earlier copy (`removed`, `kept`, `reason`, `filled`, `differing`); `suspected`: likely duplicates left alone (`key`, `other`, `reason`, `conflicts`) |
+| `updates_unavailable` | number | Verified DOIs whose Crossref update-notice lookup failed this run (re-run later) |
 | `entries` | array | One object per audited entry after syntax repair and duplicate removal, in that order (see below) |
 
 Each element of `entries` has `key`, `entry_type`, `title` (string or null) and a `status`:
 - `"verified"` with `source` (`manual`, `doi`, `arxiv`, `consensus(...)`, a registry name, or `gemini_ai`), `resolved_title`, and `fixed_doi` (string or null).
 - `"unverified"` with `reason` (for example `NOT_IN_REGISTRIES`, `INSUFFICIENT_CONSENSUS`, `DOI_UNREACHABLE` when doi.org could not be reached, or a reason starting with `HISTORICAL` for pre-1950 works).
 - `"hallucination"` with `kind`: `"fabricated_doi"` adds `doi` and `status_code` (HTTP status from doi.org, or null); `"semantic_mismatch"` adds `identifier`, `cited_title`, `resolved_title`, and `resolved_venue` (string or null).
+
+Each element also has `updates`, the publisher update notices from Crossref (including Retraction Watch): `check` is `checked` (Crossref answered this run), `carried` (recorded by an earlier audit, not re-checked), `unavailable` (the lookup failed; recorded notices, if any, are kept), or `not_checked`; `notices` is an array of objects with `kind` (`retraction`, `partial_retraction`, `withdrawal`, `removal`, `expression_of_concern`, `correction`, `corrigendum`, `erratum`, `addendum`, `reinstatement`), `serious` (bool), `relation` (`updated_by`, or `notice_for` when the cited DOI is itself a notice), `doi`, `date` (strings or null), and `sources`.

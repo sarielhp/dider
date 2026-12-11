@@ -461,3 +461,35 @@ async fn test_retracted_title_marker_is_not_a_semantic_mismatch() {
         audited.status
     );
 }
+
+#[test]
+fn test_audit_json_lists_publisher_notices_per_entry() {
+    let mut retracted = verified_item("wakefield", WAKEFIELD_DOI);
+    retracted.updates = UpdateCheck::Checked(parse_update_notices(&fixture_message(
+        RETRACTED_WITH_CORRECTION,
+    )));
+    let mut failed = verified_item("later", "10.1/later");
+    failed.updates = UpdateCheck::Unavailable(Vec::new());
+    let outcome = report::AuditOutcome {
+        content: String::new(),
+        items: vec![retracted, failed],
+        dedup: crate::dedup::DedupReport::default(),
+    };
+    let mut args = super::json_test_args();
+    args.json = true;
+    let doc = report::build_json_report(&args, &outcome, &report::Destination::DryRun);
+    let v = serde_json::to_value(&doc).unwrap();
+
+    assert_eq!(v["updates_unavailable"], 1);
+    let updates = &v["entries"][0]["updates"];
+    assert_eq!(updates["check"], "checked");
+    let notices = updates["notices"].as_array().unwrap();
+    let retraction = notices
+        .iter()
+        .find(|n| n["kind"] == "retraction")
+        .expect("retraction notice");
+    assert_eq!(retraction["serious"], true);
+    assert_eq!(retraction["relation"], "updated_by");
+    assert!(notices.iter().any(|n| n["serious"] == false), "{updates}");
+    assert_eq!(v["entries"][1]["updates"]["check"], "unavailable");
+}
