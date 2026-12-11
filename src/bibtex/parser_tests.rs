@@ -294,6 +294,24 @@ fn test_macros_preserve_definition_order() {
 }
 
 #[test]
+fn test_braced_macro_keeps_its_padding() {
+    let bib_content = "@string{pre = {Proc. }}\n@string{plain = { Spaced }}\n";
+    for db in [
+        NomAdapter::parse(bib_content).unwrap(),
+        BiblatexAdapter::parse(bib_content).unwrap(),
+    ] {
+        assert_eq!(db.macros[0], ("pre".to_string(), "Proc. ".to_string()));
+        assert_eq!(db.macros[1].1, " Spaced ");
+        let mut parts = Vec::new();
+        crate::formatter::format_macros(&db.macros, &mut parts);
+        assert_eq!(
+            parts,
+            ["@string{pre = {Proc. }}", "@string{plain = { Spaced }}"]
+        );
+    }
+}
+
+#[test]
 fn test_nom_adapter_single_pass_metadata_and_abbreviations() {
     let bib_with_macros = r#"
 @string{acm = "ACM Press"}

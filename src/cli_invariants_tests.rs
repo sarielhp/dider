@@ -424,6 +424,47 @@ fn test_canonical_bibfile_refs_flags() {
     }
 }
 
+#[test]
+fn test_canonical_bibfile_import_export_flags() {
+    for args in [
+        vec!["dider", "bibfile", "import", "refs.ris"],
+        vec!["dider", "bibfile", "import", "refs.json", "-f", "out.bib"],
+        vec![
+            "dider", "bibfile", "import", "refs.ris", "--file", "out.bib",
+        ],
+        vec!["dider", "bibfile", "import", "refs.ris", "--no-enrich"],
+        vec!["dider", "bibfile", "-f", "out.bib", "import", "refs.ris"],
+        vec!["dider", "bibfile", "export", "refs.bib", "--format", "ris"],
+        vec![
+            "dider",
+            "bibfile",
+            "export",
+            "refs.bib",
+            "--format",
+            "csl-json",
+            "-o",
+            "refs.json",
+        ],
+        vec![
+            "dider", "bibfile", "export", "refs.bib", "--format", "ris", "--output", "x.ris",
+        ],
+    ] {
+        assert!(parse_cli(&args).is_ok(), "Failed to parse: {args:?}");
+    }
+    for args in [
+        vec!["dider", "bibfile", "export", "refs.bib"],
+        vec![
+            "dider", "bibfile", "export", "refs.bib", "--format", "bibtex",
+        ],
+        vec!["dider", "bibfile", "export", "refs.bib", "--format", "json"],
+        vec!["dider", "bibfile", "export", "refs.bib", "-f", "ris"],
+        vec!["dider", "bibfile", "import", "refs.ris", "-o", "out.bib"],
+        vec!["dider", "bibfile", "import"],
+    ] {
+        assert!(parse_cli(&args).is_err(), "{args:?} must not parse");
+    }
+}
+
 /// Splits a documented shell line into words, honouring simple single and
 /// double quotes and stopping at a trailing `#` comment or shell operator.
 fn split_doc_command(line: &str) -> Vec<String> {

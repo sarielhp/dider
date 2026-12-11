@@ -8,6 +8,8 @@ pub fn dispatch(tokens: &[&str]) -> bool {
 
     match tokens[0] {
         "add" => run_add(),
+        "import" => run_import(),
+        "export" => run_export(),
         "find" => run_find(),
         "stats" => run_stats(),
         "merge" => run_merge(),
@@ -41,6 +43,14 @@ pub fn run_overview() {
     print_example(
         "Import citation keys from main_bib into target file (resolves macros)",
         "dider bibfile add key apt-ltat-79 ss-fmctp-77 -f paper.bib",
+    );
+    print_example(
+        "Import RIS or CSL-JSON records exported by a publisher or Zotero",
+        "dider bibfile import citations.ris -f refs.bib",
+    );
+    print_example(
+        "Export a bibliography as CSL-JSON for pandoc or Zotero",
+        "dider bibfile export refs.bib --format csl-json -o refs.json",
     );
     print_example(
         "Search entries by keywords",
@@ -128,6 +138,54 @@ pub fn run_add() {
     print_example(
         "Import citation key without network metadata enrichment",
         "dider bibfile add key knuth1984 -f paper.bib --no-enrich",
+    );
+}
+
+pub fn run_import() {
+    println!("{}", "=== dider bibfile import ===".bold().green());
+    println!("Convert RIS or CSL-JSON records to BibTeX and append them like 'bibfile add'.");
+    println!("Records already in the target (same DOI or title) are skipped.\n");
+    println!("{}", "Usage:".bold().cyan());
+    println!("  dider bibfile import <file.ris|file.json> [-f <file.bib>] [--no-enrich]\n");
+    println!("{}", "Examples:".bold().cyan());
+    print_example(
+        "Import an RIS export (ACM, Springer, ScienceDirect) into main_bib",
+        "dider bibfile import citations.ris",
+    );
+    print_example(
+        "Import a CSL-JSON file (Zotero, Crossref) into a project bibliography",
+        "dider bibfile import library.json -f paper.bib",
+    );
+    print_example(
+        "Import without network metadata enrichment",
+        "dider bibfile import citations.ris -f paper.bib --no-enrich",
+    );
+    print_example(
+        "Preview the converted entries without any configuration",
+        "dider --nocfg bibfile import citations.ris --no-enrich",
+    );
+}
+
+pub fn run_export() {
+    println!("{}", "=== dider bibfile export ===".bold().green());
+    println!(
+        "Write a bibliography as RIS or CSL-JSON: macros expanded, LaTeX turned into Unicode."
+    );
+    println!("The .bib file is only read.\n");
+    println!("{}", "Usage:".bold().cyan());
+    println!("  dider bibfile export <file.bib> --format ris|csl-json [-o <file>]\n");
+    println!("{}", "Examples:".bold().cyan());
+    print_example(
+        "Export CSL-JSON for pandoc --citeproc",
+        "dider bibfile export refs.bib --format csl-json -o refs.json",
+    );
+    print_example(
+        "Export RIS for EndNote, Mendeley, or Zotero",
+        "dider bibfile export refs.bib --format ris -o refs.ris",
+    );
+    print_example(
+        "Print RIS to stdout",
+        "dider bibfile export refs.bib --format ris",
     );
 }
 

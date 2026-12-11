@@ -151,7 +151,7 @@ impl KeyGenerator {
         out
     }
 
-    fn split_authors(field: &str) -> Vec<&str> {
+    pub(crate) fn split_authors(field: &str) -> Vec<&str> {
         let b = field.as_bytes();
         let (mut depth, mut start, mut out) = (0i32, 0usize, Vec::new());
         let mut i = 0usize;
@@ -197,7 +197,7 @@ impl KeyGenerator {
         Self::PARTICLES.contains(&trimmed)
     }
 
-    fn take_particle_aware_surname(tokens: &[&str]) -> String {
+    pub(crate) fn take_particle_aware_surname(tokens: &[&str]) -> String {
         if tokens.is_empty() {
             return String::new();
         }

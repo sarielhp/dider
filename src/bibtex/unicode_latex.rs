@@ -592,6 +592,14 @@ pub fn special_to_unicode(group: &str) -> Option<String> {
     Some([base, *mark].iter().collect::<String>().nfc().collect())
 }
 
+/// The Unicode character a math command such as `\alpha` or `\le` stands
+/// for (the reverse of the math table); `None` for unknown commands.
+pub fn math_command_to_unicode(command: &str) -> Option<char> {
+    MATH.iter()
+        .find(|(_, v)| v.starts_with('\\') && *v == command)
+        .map(|(c, _)| *c)
+}
+
 pub fn is_verbatim_field(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     let base = crate::alt_fields::formatting_base(&name);

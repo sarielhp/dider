@@ -84,10 +84,13 @@ pub enum Commands {
     )]
     Audit(commands::audit::AuditArgs),
 
+    // Thirteen subcommands: the short help drops the one-line description
+    // (shown by `dider -h`) to stay within 21 lines; -H prints it in full.
     #[command(
         name = "bibfile",
         about = "Bibliography & entry management commands",
-        long_about = "Commands for managing entries in your primary bibliography and external .bib files.\n\nSupports adding entries by DOI/arXiv/URL, searching entries by keywords, generating database statistics, and merging bibliographies."
+        help_template = "{before-help}{usage-heading} {usage}\n\n{all-args}{after-help}",
+        before_long_help = "Commands for managing entries in your primary bibliography and external .bib files.\n\nSupports adding entries by DOI/arXiv/URL, importing and exporting RIS and CSL-JSON, searching entries by keywords, generating database statistics, and merging bibliographies."
     )]
     Bibfile {
         #[command(subcommand)]
@@ -254,7 +257,10 @@ pub fn preprocess_args(raw_args: &[String]) -> Vec<String> {
             }
         } else if curr == "bibfile" && i == cmd_idx && i + 3 < raw_args.len() {
             let subcmd = &raw_args[i + 3];
-            let accepts_file = matches!(subcmd.as_str(), "add" | "find" | "stats" | "merge");
+            let accepts_file = matches!(
+                subcmd.as_str(),
+                "add" | "import" | "find" | "stats" | "merge"
+            );
             if (raw_args[i + 1] == "-f" || raw_args[i + 1] == "--file")
                 && !subcmd.starts_with('-')
                 && accepts_file

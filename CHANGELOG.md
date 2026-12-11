@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `bibfile lint` lists entries with `*_alt` fields as `[INFO]` lines (not errors).
 - `--json` on `dider audit`, `dider bibfile lint`, `dider bibfile stats`, and `dider latex check`: prints one JSON document on stdout (fields documented in docs/guide.md, "Machine-Readable JSON Output"); human-readable output goes to stderr or is suppressed, and exit codes are unchanged. `audit --json` writes the same bibliography as without `--json`; with `--dry-run` it prints no BibTeX preview. The audit document lists each entry's publisher update notices (`updates`) and the count of failed notice lookups (`updates_unavailable`); the lint document includes the `infos` lines about unresolved `*_alt` alternatives.
 - `dider undo <file>`: restores a file from the `<file>.bak` backup that in-place rewrites keep. The file and backup are swapped atomically (`renameat2(RENAME_EXCHANGE)` on Linux, crash-safe staged swap otherwise), so running `undo` again switches back. Symlinks are followed to the file dider actually wrote, a missing file is restored from its backup, an identical backup is reported without changes, and a missing backup fails with a non-zero exit.
+- `dider bibfile import <file.ris|file.json>`: converts RIS and CSL-JSON records (publisher, Zotero, Mendeley, Crossref exports) to BibTeX with SPECS.md keys, LaTeX-safe text, month macros, and venue shortcuts, and appends them like `bibfile add` (to `-f`, `main_bib`, or stdout). Records already in the target (same DOI or title) are skipped; a distinct work with a taken key gets a collision suffix. The format is detected from the content.
+- `dider bibfile export <file.bib> --format ris|csl-json [-o FILE]`: writes a bibliography as RIS or CSL-JSON with `@string` macros expanded (file, then shortcuts, then month names), crossref fields inherited, LaTeX converted to Unicode, names split into family/given, and case-protected title text kept as CSL `nocase` spans.
 
 ### Changed
 - The previous `dider latex fix-keys` behavior (rewrite `\cite` keys from existing `% former-key:` comments
@@ -43,12 +45,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - In-place writes that kept no backup now save one too: `bibfile add <doi>`, `bibfile merge`, `bibfile pdf`, `bibfile refs` (existing output file and `--main` sync), `bibfile format keys -i`, and `latex fix-keys-one` (for the `.tex` file); `latex fix-keys` and `latex preflight -o` follow the same rule. Overwriting an existing `-o` output (`audit`, `bibfile fix`, `bibfile format file`, `enrich`, `enrich versions`) backs it up as well, unless `--no-backup` is given.
 - `bibfile extract` fails and rolls the target back if its backup cannot be written.
 - `bibfile extract` backs up the target once per successful run (also when it only adds entries), instead of only when pruning; a failed run no longer touches the backup.
+- `dider bibfile import` writes LaTeX-safe text: `^`, `~` and a lone `\` become text commands, an unpaired `$` is escaped, and RIS `N1` notes are imported. `dider bibfile export` keeps `howpublished`, turns an arXiv `eprint` into its URL, and keeps math with sub- or superscripts as TeX so a round trip restores it.
+- `dider bibfile -h` omits the one-line description (still shown by `dider -h` and `dider bibfile -H`) to keep the short help within 21 lines with thirteen subcommands.
 
 ### Fixed
 - `dider latex extract` honors `\nocite{*}`: every entry of the source bibliography is extracted, as BibTeX would print it. `dider latex preflight` treats such entries as cited (none are reported unused).
 - Audit title comparison ignores the `RETRACTED:` / `RETRACTED ARTICLE:` prefix that registries add to
   retracted works, so they are no longer misclassified as semantic mismatches.
 - `enrich metadata --overwrite` no longer replaces an `@string` macro reference (such as `journal = CJ`) with expanded text.
+- `@string` definitions keep the padding inside their braces (`@string{pre = {Proc. }}` was rewritten as `{Proc.}` by every command that rewrites the file), so concatenations such as `pre # SODA` keep their space, in the file and in exports.
 
 ## [0.2.38] - 2026-12-02
 

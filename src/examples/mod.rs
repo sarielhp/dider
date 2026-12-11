@@ -77,6 +77,14 @@ fn print_root_groups_1_and_2() {
                 "dider bibfile add key apt-ltat-79 ss-fmctp-77 -f paper.bib",
             ),
             (
+                "Import RIS or CSL-JSON records into main bib",
+                "dider bibfile import citations.ris",
+            ),
+            (
+                "Export bibliography as CSL-JSON",
+                "dider bibfile export refs.bib --format csl-json -o refs.json",
+            ),
+            (
                 "Search entries by author/title/key",
                 "dider bibfile find attention vaswani",
             ),

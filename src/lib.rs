@@ -41,6 +41,7 @@ pub use bibtex::alt_fields;
 pub use bibtex::cleanup;
 pub use bibtex::dedup;
 pub use bibtex::formatter;
+pub use bibtex::interchange;
 pub use bibtex::key_generator;
 pub use bibtex::latex_bib_extractor;
 pub use bibtex::latex_parser;
