@@ -28,7 +28,7 @@ static HYPHEN_BREAK_RE: LazyLock<Regex> =
 static WHITESPACE_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
 
 static CITATION_KEYWORD_OR_AUTHOR_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\b(?:press|university|springer|ieee|acm|proc|conference|journal|vol(?:ume)?|no\.|pp\.|pages|trans(?:actions)?|letters|review|society|wiley|elsevier|oxford|cambridge|north-holland|academic|to appear|in press|forthcoming|in preparation|unpublished|manuscript|technical report|tech\.?\s*rep|to be published|to be\.?\s*published|submitted(?:\s+for\s+publication)?)\b").unwrap()
+    Regex::new(r"(?i)\b(?:press|university|springer|ieee|acm|siam|proc|conference|journal|vol(?:ume)?|no\.|pp\.|pages|trans(?:actions)?|letters|review|society|wiley|elsevier|oxford|cambridge|north-holland|academic|to appear|in press|forthcoming|in preparation|unpublished|manuscript|technical report|tech\.?\s*rep|to be published|to be\.?\s*published|submitted(?:\s+for\s+publication)?)\b").unwrap()
 });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -257,8 +257,26 @@ fn segment_by_regex(lines: &[&str], start_re: &Regex) -> Vec<String> {
 }
 
 static HANGING_INDENT_AUTHOR_START_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?:[A-Z][a-zA-Z'\-]+\s*,\s*(?:[A-Z]\.?\s*)+|[A-Z][a-zA-Z'\-]+(?:\s+[A-Z]\.)+\s*(?:,|and|&|\()|(?:[A-Z]\.\s*)+[A-Z][a-zA-Z'\-]+|[A-Z][a-zA-Z'\-]+\s*\((?:18\d{2}|19\d{2}|20\d{2})\)|[A-Z][a-zA-Z'\-]+\s+et\s+al\.\s*\((?:18\d{2}|19\d{2}|20\d{2})\)|(?:---+|—+|___+)\s*)").unwrap()
+    Regex::new(r"^(?:\p{Lu}[\p{L}'\-]+\s*,\s*(?:\p{Lu}\.?\s*)+|\p{Lu}[\p{L}'\-]+(?:\s+\p{Lu}\.)+\s*(?:,|and|&|\()|(?:\p{Lu}\.\s*)+\p{Lu}[\p{L}'\-]+|\p{Lu}[\p{L}'\-]+\s*\((?:18\d{2}|19\d{2}|20\d{2})[a-zA-Z]?\)|\p{Lu}[\p{L}'\-]+\s+et\s+al\.\s*\((?:18\d{2}|19\d{2}|20\d{2})[a-zA-Z]?\)|(?:---+|—+|___+)\s*)").unwrap()
 });
+
+fn strip_particle_prefix(trimmed: &str) -> Option<String> {
+    let words: Vec<&str> = trimmed.split_whitespace().collect();
+    let mut idx = 0;
+    while idx < words.len()
+        && idx < 3
+        && matches!(
+            words[idx].to_lowercase().as_str(),
+            "de" | "van" | "von" | "der" | "den" | "ten" | "ter"
+        )
+    {
+        idx += 1;
+    }
+    if idx == 0 || idx >= words.len() {
+        return None;
+    }
+    Some(words[idx..].join(" "))
+}
 
 fn is_hanging_indent_reference_start(line: &str, current: &str) -> bool {
     let trimmed = line.trim();
@@ -279,9 +297,18 @@ fn is_hanging_indent_reference_start(line: &str, current: &str) -> bool {
         return true;
     }
 
+    // Lowercase-particle surnames ("van der Berg, J. ...") do not match
+    // the capitalized author pattern; test the remainder after stripping
+    // the particle prefix.
+    if let Some(rest) = strip_particle_prefix(trimmed)
+        && HANGING_INDENT_AUTHOR_START_RE.is_match(&rest)
+    {
+        return true;
+    }
+
     if is_flush
         && YEAR_RE.is_match(trimmed)
-        && trimmed.starts_with(|c: char| c.is_ascii_uppercase())
+        && trimmed.chars().next().is_some_and(|c| c.is_uppercase())
     {
         let first_word = trimmed.split_whitespace().next().unwrap_or("");
         let clean_first = first_word.trim_matches(|c: char| !c.is_alphabetic());
@@ -360,12 +387,55 @@ pub fn unspace_letter_spaced_text(text: &str) -> String {
     WHITESPACE_RE.replace_all(&dotted, " ").trim().to_string()
 }
 
+fn dehyphenate_broken_lines(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut last = 0;
+    for caps in HYPHEN_BREAK_RE.captures_iter(text) {
+        let Some(m) = caps.get(0) else { continue };
+        let (Some(g1), Some(g2)) = (caps.get(1), caps.get(2)) else {
+            continue;
+        };
+        out.push_str(&text[last..m.start()]);
+        out.push_str(g1.as_str());
+        // Keep the hyphen when it is part of the word itself: a compound
+        // already containing a hyphen ("state-of-\nthe-art"), a URL, or a
+        // DOI ("doi:10.1000/xyz-\nabc"). Otherwise it is a soft typeset
+        // hyphenation ("algo-\nrithm") and is dropped.
+        let token_before = text[..g1.end()]
+            .rsplit(|c: char| c.is_whitespace())
+            .next()
+            .unwrap_or("");
+        let keep_hyphen = token_before.contains("://")
+            || token_before.contains('/')
+            || token_before.to_lowercase().contains("doi")
+            || token_before.contains('-');
+        if keep_hyphen {
+            out.push('-');
+        }
+        out.push_str(g2.as_str());
+        last = m.end();
+    }
+    out.push_str(&text[last..]);
+    out
+}
+
+fn ends_with_url_fragment(s: &str) -> bool {
+    let Some(token) = s.split_whitespace().next_back() else {
+        return false;
+    };
+    let lower = token.to_lowercase();
+    lower.contains("://")
+        || lower.contains("doi.org")
+        || lower.starts_with("doi:")
+        || lower.contains("arxiv:")
+}
+
 pub fn clean_and_unwrap_reference(raw: &str) -> String {
     let unspaced = unspace_letter_spaced_text(raw);
     let normalized = OCR_LABEL_PREFIX_RE.replace(&unspaced, "1$2");
     let unglued = crate::matcher::Matcher::repair_glued_and(&normalized);
     let repaired = crate::pdf_refs_parser::repair_common_ocr_tokens(&unglued);
-    let dehyphenated = HYPHEN_BREAK_RE.replace_all(&repaired, "$1$2");
+    let dehyphenated = dehyphenate_broken_lines(&repaired);
     let mut unwrapped = String::with_capacity(dehyphenated.len());
     for line in dehyphenated.lines() {
         let tr = line.trim();
@@ -373,12 +443,15 @@ pub fn clean_and_unwrap_reference(raw: &str) -> String {
             if is_document_tail(tr) {
                 break;
             }
-            if (tr.chars().all(|c| c.is_ascii_digit()) && !is_year_line(tr))
-                || is_running_header(tr)
+            let url_tail = ends_with_url_fragment(&unwrapped);
+            if ((tr.chars().all(|c| c.is_ascii_digit()) && !is_year_line(tr))
+                || is_running_header(tr))
+                && !url_tail
             {
                 continue;
             }
-            if !tr.chars().any(|c| c.is_ascii_lowercase())
+            if !url_tail
+                && !tr.chars().any(|c| c.is_ascii_lowercase())
                 && !tr.contains(',')
                 && !tr.contains('.')
                 && tr.split_whitespace().count() == 1
@@ -386,7 +459,12 @@ pub fn clean_and_unwrap_reference(raw: &str) -> String {
             {
                 continue;
             }
-            if !unwrapped.is_empty() {
+            let join_without_space = url_tail
+                && tr
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_alphanumeric() || matches!(c, '.' | '/' | '-' | ','));
+            if !unwrapped.is_empty() && !join_without_space {
                 unwrapped.push(' ');
             }
             unwrapped.push_str(tr);

@@ -147,12 +147,79 @@ pub static OCR_REPLACEMENTS: &[(&str, &str)] = &[
     ("Journd", "Journal"),
 ];
 
+fn map_ocr_confusable_digits(token: &str) -> String {
+    token
+        .chars()
+        .map(|c| match c {
+            'O' | 'o' => '0',
+            'l' | 'I' | '|' => '1',
+            'S' | 's' => '5',
+            other => other,
+        })
+        .collect()
+}
+
+fn repair_ocr_year_tokens(text: &str) -> String {
+    static OCR_YEAR_TOKEN_RE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\b([0-9OolIS|]{4})\b").unwrap());
+    OCR_YEAR_TOKEN_RE
+        .replace_all(text, |caps: &regex::Captures| {
+            let token = &caps[1];
+            let has_digit = token.chars().any(|c| c.is_ascii_digit());
+            let all_digit = token.chars().all(|c| c.is_ascii_digit());
+            if !has_digit || all_digit {
+                return token.to_string();
+            }
+            let mapped = map_ocr_confusable_digits(token);
+            if mapped.starts_with("18") || mapped.starts_with("19") || mapped.starts_with("20") {
+                mapped
+            } else {
+                token.to_string()
+            }
+        })
+        .to_string()
+}
+
+fn repair_ocr_page_tokens(text: &str) -> String {
+    static OCR_PAGE_TOKEN_RE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"(?i)\b(?:pp\.?|pages?|p\.)\s*([0-9OolIS|]{1,5}(?:\s*[-–—]\s*[0-9OolIS|]{1,5})?)",
+        )
+        .unwrap()
+    });
+    OCR_PAGE_TOKEN_RE
+        .replace_all(text, |caps: &regex::Captures| {
+            let numeric = &caps[1];
+            if !numeric
+                .chars()
+                .any(|c| matches!(c, 'O' | 'o' | 'l' | 'I' | 'S' | 's' | '|'))
+            {
+                return caps[0].to_string();
+            }
+            let mapped = map_ocr_confusable_digits(numeric);
+            caps[0].replacen(numeric, &mapped, 1)
+        })
+        .to_string()
+}
+
 pub fn repair_common_ocr_tokens(s: &str) -> String {
     static OF_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bo\s+f\b").unwrap());
     static OCR_YEAR_RE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\b1\s+(9\d{2})\b").unwrap());
     let unglued = crate::matcher::Matcher::repair_glued_and(s);
+    // Expand PDF ligature code points (ﬁ, ﬂ, ...) to plain letters.
     let mut text = unglued;
+    for (ligature, expansion) in [
+        ('\u{fb00}', "ff"),
+        ('\u{fb01}', "fi"),
+        ('\u{fb02}', "fl"),
+        ('\u{fb03}', "ffi"),
+        ('\u{fb04}', "ffl"),
+        ('\u{fb05}', "st"),
+        ('\u{fb06}', "st"),
+    ] {
+        text = text.replace(ligature, expansion);
+    }
     for (src, dst) in OCR_REPLACEMENTS {
         if !text.contains(src) {
             continue;
@@ -169,6 +236,8 @@ pub fn repair_common_ocr_tokens(s: &str) -> String {
     if OCR_YEAR_RE.is_match(&text) {
         text = OCR_YEAR_RE.replace_all(&text, "1$1").to_string();
     }
+    let text = repair_ocr_page_tokens(&text);
+    let text = repair_ocr_year_tokens(&text);
     repair_misread_modern_year(&text)
 }
 

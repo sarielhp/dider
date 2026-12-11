@@ -32,6 +32,8 @@ impl SynthesizedKind {
             Self::Proceedings
         } else if vl.contains("tech") || vl.contains("report") || vl.contains("manuscript") {
             Self::TechReport
+        } else if vl.contains("arxiv") {
+            Self::Misc
         } else if is_book {
             Self::Book
         } else {
@@ -77,10 +79,14 @@ impl ParsedReference {
         let base_key = self.derive_fallback_key();
         let mut entry = BibEntry::new(&base_key, entry_type);
 
-        if let Some(t) = &self.title {
-            entry.fields.insert("title".to_string(), t.clone());
-        } else {
-            entry.fields.insert("title".to_string(), self.raw.clone());
+        match &self.title {
+            Some(t) if !t.trim().is_empty() => {
+                entry.fields.insert("title".to_string(), t.clone());
+            }
+            _ if !self.raw.trim().is_empty() => {
+                entry.fields.insert("title".to_string(), self.raw.clone());
+            }
+            _ => {}
         }
 
         if let Some(a) = &self.authors {

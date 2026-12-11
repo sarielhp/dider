@@ -28,14 +28,15 @@ static LEADING_LABEL_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 pub(crate) static YEAR_PAREN_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"\((?:(?:Jan(?:uary|\.)?|Feb(?:ruary|\.)?|Mar(?:ch|\.)?|Apr(?:il|\.)?|May|Jun(?:e|\.)?|Jul(?:y|\.)?|Aug(?:ust|\.)?|Sep(?:tember|\.)?|Oct(?:ober|\.)?|Nov(?:ember|\.)?|Dec(?:ember|\.)?|Spring|Summer|Fall|Autumn|Winter)\s+)?(?P<year>19\d{2}|20\d{2})\)").unwrap()
+    Regex::new(r"\((?:(?:Jan(?:uary|\.)?|Feb(?:ruary|\.)?|Mar(?:ch|\.)?|Apr(?:il|\.)?|May|Jun(?:e|\.)?|Jul(?:y|\.)?|Aug(?:ust|\.)?|Sep(?:tember|\.)?|Oct(?:ober|\.)?|Nov(?:ember|\.)?|Dec(?:ember|\.)?|Spring|Summer|Fall|Autumn|Winter)\s+)?(?P<year>(?:18|19|20)\d{2})[a-zA-Z]?\)").unwrap()
 });
 
-static YEAR_TRAILING_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:,|\.)\s*(?P<year>19\d{2}|20\d{2})(?:\.|\s|$)").unwrap());
+static YEAR_TRAILING_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:,|\.)\s*(?P<year>(?:18|19|20)\d{2})[a-zA-Z]?(?:\.|\s|$)").unwrap()
+});
 
 pub(crate) static YEAR_ANY_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b(?P<year>19\d{2}|20\d{2})\b").unwrap());
+    LazyLock::new(|| Regex::new(r"\b(?P<year>(?:18|19|20)\d{2})[a-zA-Z]?\b").unwrap());
 
 static TERMINAL_PAGES_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:,\s*|\s+)(?:(?:pp\.?|pages|p\.)\s*)?(?P<pages>\d{1,5}(?:\s*[-–—]\s*\d{1,5})?)\s*\.?$").unwrap()
@@ -158,8 +159,30 @@ pub fn is_publisher_or_city_anchor(text: &str) -> bool {
 }
 
 static VENUE_PAGES_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)(?:,\s*)?\b(?:pp\.?|pages?)\s*(?P<a>\d{1,5})\s*[-–—]+\s*(?P<b>\d{1,5})")
+    Regex::new(r"(?i)(?:,\s*)?\b(?:pp\.?|pages?|p\.)\s*(?P<a>\d{1,5})\s*[-–—]+\s*(?P<b>\d{1,5})")
         .unwrap()
+});
+
+static VENUE_SINGLE_PAGE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:,\s*)?\b(?:pp\.?|pages?|p\.)\s*(?P<a>\d{1,5})\b").unwrap()
+});
+
+static VENUE_COMMA_VOL_PAGES_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?:,\s*)(?P<vol>\d{1,4})\s*(?:\(\s*[0-9A-Za-z/–-]{1,8}\s*\))?\s*,\s*(?P<a>\d{1,5})\s*[-–—]+\s*(?P<b>\d{1,5})",
+    )
+    .unwrap()
+});
+
+static VENUE_TRAILING_RANGE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?:,\s*|\s+)(?P<a>\d{1,5})\s*[-–—]+\s*(?P<b>\d{1,5})(?:\s*,\s*(?:18|19|20)\d{2}[a-zA-Z]?)?\s*\.?$",
+    )
+    .unwrap()
+});
+
+static VENUE_FORTHCOMING_TAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(?:^|,\s*|\s+)(?:to appear|in press|forthcoming)\s*\.?$").unwrap()
 });
 
 static VENUE_VOL_PAGES_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -170,7 +193,7 @@ static VENUE_VOL_PAGES_RE: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 static VENUE_TRAILING_YEAR_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:,\s*|\s+)(?:19|20)\d{2}\s*\.?$").unwrap());
+    LazyLock::new(|| Regex::new(r"(?:,\s*|\s+)(?:18|19|20)\d{2}[a-zA-Z]?\s*\.?$").unwrap());
 
 static VENUE_LEADING_IN_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^in[:\s]+").unwrap());
@@ -185,13 +208,27 @@ pub(crate) struct VenueParts {
 
 /// Splits `In Proc. Foo, 27(2):97–111, 1984` style venue strings into the bare
 /// venue plus volume and pages, dropping a trailing year and a leading `In`.
+fn is_year_like_number(s: &str) -> bool {
+    s.len() == 4 && s.chars().all(|c| c.is_ascii_digit()) && matches!(&s[..2], "18" | "19" | "20")
+}
+
 pub(crate) fn split_venue_metadata(venue: &str) -> VenueParts {
     let mut parts = VenueParts::default();
-    let mut s = VENUE_LEADING_IN_RE.replace(venue.trim(), "").to_string();
+    let mut s = VENUE_FORTHCOMING_TAIL_RE
+        .replace(venue.trim(), "")
+        .to_string();
+    s = VENUE_LEADING_IN_RE.replace(s.trim(), "").to_string();
 
     if let Some(caps) = VENUE_PAGES_RE.captures(&s)
         && let Some(m) = caps.get(0)
     {
+        parts.pages = Some(format!("{}-{}", &caps["a"], &caps["b"]));
+        s.replace_range(m.range(), " ");
+    } else if let Some(caps) = VENUE_COMMA_VOL_PAGES_RE.captures(&s)
+        && !is_year_like_number(&caps["vol"])
+        && let Some(m) = caps.get(0)
+    {
+        parts.volume = Some(caps["vol"].to_string());
         parts.pages = Some(format!("{}-{}", &caps["a"], &caps["b"]));
         s.replace_range(m.range(), " ");
     } else if let Some(caps) = VENUE_VOL_PAGES_RE.captures(&s)
@@ -200,9 +237,26 @@ pub(crate) fn split_venue_metadata(venue: &str) -> VenueParts {
         parts.volume = Some(caps["vol"].to_string());
         parts.pages = Some(format!("{}-{}", &caps["a"], &caps["b"]));
         s.replace_range(m.range(), " ");
+    } else if let Some(caps) = VENUE_TRAILING_RANGE_RE.captures(&s)
+        && let Some(m) = caps.get(0)
+    {
+        parts.pages = Some(format!("{}-{}", &caps["a"], &caps["b"]));
+        s.replace_range(m.range(), " ");
+    } else if let Some(caps) = VENUE_SINGLE_PAGE_RE.captures(&s)
+        && let Some(m) = caps.get(0)
+    {
+        parts.pages = Some(caps["a"].to_string());
+        s.replace_range(m.range(), " ");
     }
 
-    let s = VENUE_TRAILING_YEAR_RE.replace(s.trim(), "").to_string();
+    for _ in 0..3 {
+        let replaced = VENUE_TRAILING_YEAR_RE.replace(s.trim(), "").to_string();
+        if replaced == s.trim() {
+            break;
+        }
+        s = replaced;
+    }
+    let s = VENUE_FORTHCOMING_TAIL_RE.replace(s.trim(), "").to_string();
     let mut collapsed = s.split_whitespace().collect::<Vec<_>>().join(" ");
     while collapsed.contains(", ,") || collapsed.contains(",,") {
         collapsed = collapsed.replace(", ,", ",").replace(",,", ",");
@@ -226,9 +280,29 @@ fn finalize_venue(parsed: &mut ParsedReference) {
     }
 }
 
+fn normalize_empty_fields(parsed: &mut ParsedReference) {
+    let fields: [&mut Option<String>; 9] = [
+        &mut parsed.label,
+        &mut parsed.authors,
+        &mut parsed.year,
+        &mut parsed.title,
+        &mut parsed.venue,
+        &mut parsed.volume,
+        &mut parsed.pages,
+        &mut parsed.doi,
+        &mut parsed.arxiv_id,
+    ];
+    for field in fields {
+        if field.as_deref().is_some_and(|v| v.trim().is_empty()) {
+            *field = None;
+        }
+    }
+}
+
 pub fn parse_reference(raw: &str) -> ParsedReference {
     let mut parsed = parse_reference_raw(raw);
     finalize_venue(&mut parsed);
+    normalize_empty_fields(&mut parsed);
     parsed
 }
 
@@ -249,6 +323,7 @@ fn parse_reference_raw(raw: &str) -> ParsedReference {
         && is_valid_author_prefix(chunks[0])
         && !chunks[0].contains(':')
         && !chunks[0].contains(';')
+        && !chunks[0].contains('&')
         && !chunks[0].ends_with(',')
         && !chunks[1].to_lowercase().starts_with("and ")
         && !chunks[1].starts_with("& ")
@@ -356,6 +431,17 @@ fn normalize_num_token(s: &str) -> String {
 }
 
 pub fn strip_leading_label(raw: &str) -> (Option<String>, String) {
+    // Bare OCR label: lowercase "l." (or "l,") for item 1. Uppercase "L."
+    // is an author initial and must be left alone.
+    let trimmed_start = raw.trim_start();
+    if let Some(rest) = trimmed_start
+        .strip_prefix("l.")
+        .or_else(|| trimmed_start.strip_prefix("l,"))
+        && trimmed_start.len() > 2
+        && rest.starts_with(|c: char| c.is_whitespace())
+    {
+        return (Some("1".to_string()), rest.trim().to_string());
+    }
     let Some(caps) = LEADING_LABEL_RE.captures(raw) else {
         return (None, raw.to_string());
     };
@@ -451,7 +537,10 @@ fn extract_author_title_venue(
             let pre_clean = pre_text
                 .trim_end_matches([' ', ',', ':', ';', '"', '“', '”', '\'', '‘', '’'])
                 .trim();
-            let pre_no_in = if pre_clean.to_lowercase().ends_with("in") {
+            let pre_no_in = if pre_clean.to_lowercase().ends_with("in")
+                && pre_clean.len() >= 2
+                && pre_clean.is_char_boundary(pre_clean.len() - 2)
+            {
                 pre_clean[..pre_clean.len() - 2]
                     .trim_end_matches([' ', ',', ':', ';'])
                     .trim()
@@ -515,12 +604,38 @@ pub(crate) fn split_sentence_chunks(text: &str) -> Vec<&str> {
     let chars: Vec<(usize, char)> = text.char_indices().collect();
 
     for i in 0..chars.len() {
-        if chars[i].1 == '.' && i + 1 < chars.len() && chars[i + 1].1.is_whitespace() {
+        let c = chars[i].1;
+        if (c == '?' || c == '!')
+            && i + 1 < chars.len()
+            && chars[i + 1].1.is_whitespace()
+            && last_idx < chars[i].0
+        {
+            chunks.push(text[last_idx..chars[i].0 + c.len_utf8()].trim());
+            last_idx = chars[i].0 + c.len_utf8();
+            continue;
+        }
+        if c == '.' && i + 1 < chars.len() && chars[i + 1].1.is_whitespace() {
             let prefix = &text[last_idx..chars[i].0];
-            if !is_abbreviation_or_initial(prefix) {
-                chunks.push(prefix.trim());
-                last_idx = chars[i].0 + 1;
+            if is_abbreviation_or_initial(prefix) {
+                // "et al. Title": the period after "al" ends the author
+                // list when a capitalized title follows, but not before
+                // a parenthesized year ("et al. (2017) ...").
+                let last_word = prefix
+                    .split_whitespace()
+                    .next_back()
+                    .unwrap_or("")
+                    .trim_matches(|ch: char| ch == '(' || ch == '[' || ch == '"' || ch == '\'')
+                    .to_lowercase();
+                let next_upper = chars[i + 1..]
+                    .iter()
+                    .find(|&&(_, ch)| !ch.is_whitespace())
+                    .is_some_and(|&(_, ch)| ch.is_uppercase());
+                if !(last_word == "al" && next_upper) {
+                    continue;
+                }
             }
+            chunks.push(prefix.trim());
+            last_idx = chars[i].0 + 1;
         }
     }
 
@@ -582,9 +697,34 @@ fn split_title_venue(rest: &str) -> (Option<String>, Option<String>) {
     } else if chunks.len() == 1 {
         (Some(clean_field(chunks[0])), None)
     } else {
-        let title = clean_field(chunks[0]);
-        let venue = clean_venue_field(&chunks[1..].join(". "));
-        (Some(title), venue)
+        // Multi-sentence titles ("Can it be faster? A lower bound. J. ACM"):
+        // the venue starts at the first chunk that begins with a venue
+        // anchor; everything before it is title.
+        let split_at = (2..chunks.len()).find(|&i| {
+            let lower = chunks[i].to_lowercase();
+            VENUE_ANCHORS.iter().any(|a| lower.starts_with(a))
+        });
+        match split_at {
+            Some(i) => {
+                let mut title_joined = String::new();
+                for (j, chunk) in chunks[..i].iter().enumerate() {
+                    if j > 0 && !title_joined.ends_with(['?', '!']) {
+                        title_joined.push_str(". ");
+                    } else if j > 0 {
+                        title_joined.push(' ');
+                    }
+                    title_joined.push_str(chunk);
+                }
+                let title = clean_field(&title_joined);
+                let venue = clean_venue_field(&chunks[i..].join(". "));
+                (Some(title), venue)
+            }
+            None => {
+                let title = clean_field(chunks[0]);
+                let venue = clean_venue_field(&chunks[1..].join(". "));
+                (Some(title), venue)
+            }
+        }
     }
 }
 
@@ -668,10 +808,7 @@ fn extract_terminal_pages(text: &str) -> (Option<String>, String) {
         let lower_full = full_match.as_str().to_lowercase();
         let is_explicit_pp =
             lower_full.contains("pp") || lower_full.contains("pages") || lower_full.contains("p.");
-        let is_lone_year = (pages_str.starts_with("19") || pages_str.starts_with("20"))
-            && pages_str.len() == 4
-            && pages_str.chars().all(|c| c.is_ascii_digit())
-            && !YEAR_PAREN_RE.is_match(prefix);
+        let is_lone_year = is_year_like_number(pages_str);
 
         if !is_lone_year || is_explicit_pp {
             let cleaned_pages = pages_str.replace(['–', '—'], "-");

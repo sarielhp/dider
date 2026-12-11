@@ -14,11 +14,11 @@ pub use super::refs_segment::{
 };
 
 pub(crate) static BRACKETED_ITEM_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*(?:\[\s*(?:(?:\d{1,3}|[A-Za-z0-9+]{1,8})\s*\]|\d{1,3}\s*[1lI|]\s+[A-Z])|\{\s*\d{1,3}\s*[\]\}]|\(\s*\d{1,3}\s*[\]\)]|[\[|I1]\s*[A-Za-z0-9+]{1,8}\s*[\]|Il1]\s+[A-Z])\s*").unwrap()
+    Regex::new(r"^\s*(?:\[\s*(?:(?:\d{1,3}|[A-Za-z0-9+]{1,8})\s*\]|\d{1,3}\s*[1lI|]\s+\p{Lu})|\{\s*\d{1,3}\s*[\]\}]|\(\s*\d{1,3}\s*[\]\)]|[\[|I1]\s*[A-Za-z0-9+]{1,8}\s*[\]|Il1]\s+\p{Lu})\s*").unwrap()
 });
 
 pub(crate) static NUMBERED_ITEM_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^\s*(?:[.]\s*)?(?P<num>(?:\d(?:\s+\d)*|\d{1,3})|(?:[Il]{1,2}\s*\d{0,2})|(?:IO)|(?:1I)|(?:[\[(]?[A-Za-z]?\d{1,3}[\])]?))\s*(?:[.,:)\]])\s*(?:[.]\s*)?(?P<rest>(?:[A-Z]|de\s+[A-Z]|van\s+[A-Z]|von\s+[A-Z]).*)").unwrap()
+    Regex::new(r"^\s*(?:[.]\s*)?(?P<num>(?:\d(?:\s+\d)*|\d{1,3})|(?:[Il]{1,2}\s*\d{0,2})|(?:IO)|(?:1I)|(?:[\[(]?[A-Za-z]?\d{1,3}[\])]?))\s*(?:[.,:)\]])\s*(?:[.]\s*)?(?P<rest>(?:\p{Lu}|(?:de|van|von|der|den)\s+(?:(?:de|van|von|der|den)\s+)*\p{Lu}).*)").unwrap()
 });
 
 static DOCUMENT_TAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
@@ -109,7 +109,7 @@ pub(crate) fn is_running_header(line: &str) -> bool {
 }
 
 pub(crate) static YEAR_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\b(18\d{2}|19\d{2}|20[0-2]\d|2030)\b").unwrap());
+    LazyLock::new(|| Regex::new(r"\b(18\d{2}|19\d{2}|20[0-2]\d|2030)[a-zA-Z]?\b").unwrap());
 
 pub use crate::pdf_extractor::is_scanned_pdf;
 

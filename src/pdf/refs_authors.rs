@@ -44,10 +44,7 @@ pub fn is_likely_author_name(s: &str) -> bool {
     let lower_first = words[0].to_lowercase();
     let is_initial_a = words[0] == "A"
         && words.len() >= 2
-        && words[1]
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_uppercase());
+        && words[1].chars().next().is_some_and(|c| c.is_uppercase());
     if !is_initial_a
         && matches!(
             lower_first.as_str(),
@@ -58,10 +55,10 @@ pub fn is_likely_author_name(s: &str) -> bool {
     }
     words.iter().any(|w| {
         let clean_w = w.trim_matches('.');
-        let is_dotless_initial = (clean_w.len() == 1
-            && clean_w.chars().all(|c| c.is_ascii_uppercase()))
-            || (clean_w.len() == 2
-                && clean_w.chars().all(|c| c.is_ascii_uppercase())
+        let n_chars = clean_w.chars().count();
+        let is_dotless_initial = (n_chars == 1 && clean_w.chars().all(|c| c.is_uppercase()))
+            || (n_chars == 2
+                && clean_w.chars().all(|c| c.is_uppercase())
                 && !matches!(
                     clean_w.to_lowercase().as_str(),
                     "in" | "on"
@@ -77,9 +74,7 @@ pub fn is_likely_author_name(s: &str) -> bool {
                         | "no"
                 ));
         is_dotless_initial
-            || (w.contains('.')
-                && clean_w.len() <= 3
-                && clean_w.chars().any(|c| c.is_ascii_uppercase()))
+            || (w.contains('.') && n_chars <= 3 && clean_w.chars().any(|c| c.is_uppercase()))
             || matches!(
                 clean_w.to_ascii_lowercase().as_str(),
                 "de" | "van" | "von" | "der" | "den"
@@ -132,13 +127,13 @@ pub fn split_leading_initials(s: &str) -> Option<(String, String)> {
     while idx < words.len() && idx < 3 {
         let w = words[idx];
         let clean = w.trim_matches('.');
-        let is_init = (clean.len() == 1
-            && clean.chars().next().is_some_and(|c| c.is_ascii_uppercase()))
+        let is_init = (clean.chars().count() == 1
+            && clean.chars().next().is_some_and(|c| c.is_uppercase()))
             || (w.contains('.')
                 && clean.len() <= 6
                 && clean
                     .chars()
-                    .all(|c| c == '.' || c == '-' || c.is_ascii_uppercase()));
+                    .all(|c| c == '.' || c == '-' || c.is_uppercase()));
         if !is_init {
             break;
         }
@@ -200,12 +195,39 @@ fn is_all_caps_conjunction_author(before: &str, tail: &str) -> bool {
     })
 }
 
+fn is_conjunction_surname_candidate(surname: &str) -> bool {
+    let words: Vec<&str> = surname.split_whitespace().collect();
+    if words.is_empty() || words.len() > 3 {
+        return false;
+    }
+    let lower_first = words[0].to_lowercase();
+    if matches!(
+        lower_first.as_str(),
+        "the" | "on" | "a" | "an" | "in" | "vol" | "no" | "and"
+    ) {
+        return false;
+    }
+    words.iter().all(|w| {
+        let lower = w.to_lowercase();
+        matches!(
+            lower.as_str(),
+            "de" | "van" | "von" | "der" | "den" | "ten" | "ter"
+        ) || w.chars().next().is_some_and(|c| c.is_uppercase())
+    }) && !surname.chars().any(|c| c.is_ascii_digit())
+}
+
 pub fn split_authors_by_conjunction(text: &str) -> Option<(String, String)> {
     for mat in CONJUNCTION_RE.find_iter(text) {
         let after_and = &text[mat.end()..];
         if let Some(comma_offset) = after_and.find(',') {
             let candidate_author_tail = after_and[..comma_offset].trim();
+            // "Smith, J. & Jones, K. Title": the tail before the comma is a
+            // bare surname; the initials (glued to the title) follow it.
+            let after_comma = after_and[comma_offset + 1..].trim_start();
+            let is_surname_initials = is_conjunction_surname_candidate(candidate_author_tail)
+                && split_leading_initials(after_comma).is_some();
             let is_author = is_likely_author_name(candidate_author_tail)
+                || is_surname_initials
                 || is_all_caps_conjunction_author(&text[..mat.start()], candidate_author_tail);
             if is_author {
                 let split_idx = mat.end() + comma_offset;
@@ -295,11 +317,29 @@ pub fn split_authors_by_delimiter(text: &str) -> Option<(String, String)> {
     None
 }
 
+fn starts_with_particle_surname(prefix: &str) -> bool {
+    let mut words = prefix.split_whitespace();
+    let Some(first) = words.next() else {
+        return false;
+    };
+    if !matches!(
+        first.to_lowercase().as_str(),
+        "de" | "van" | "von" | "der" | "den" | "ten" | "ter"
+    ) {
+        return false;
+    }
+    words
+        .next()
+        .is_some_and(|w| w.chars().next().is_some_and(|c| c.is_uppercase()))
+}
+
 pub fn is_valid_author_prefix(prefix: &str) -> bool {
     if prefix.len() < 3 || prefix.len() > 100 {
         return false;
     }
-    if !prefix.starts_with(|c: char| c.is_ascii_uppercase()) {
+    let starts_ok = prefix.chars().next().is_some_and(|c| c.is_uppercase())
+        || starts_with_particle_surname(prefix);
+    if !starts_ok {
         return false;
     }
     if COLON_AUTHOR_BLACKLIST_RE.is_match(prefix) {
@@ -366,12 +406,109 @@ fn try_parse_author_chunk_with_initials(
     None
 }
 
+fn split_et_al_chunk(chunk: &str) -> Option<(String, String)> {
+    let lower = chunk.to_lowercase();
+    if !lower.starts_with("et al") && !lower.starts_with("et ai") && !lower.starts_with("etal") {
+        return None;
+    }
+    if let Some(dot) = chunk.find('.') {
+        let head = chunk[..=dot].trim().to_string();
+        let rest = chunk[dot + 1..].trim().to_string();
+        return Some((head, rest));
+    }
+    let words: Vec<&str> = chunk.split_whitespace().collect();
+    let head_len = if lower.starts_with("etal") { 1 } else { 2 };
+    let head_len = head_len.min(words.len());
+    Some((words[..head_len].join(" "), words[head_len..].join(" ")))
+}
+
+fn is_dotless_initial_token(w: &str) -> bool {
+    let dotted = w.ends_with('.');
+    let clean = w.trim_end_matches('.');
+    let chars: Vec<char> = clean.chars().collect();
+    match chars.len() {
+        1 => chars[0].is_uppercase() && (dotted || (chars[0] != 'A' && chars[0] != 'I')),
+        2..=3 => chars.iter().all(|c| c.is_uppercase()),
+        _ => false,
+    }
+}
+
+fn is_surname_word_for_dotless(w: &str) -> bool {
+    let lower = w.to_lowercase();
+    if matches!(
+        lower.as_str(),
+        "de" | "van" | "von" | "der" | "den" | "ten" | "ter"
+    ) {
+        return true;
+    }
+    if matches!(
+        lower.as_str(),
+        "the" | "on" | "a" | "an" | "in" | "vol" | "no"
+    ) {
+        return false;
+    }
+    w.chars().count() >= 2
+        && w.chars().next().is_some_and(|c| c.is_uppercase())
+        && w.chars()
+            .all(|c| c.is_alphabetic() || c == '-' || c == '\'')
+}
+
+fn split_surname_dotless_initials(text: &str) -> Option<(String, String)> {
+    let words: Vec<&str> = text.split_whitespace().collect();
+    if words.len() < 4 {
+        return None;
+    }
+    let mut initials_start: Option<usize> = None;
+    let mut rest_start: Option<usize> = None;
+    for (idx, w) in words.iter().enumerate() {
+        if w.contains(',') {
+            return None;
+        }
+        if is_dotless_initial_token(w) {
+            if initials_start.is_none() {
+                if idx == 0 || idx > 3 {
+                    return None;
+                }
+                initials_start = Some(idx);
+            }
+            if idx - initials_start? >= 3 {
+                return None;
+            }
+            continue;
+        }
+        if initials_start.is_some() {
+            rest_start = Some(idx);
+            break;
+        }
+        if idx >= 3 || !is_surname_word_for_dotless(w) {
+            return None;
+        }
+    }
+    let istart = initials_start?;
+    let rstart = rest_start?;
+    if rstart - istart > 3 || words.len() - rstart < 2 {
+        return None;
+    }
+    let first_rest = words[rstart];
+    if !first_rest
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_uppercase() || c == '"' || c == '\'')
+    {
+        return None;
+    }
+    Some((words[..rstart].join(" "), words[rstart..].join(" ")))
+}
+
 pub fn split_authors_from_rest(text: &str) -> (Option<String>, String) {
     if let Some((authors, rest)) = split_authors_by_conjunction(text) {
         return (clean_author_field(&authors), rest);
     }
     if let Some((authors, rest)) = split_authors_by_colon(text) {
         return (clean_author_field(&authors), rest);
+    }
+    if let Some((authors, rest)) = split_surname_dotless_initials(text) {
+        return (Some(authors), rest);
     }
 
     let chunks: Vec<&str> = text.split(',').map(|s| s.trim()).collect();
@@ -383,7 +520,54 @@ pub fn split_authors_from_rest(text: &str) -> (Option<String>, String) {
     let mut i = 0;
     while i < chunks.len() {
         let lower_chunk = chunks[i].to_lowercase();
-        let is_et_al = lower_chunk.starts_with("et al") || lower_chunk.starts_with("et ai");
+        let is_et_al = lower_chunk.starts_with("et al")
+            || lower_chunk.starts_with("et ai")
+            || lower_chunk.starts_with("etal");
+        if is_et_al && let Some((head, glue_rest)) = split_et_al_chunk(chunks[i]) {
+            author_chunks.push(head);
+            if !glue_rest.is_empty() {
+                let mut rest_parts = vec![glue_rest];
+                rest_parts.extend(chunks[i + 1..].iter().map(|s| s.to_string()));
+                return (Some(author_chunks.join(", ")), rest_parts.join(", "));
+            }
+            i += 1;
+            continue;
+        }
+        // Surname chunk followed by an initials chunk glued to the title
+        // ("van der Berg" + "J. Title ..."). This must run before pushing
+        // the surname alone, which the particle rule in
+        // is_likely_author_name would otherwise do. Initial-first chunks
+        // ("J. Smith") are excluded: they are complete authors already.
+        if i + 1 < chunks.len()
+            && split_leading_initials(chunks[i]).is_none()
+            && let Some((inits, glue_rest)) = split_leading_initials(chunks[i + 1])
+            && !glue_rest.is_empty()
+            && !is_initials_token(chunks[i + 1])
+            && glue_rest
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_uppercase() || c == '"' || c == '\'')
+        {
+            let s_words: Vec<&str> = chunks[i].split_whitespace().collect();
+            let first_lower = s_words.first().map_or_else(String::new, |w| {
+                w.trim_start_matches(|c: char| c.is_whitespace() || c == '&')
+                    .trim_start_matches("and ")
+                    .to_lowercase()
+            });
+            if !s_words.is_empty()
+                && s_words.len() <= 3
+                && !matches!(
+                    first_lower.as_str(),
+                    "the" | "on" | "a" | "an" | "in" | "vol" | "no"
+                )
+            {
+                author_chunks.push(chunks[i].to_string());
+                author_chunks.push(inits);
+                let mut rest_parts = vec![glue_rest];
+                rest_parts.extend(chunks[i + 2..].iter().map(|s| s.to_string()));
+                return (Some(author_chunks.join(", ")), rest_parts.join(", "));
+            }
+        }
         if is_likely_author_name(chunks[i]) || is_et_al {
             author_chunks.push(chunks[i].to_string());
             i += 1;

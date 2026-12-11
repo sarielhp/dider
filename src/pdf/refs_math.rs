@@ -20,11 +20,13 @@ static VOLUME_BEFORE_YEAR_RE: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-static YEAR_COMMA_TAIL_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:,\s*|\s+)(?P<year>19\d{2}|20\d{2})\s*\.?$").unwrap());
+static YEAR_COMMA_TAIL_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:,\s*|\s+)(?P<year>(?:18|19|20)\d{2})[a-zA-Z]?\s*\.?$").unwrap()
+});
 
-static YEAR_COMMA_ANYWHERE_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?:,\s*|\s+)(?P<year>19\d{2}|20\d{2})(?:,\s*|\s*\.?$)").unwrap());
+static YEAR_COMMA_ANYWHERE_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?:,\s*|\s+)(?P<year>(?:18|19|20)\d{2})[a-zA-Z]?(?:,\s*|\s*\.?$)").unwrap()
+});
 
 static QUOTED_TITLE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"["“'‘~](?P<title>[^"”'’~]{5,})["”'’]"#).unwrap());
@@ -66,7 +68,10 @@ pub fn split_quoted_title_or_venue(trimmed: &str) -> Option<(Option<String>, Opt
         let pre_clean = pre_text
             .trim_end_matches([' ', ',', ':', ';', '"', '“', '”', '\'', '‘', '’'])
             .trim();
-        let pre_no_in = if pre_clean.to_lowercase().ends_with("in") {
+        let pre_no_in = if pre_clean.to_lowercase().ends_with("in")
+            && pre_clean.len() >= 2
+            && pre_clean.is_char_boundary(pre_clean.len() - 2)
+        {
             pre_clean[..pre_clean.len() - 2]
                 .trim_end_matches([' ', ',', ':', ';'])
                 .trim()
@@ -114,6 +119,23 @@ fn split_at_dot_before_anchor(text: &str) -> Option<(&str, &str)> {
     None
 }
 
+fn split_at_last_sentence_dot(text: &str) -> Option<(&str, &str)> {
+    for (dot_idx, _) in text.char_indices().filter(|&(_, c)| c == '.').rev() {
+        let after_dot = text[dot_idx + 1..].trim();
+        let before_dot = text[..dot_idx].trim();
+        if before_dot.len() < 10 || after_dot.is_empty() {
+            continue;
+        }
+        if is_abbreviation_or_initial(before_dot) {
+            continue;
+        }
+        if after_dot.starts_with(|c: char| c.is_uppercase()) {
+            return Some((before_dot, after_dot));
+        }
+    }
+    None
+}
+
 fn post_process_split_math(title_raw: &str, venue_raw: &str) -> (Option<String>, Option<String>) {
     if let Some((clean_title, pub_city)) = split_at_dot_before_anchor(title_raw) {
         let venue = if venue_raw.trim().is_empty() {
@@ -121,6 +143,16 @@ fn post_process_split_math(title_raw: &str, venue_raw: &str) -> (Option<String>,
         } else {
             format!("{pub_city}, {venue_raw}")
         };
+        return (clean_field_opt(clean_title), clean_venue_field(&venue));
+    }
+    // The venue candidate carries no words at all (just a year or page
+    // range), so the real venue must be the final sentence of the title
+    // chunk: "Geometric approximation algorithms. Mathematical Surveys, 2011".
+    let venue_has_no_words = !venue_raw.chars().any(|c| c.is_alphabetic());
+    if venue_has_no_words
+        && let Some((clean_title, pub_city)) = split_at_last_sentence_dot(title_raw)
+    {
+        let venue = format!("{pub_city}, {venue_raw}");
         return (clean_field_opt(clean_title), clean_venue_field(&venue));
     }
     (clean_field_opt(title_raw), clean_venue_field(venue_raw))
@@ -217,6 +249,14 @@ pub fn split_title_and_venue_math(text: &str) -> (Option<String>, Option<String>
                 let title = dot_chunks[..i].join(". ");
                 return (clean_field_opt(&title), clean_venue_field(&candidate_venue));
             }
+        }
+        // No anchor matched (e.g. "Mathematical Surveys", "Discrete
+        // Mathematics" after the year was stripped): the final sentence
+        // chunk is the venue.
+        let last = dot_chunks[dot_chunks.len() - 1];
+        if last.chars().next().is_some_and(|c| c.is_uppercase()) {
+            let title = dot_chunks[..dot_chunks.len() - 1].join(". ");
+            return (clean_field_opt(&title), clean_venue_field(last));
         }
     }
 

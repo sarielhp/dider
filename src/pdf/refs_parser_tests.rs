@@ -978,3 +978,558 @@ fn test_parse_0003_references() {
         Some("Hector: Connecting Words with Definitions")
     );
 }
+
+#[test]
+fn adversarial_authors_period_comma_and_dotless_styles() {
+    // Initials-first, period separators.
+    let p = parse_reference(
+        "[1] A. B. Lastname. On the complexity of sorting networks. J. ACM 45(6):891-923, 1998.",
+    );
+    assert_eq!(p.authors.as_deref(), Some("A. B. Lastname"));
+    assert_eq!(
+        p.title.as_deref(),
+        Some("On the complexity of sorting networks")
+    );
+
+    // Surname, initials.
+    let p =
+        parse_reference("[2] Lastname, A. B. On the complexity of sorting networks. J. ACM, 1998.");
+    assert_eq!(p.authors.as_deref(), Some("Lastname, A. B."));
+    assert_eq!(
+        p.title.as_deref(),
+        Some("On the complexity of sorting networks")
+    );
+
+    // Surname + dotless initials (with and without the final dot).
+    let p = parse_reference("[3] Smith J. Sorting networks. J. ACM, 1998.");
+    assert_eq!(p.authors.as_deref(), Some("Smith J."));
+    assert_eq!(p.title.as_deref(), Some("Sorting networks"));
+    assert_eq!(p.venue.as_deref(), Some("J. ACM"));
+
+    let p = parse_reference("[3] Smith JK. Sorting networks. J. ACM, 1998.");
+    assert_eq!(p.authors.as_deref(), Some("Smith JK."));
+    assert_eq!(p.title.as_deref(), Some("Sorting networks"));
+
+    let p = parse_reference("[3] Smith J Sorting networks here. J. ACM, 1998.");
+    assert_eq!(p.authors.as_deref(), Some("Smith J"));
+    assert_eq!(p.title.as_deref(), Some("Sorting networks here"));
+
+    // Comma + dotless initials were already handled; keep them pinned.
+    let p = parse_reference("[4] Smith, JK. Sorting networks. J. ACM, 1998.");
+    assert_eq!(p.authors.as_deref(), Some("Smith, JK."));
+    assert_eq!(p.title.as_deref(), Some("Sorting networks"));
+}
+
+#[test]
+fn adversarial_authors_particles_and_hyphenated_surnames() {
+    let p = parse_reference(
+        "[4] van der Berg, J. Title about computational geometry. Discrete Comput. Geom., 2001.",
+    );
+    assert_eq!(p.authors.as_deref(), Some("van der Berg, J."));
+    assert_eq!(
+        p.title.as_deref(),
+        Some("Title about computational geometry")
+    );
+    assert_eq!(p.venue.as_deref(), Some("Discrete Comput. Geom"));
+
+    let p = parse_reference(
+        "[5] J. van der Berg. Title about computational geometry. Discrete Comput. Geom., 2001.",
+    );
+    assert_eq!(p.authors.as_deref(), Some("J. van der Berg"));
+    assert_eq!(
+        p.title.as_deref(),
+        Some("Title about computational geometry")
+    );
+
+    let p = parse_reference(
+        "[6] Har-Peled, S. Geometric approximation algorithms. Mathematical Surveys, 2011.",
+    );
+    assert_eq!(p.authors.as_deref(), Some("Har-Peled, S."));
+    assert_eq!(
+        p.title.as_deref(),
+        Some("Geometric approximation algorithms")
+    );
+    assert_eq!(p.venue.as_deref(), Some("Mathematical Surveys"));
+    assert_eq!(p.year.as_deref(), Some("2011"));
+
+    let p = parse_reference(
+        "[7] S. Har-Peled. Geometric approximation algorithms. Math. Surveys, 2011.",
+    );
+    assert_eq!(p.authors.as_deref(), Some("S. Har-Peled"));
+    assert_eq!(
+        p.title.as_deref(),
+        Some("Geometric approximation algorithms")
+    );
+
+    // Venue with no anchor word at all, after a sentence dot in the
+    // same comma chunk as the title.
+    let p = parse_reference(
+        "[11] Smith, J. Sorting in discrete structures. Discrete Mathematics, 2020.",
+    );
+    assert_eq!(p.title.as_deref(), Some("Sorting in discrete structures"));
+    assert_eq!(p.venue.as_deref(), Some("Discrete Mathematics"));
+}
+
+#[test]
+fn adversarial_authors_etal_and_conjunctions() {
+    let p = parse_reference(
+        "[10] Smith, J., Jones, K., et al. A study of distributed sorting. Proc. 25th SODA, pages 1-10, 2014.",
+    );
+    let authors = p.authors.as_deref().unwrap_or("");
+    assert!(
+        authors.contains("Smith") && authors.contains("Jones"),
+        "{authors}"
+    );
+    assert!(authors.contains("et al"), "{authors}");
+    assert_eq!(p.title.as_deref(), Some("A study of distributed sorting"));
+    assert_eq!(p.venue.as_deref(), Some("Proc. 25th SODA"));
+    assert_eq!(p.pages.as_deref(), Some("1-10"));
+    assert_eq!(p.year.as_deref(), Some("2014"));
+    assert_eq!(p.synthesize_entry().entry_type, "inproceedings");
+
+    let p = parse_reference(
+        "[11] A. Smith, B. Jones, et al. A study of distributed sorting. In Proc. 25th SODA, pages 1-10, 2014.",
+    );
+    assert_eq!(p.title.as_deref(), Some("A study of distributed sorting"));
+    assert_eq!(p.pages.as_deref(), Some("1-10"));
+    assert!(p.authors.as_deref().unwrap_or("").contains("et al"));
+
+    let p = parse_reference("[7] J. Smith et al. Sorting networks. J. ACM, 1998.");
+    assert_eq!(p.title.as_deref(), Some("Sorting networks"));
+    assert_eq!(p.venue.as_deref(), Some("J. ACM"));
+    assert!(p.authors.as_deref().unwrap_or("").contains("et al"));
+
+    let p = parse_reference("[Vas+17] A. Vaswani et al. Attention mechanisms. NeurIPS, 2017.");
+    assert_eq!(p.label.as_deref(), Some("Vas+17"));
+    assert_eq!(p.title.as_deref(), Some("Attention mechanisms"));
+    assert_eq!(p.venue.as_deref(), Some("NeurIPS"));
+
+    // "&" and "and" with surname-comma-initials order.
+    let p = parse_reference("[12] Smith, J. & Jones, K. A study of sorting. J. ACM, 2014.");
+    assert_eq!(p.authors.as_deref(), Some("Smith, J. & Jones, K"));
+    assert_eq!(p.title.as_deref(), Some("A study of sorting"));
+
+    let p = parse_reference("[5] Smith, J. and Jones, K. Sorting networks. J. ACM, 1998.");
+    assert_eq!(p.authors.as_deref(), Some("Smith, J. and Jones, K"));
+    assert_eq!(p.title.as_deref(), Some("Sorting networks"));
+
+    // Oxford comma and initials-first conjunctions keep working.
+    let p = parse_reference(
+        "[14] Smith, J., Jones, K., and Lee, M. A study of sorting networks. J. ACM, 2014.",
+    );
+    assert_eq!(
+        p.authors.as_deref(),
+        Some("Smith, J., Jones, K., and Lee, M")
+    );
+    assert_eq!(p.title.as_deref(), Some("A study of sorting networks"));
+
+    let p = parse_reference("[13] J. Smith & K. Jones. A study of sorting. J. ACM, 2014.");
+    assert_eq!(p.authors.as_deref(), Some("J. Smith & K. Jones"));
+    assert_eq!(p.title.as_deref(), Some("A study of sorting"));
+}
+
+#[test]
+fn adversarial_years_18xx_suffix_and_informal() {
+    let p = parse_reference(
+        "Poincaré, H. (1899). On the foundations of geometry. Revue de Métaphysique, 1899.",
+    );
+    assert_eq!(p.authors.as_deref(), Some("Poincaré, H"));
+    assert_eq!(p.year.as_deref(), Some("1899"));
+    assert_eq!(p.pages, None);
+    assert_eq!(p.venue.as_deref(), Some("Revue de Métaphysique"));
+
+    let p = parse_reference(
+        "[26] H. Poincaré. On the foundations of geometry. J. Math. Pures Appl., 1899.",
+    );
+    assert_eq!(p.year.as_deref(), Some("1899"));
+    assert_eq!(p.pages, None);
+    assert_eq!(p.venue.as_deref(), Some("J. Math. Pures Appl"));
+
+    let p = parse_reference("[17] J. Smith. Old geometry book. Springer, 1895.");
+    assert_eq!(p.year.as_deref(), Some("1895"));
+    assert_eq!(p.pages, None);
+    assert_eq!(p.synthesize_entry().entry_type, "book");
+
+    // Suffixed natbib years keep the bare year.
+    let p = parse_reference("Smith, J. (2019a). Sorting networks revisited. Journal of the ACM.");
+    assert_eq!(p.authors.as_deref(), Some("Smith, J"));
+    assert_eq!(p.year.as_deref(), Some("2019"));
+    assert_eq!(p.title.as_deref(), Some("Sorting networks revisited"));
+
+    let p = parse_reference("[28] J. Smith. Sorting networks. J. ACM, 2019a.");
+    assert_eq!(p.year.as_deref(), Some("2019"));
+    assert_eq!(p.venue.as_deref(), Some("J. ACM"));
+
+    let p = parse_reference("[27] Smith, J. Future sorting results. J. ACM, 2026.");
+    assert_eq!(p.year.as_deref(), Some("2026"));
+
+    // "to appear" must not leak into the venue field.
+    let p = parse_reference("[29] J. Smith. Sorting networks. Comm. ACM, to appear.");
+    assert!(p.is_informal);
+    assert_eq!(p.year, None);
+    assert_eq!(p.venue.as_deref(), Some("Comm. ACM"));
+}
+
+#[test]
+fn adversarial_venues_entry_types_and_pages() {
+    // In Proc. ... pages ..., year -> inproceedings/booktitle.
+    let p = parse_reference(
+        "[18] Smith, J. Fast sorting algorithms. In Proc. 25th SODA, pages 1-10, 2014.",
+    );
+    let entry = p.synthesize_entry();
+    assert_eq!(entry.entry_type, "inproceedings");
+    assert_eq!(
+        entry.fields.get("booktitle").map(String::as_str),
+        Some("Proc. 25th SODA")
+    );
+    assert_eq!(entry.fields.get("pages").map(String::as_str), Some("1-10"));
+
+    // J. ACM 45(6):891-923, 1998. -> article/journal/volume.
+    let p = parse_reference("[19] Smith, J. Fast sorting. J. ACM 45(6):891-923, 1998.");
+    let entry = p.synthesize_entry();
+    assert_eq!(entry.entry_type, "article");
+    assert_eq!(p.volume.as_deref(), Some("45"));
+    assert_eq!(p.pages.as_deref(), Some("891-923"));
+
+    // Comma-style volume/pages in a natbib venue are split out, not
+    // duplicated into the journal field.
+    let p =
+        parse_reference("Smith, J. (1998). Sorting networks. Journal of the ACM, 45(6), 891-923.");
+    assert_eq!(p.venue.as_deref(), Some("Journal of the ACM"));
+    assert_eq!(p.volume.as_deref(), Some("45"));
+    assert_eq!(p.pages.as_deref(), Some("891-923"));
+
+    // arXiv-only venue -> misc with eprint, not a fake journal.
+    let p = parse_reference(
+        "[20] Smith, J. Fast geometric algorithms. arXiv:1512.04349 [cs.CG], 2015.",
+    );
+    let entry = p.synthesize_entry();
+    assert_eq!(p.arxiv_id.as_deref(), Some("1512.04349"));
+    assert_eq!(entry.entry_type, "misc");
+    assert_eq!(
+        entry.fields.get("eprint").map(String::as_str),
+        Some("1512.04349")
+    );
+    assert!(!entry.fields.contains_key("journal"), "{:?}", entry.fields);
+    assert!(
+        entry
+            .fields
+            .get("howpublished")
+            .is_some_and(|v| v.contains("arXiv")),
+        "{:?}",
+        entry.fields
+    );
+
+    // Books -> publisher.
+    let p = parse_reference("[22] Smith, J. Geometric algorithms. Springer, 2008.");
+    let entry = p.synthesize_entry();
+    assert_eq!(entry.entry_type, "book");
+    assert_eq!(
+        entry.fields.get("publisher").map(String::as_str),
+        Some("Springer")
+    );
+
+    // Theses -> phdthesis/school.
+    let p = parse_reference("[24] Smith, J. On geometric algorithms. Ph.D. thesis, MIT, 1999.");
+    let entry = p.synthesize_entry();
+    assert_eq!(entry.entry_type, "phdthesis");
+    assert!(
+        entry
+            .fields
+            .get("school")
+            .is_some_and(|v| v.contains("MIT")),
+        "{:?}",
+        entry.fields
+    );
+
+    // Explicit single page in the middle of the venue.
+    let p = parse_reference("[34] J. Smith. Sorting. Handbook of Algorithms, p. 891, 1998.");
+    assert_eq!(p.pages.as_deref(), Some("891"));
+    assert_eq!(p.venue.as_deref(), Some("Handbook of Algorithms"));
+    assert_eq!(p.year.as_deref(), Some("1998"));
+
+    let p = parse_reference("[15] J. Smith. Sorting. J. ACM, pp. 891.");
+    assert_eq!(p.pages.as_deref(), Some("891"));
+    assert_eq!(p.venue.as_deref(), Some("J. ACM"));
+
+    // A repeated parenthesized year at the end is not a page number.
+    let p = parse_reference("Smith, J. (2020). Sorting. MIT & Stanford, 2020.");
+    assert_eq!(p.year.as_deref(), Some("2020"));
+    assert_eq!(p.pages, None);
+    assert_eq!(p.venue.as_deref(), Some("MIT & Stanford"));
+}
+
+#[test]
+fn adversarial_pages_dash_variants() {
+    for (raw, _) in [
+        (
+            "[30] J. Smith. Sorting. J. ACM 45:891\u{2013}923, 1998.",
+            "en",
+        ),
+        (
+            "[31] J. Smith. Sorting. J. ACM 45:891\u{2014}923, 1998.",
+            "em",
+        ),
+        (
+            "[32] J. Smith. Sorting. Proc. SODA, pp. 1--10, 2014.",
+            "double-topic",
+        ),
+        (
+            "[33] J. Smith. Sorting. J. ACM 45:891--923, 1998.",
+            "double-journal",
+        ),
+    ] {
+        let p = parse_reference(raw);
+        assert!(p.pages.is_some(), "{raw} -> {:?}", p.pages);
+        assert!(
+            !p.pages
+                .as_deref()
+                .unwrap()
+                .contains(['\u{2013}', '\u{2014}']),
+            "{raw}"
+        );
+        assert!(!p.pages.as_deref().unwrap().contains("--"), "{raw}");
+    }
+    let p = parse_reference("[32] J. Smith. Sorting. Proc. SODA, pp. 1--10, 2014.");
+    assert_eq!(p.pages.as_deref(), Some("1-10"));
+    let p = parse_reference("[33] J. Smith. Sorting. J. ACM 45:891--923, 1998.");
+    assert_eq!(p.pages.as_deref(), Some("891-923"));
+    assert_eq!(p.venue.as_deref(), Some("J. ACM"));
+}
+
+#[test]
+fn adversarial_titles_question_marks_and_quotes() {
+    let p =
+        parse_reference("[15] J. Smith. \"Can sorting be done faster?\" J. ACM 45:891-923, 1998.");
+    assert_eq!(p.title.as_deref(), Some("Can sorting be done faster?"));
+    assert_eq!(p.venue.as_deref(), Some("J. ACM"));
+
+    let p =
+        parse_reference("[16] J. Smith. \u{201c}Can sorting be done faster?\u{201d} J. ACM, 1998.");
+    assert_eq!(p.title.as_deref(), Some("Can sorting be done faster?"));
+
+    let p =
+        parse_reference("[17] Smith, J. (1998). Can sorting be done faster? Journal of Sorting.");
+    assert_eq!(p.title.as_deref(), Some("Can sorting be done faster?"));
+    assert_eq!(p.venue.as_deref(), Some("Journal of Sorting"));
+
+    let p = parse_reference(
+        "Smith, J. (1998). Can sorting be faster? A deterministic lower bound. J. ACM.",
+    );
+    assert_eq!(
+        p.title.as_deref(),
+        Some("Can sorting be faster? A deterministic lower bound")
+    );
+    assert_eq!(p.venue.as_deref(), Some("J. ACM"));
+}
+
+#[test]
+fn adversarial_unicode_and_ligatures() {
+    let p = parse_reference("[41] Ł. Kowalski. Discrete geometry results. Discrete Math., 2020.");
+    assert_eq!(p.authors.as_deref(), Some("Ł. Kowalski"));
+    assert_eq!(p.title.as_deref(), Some("Discrete geometry results"));
+
+    let p = parse_reference("[40] Łukasz Żółwik. Discrete geometry results. Discrete Math., 2020.");
+    assert_eq!(p.authors.as_deref(), Some("Łukasz Żółwik"));
+    assert_eq!(p.title.as_deref(), Some("Discrete geometry results"));
+    assert_eq!(p.year.as_deref(), Some("2020"));
+
+    let p = parse_reference(
+        "[42] J. Smith. E\u{fb03}cient algorithms for \u{fb02}exible networks. J. ACM, 2020.",
+    );
+    assert_eq!(
+        p.title.as_deref(),
+        Some("Efficient algorithms for flexible networks")
+    );
+
+    let p = parse_reference("[43] J. \u{fb01}eld. E\u{fb03}cient sorting. J. ACM, 2020.");
+    assert_eq!(p.authors.as_deref(), Some("J. field"));
+    assert_eq!(p.title.as_deref(), Some("Efficient sorting"));
+}
+
+#[test]
+fn adversarial_ocr_digit_noise() {
+    let (label, rest) = strip_leading_label("l. J. Smith. Sorting networks. J. ACM, 1998.");
+    assert_eq!(label.as_deref(), Some("1"));
+    assert!(rest.starts_with("J. Smith"), "{rest}");
+
+    let p = parse_reference("l. J. Smith. Sorting networks. J. ACM, 1998.");
+    assert_eq!(p.label.as_deref(), Some("1"));
+    assert_eq!(p.authors.as_deref(), Some("J. Smith"));
+
+    // Uppercase L is an author initial, never a label.
+    let p = parse_reference("L. Smith. Sorting networks. J. ACM, 1998.");
+    assert_eq!(p.label, None);
+    assert_eq!(p.authors.as_deref(), Some("L. Smith"));
+
+    let p = parse_reference("[44] J. Smith. Sorting. J. ACM, 2Ol9.");
+    assert_eq!(p.year.as_deref(), Some("2019"));
+    assert_eq!(p.venue.as_deref(), Some("J. ACM"));
+
+    let p = parse_reference("[45] J. Smith. Sorting. Proc. SODA, pp. l-10, 2014.");
+    assert_eq!(p.pages.as_deref(), Some("1-10"));
+    assert_eq!(p.venue.as_deref(), Some("Proc. SODA"));
+}
+
+#[test]
+fn adversarial_empty_and_odd_inputs_do_not_panic() {
+    for raw in [
+        "",
+        "   ",
+        "[1]",
+        "1998",
+        "((((( ",
+        "et al.",
+        "doi:",
+        "http://",
+        "arXiv:",
+        "[999999999999999999999] Smith. Title. 1998.",
+        "Smith, J. (2019aaaaaaaaaaaaaaaa). Title here. Venue, 1998.",
+        "\u{fffd}",
+        "Smith\u{0301}, J. Title of the paper. Venue, 1998.",
+        "\u{0130}n. Title of the paper here. Venue, 1998.",
+    ] {
+        let p = parse_reference(raw);
+        assert_ne!(p.title.as_deref(), Some(""), "{raw:?}");
+        assert_ne!(p.authors.as_deref(), Some(""), "{raw:?}");
+        assert_ne!(p.venue.as_deref(), Some(""), "{raw:?}");
+        let _entry = p.synthesize_entry();
+        let _items = crate::pdf::refs_segment::segment_reference_items(raw);
+        let _cleaned = crate::pdf::refs_segment::clean_and_unwrap_reference(raw);
+    }
+
+    let p = parse_reference("");
+    assert_eq!(p.title, None);
+    assert_eq!(p.authors, None);
+    assert_eq!(p.year, None);
+    let entry = p.synthesize_entry();
+    assert!(!entry.fields.contains_key("title"), "{:?}", entry.fields);
+}
+
+#[test]
+fn adversarial_fuzz_generated_references_never_panic() {
+    use crate::pdf::refs_segment::{clean_and_unwrap_reference, segment_reference_items};
+    // Deterministic LCG (no new crates, no network).
+    let mut state: u64 = 0x5eed_1234_9876_5432;
+    let mut next = move || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 33) as usize
+    };
+    let authors = [
+        "Smith, J.",
+        "J. Smith",
+        "Smith & Jones",
+        "van der Berg, J.",
+        "Ł. Kowalski",
+        "Google Research",
+        "Smith, J., et al.",
+        "Har-Peled, S.",
+        "Smith J.",
+        "",
+    ];
+    let titles = [
+        "Sorting networks revisited",
+        "Can sorting be faster?",
+        "\"Quoted title here\"",
+        "E\u{fb03}cient geometry algorithms",
+        "A study of sorting & searching",
+        "Discrete geometry results",
+        "",
+    ];
+    let venues = [
+        "J. ACM 45(6):891-923, 1998.",
+        "In Proc. 25th SODA, pages 1-10, 2014.",
+        "arXiv:1512.04349 [cs.CG], 2015.",
+        "Springer, 2008.",
+        "Ph.D. thesis, MIT, 1899.",
+        "Comm. ACM, to appear.",
+        "Discrete Mathematics, 2020.",
+        "J. ACM, 2019a.",
+        "https://doi.org/10.1145/279232.279235",
+        "",
+    ];
+    let seps = [" ", ". ", ", ", ".\n  ", "-\n", "; ", "\n"];
+    let labels = ["[1] ", "[ABC99] ", "1. ", "", "l. ", "((? "];
+    for _ in 0..3000 {
+        let mut raw = String::new();
+        raw.push_str(labels[next() % labels.len()]);
+        for part in [
+            authors[next() % authors.len()],
+            titles[next() % titles.len()],
+            venues[next() % venues.len()],
+        ] {
+            if !part.is_empty() {
+                raw.push_str(part);
+                raw.push_str(seps[next() % seps.len()]);
+            }
+        }
+        let p = parse_reference(&raw);
+        let _entry = p.synthesize_entry();
+        for field in [&p.title, &p.authors, &p.venue, &p.volume, &p.pages, &p.year] {
+            assert_ne!(field.as_deref(), Some(""), "raw={raw:?}");
+        }
+        if let Some(year) = &p.year {
+            assert_eq!(year.len(), 4, "raw={raw:?} year={year:?}");
+            assert!(year.chars().all(|c| c.is_ascii_digit()), "raw={raw:?}");
+            assert!(
+                year.starts_with("18") || year.starts_with("19") || year.starts_with("20"),
+                "raw={raw:?} year={year:?}"
+            );
+        }
+        if let Some(pages) = &p.pages {
+            assert!(
+                pages
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || matches!(c, '-' | '\u{2013}' | '\u{2014}')),
+                "raw={raw:?} pages={pages:?}"
+            );
+        }
+        let _cleaned = clean_and_unwrap_reference(&raw);
+        if raw.contains('\n') {
+            for item in segment_reference_items(&raw) {
+                assert!(!item.trim().is_empty(), "raw={raw:?}");
+                let _ = parse_reference(&item).synthesize_entry();
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "design_question: a bare trailing number (\"SIAM J. Comput., 28.\") is ambiguous between volume and a single page; current behaviour reports it as pages"]
+fn design_question_bare_trailing_number_is_volume() {
+    let p = parse_reference("Smith, J. (1998). Sorting. SIAM Journal on Computing, 28.");
+    assert_eq!(p.volume.as_deref(), Some("28"));
+    assert_eq!(p.pages, None);
+}
+
+#[test]
+#[ignore = "design_question: for a corporate book the edition may belong to the title and \"Unicode, Inc.\" to the publisher, but the plain sentence-chunk parse cannot tell; behaviour unchanged"]
+fn design_question_corporate_book_publisher() {
+    let p = parse_reference(
+        "[9] The Unicode Consortium. The Unicode Standard, Version 15.0. Unicode, Inc., 2022.",
+    );
+    assert_eq!(
+        p.title.as_deref(),
+        Some("The Unicode Standard, Version 15.0")
+    );
+    assert_eq!(p.venue.as_deref(), Some("Unicode, Inc."));
+}
+
+#[test]
+#[ignore = "design_question: a line break at a lexical hyphen (\"well-\\nknown\") is indistinguishable from soft hyphenation (\"algo-\\nrithm\") without a dictionary; multi-hyphen compounds are kept, single ones are joined"]
+fn design_question_single_hyphen_compound_break() {
+    let cleaned = crate::pdf::refs_segment::clean_and_unwrap_reference(
+        "J. Smith. Well-\nknown sorting results. J. ACM, 1998.",
+    );
+    assert!(cleaned.contains("Well-known"), "{cleaned}");
+}
+
+#[test]
+#[ignore = "design_question: glued \"&K.\" without surrounding spaces is not separated from the following initial; spaced \" & \" is handled"]
+fn design_question_glued_ampersand_initial() {
+    let p = parse_reference("[20] J. Smith &K. Jones. Sorting. J. ACM, 1998.");
+    assert_eq!(p.authors.as_deref(), Some("J. Smith & K. Jones"));
+    assert_eq!(p.title.as_deref(), Some("Sorting"));
+}

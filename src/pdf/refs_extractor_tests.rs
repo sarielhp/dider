@@ -466,3 +466,71 @@ async fn test_extract_references_0003() {
         println!("  [{}] {}", i + 1, it);
     }
 }
+
+#[test]
+fn adversarial_segmentation_natbib_suffixed_years() {
+    let text = "Smith, J. (2019a). Sorting networks revisited.\n  J. ACM.\nJones, K. (2019b). Searching revisited.\n  SIAM.";
+    let items = segment_reference_items(text);
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert!(
+        items[0].contains("Smith") && items[0].contains("2019a"),
+        "{items:?}"
+    );
+    assert!(
+        items[1].contains("Jones") && items[1].contains("2019b"),
+        "{items:?}"
+    );
+}
+
+#[test]
+fn adversarial_segmentation_hanging_unicode_and_particles() {
+    // Unicode-initial and lowercase-particle surnames as the *second*
+    // and *third* references must still start new items.
+    let text = "Smith, J. Sorting networks.\n  J. ACM, 1998.\nŁ. Kowalski. Discrete geometry results.\n  Discrete Math., 2020.\nvan der Berg, J. Geometry results here.\n  Discrete Comput. Geom., 2001.";
+    let items = segment_reference_items(text);
+    assert_eq!(items.len(), 3, "{items:?}");
+    assert!(items[0].contains("Smith"), "{items:?}");
+    assert!(items[1].contains("Kowalski"), "{items:?}");
+    assert!(items[2].contains("van der Berg"), "{items:?}");
+}
+
+#[test]
+fn adversarial_segmentation_numbered_unicode_start() {
+    let text = "1. Ł. Kowalski. Discrete geometry results. Discrete Math., 2020.\n2. Smith, J. Sorting networks. J. ACM, 1998.";
+    let items = segment_reference_items(text);
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert!(items[0].contains("Kowalski"), "{items:?}");
+    assert!(items[1].contains("Smith"), "{items:?}");
+}
+
+#[test]
+fn adversarial_clean_hyphenation_and_identifier_breaks() {
+    // Soft hyphenation inside a word is removed.
+    let cleaned = clean_and_unwrap_reference("J. Smith. Algo-\nrithms for sorting. J. ACM, 1998.");
+    assert!(cleaned.contains("Algorithms"), "{cleaned}");
+
+    // A break at an existing compound hyphen keeps the hyphen.
+    let cleaned = clean_and_unwrap_reference("J. Smith. State-of-\nthe-art sorting. J. ACM, 1998.");
+    assert!(cleaned.contains("State-of-the-art"), "{cleaned}");
+
+    // A hyphen inside a DOI is part of the identifier.
+    let cleaned = clean_and_unwrap_reference("J. Smith. Sorting. doi:10.1000/xyz-\nabc123, 1998.");
+    assert!(cleaned.contains("xyz-abc123"), "{cleaned}");
+    let p = crate::pdf::refs_parser::parse_reference(&cleaned);
+    assert_eq!(p.doi.as_deref(), Some("10.1000/xyz-abc123"));
+
+    // A DOI split across lines without a hyphen rejoins exactly.
+    let text = "[1] J. Smith. Sorting. J. ACM, 1998. https://doi.org/10.1145/279232.\n279235\n[2] K. Jones. Searching. SIAM, 1999.";
+    let items = segment_reference_items(text);
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert!(items[0].contains("279232.279235"), "{items:?}");
+    let p = crate::pdf::refs_parser::parse_reference(&items[0]);
+    assert_eq!(p.doi.as_deref(), Some("10.1145/279232.279235"));
+
+    // An arXiv identifier split across lines rejoins exactly.
+    let cleaned =
+        clean_and_unwrap_reference("[1] J. Smith. Sorting. arXiv:1512.\n04349 [cs.CG], 2015.");
+    assert!(cleaned.contains("arXiv:1512.04349"), "{cleaned}");
+    let p = crate::pdf::refs_parser::parse_reference(&cleaned);
+    assert_eq!(p.arxiv_id.as_deref(), Some("1512.04349"));
+}
