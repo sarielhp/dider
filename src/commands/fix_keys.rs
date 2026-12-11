@@ -197,11 +197,29 @@ pub(crate) fn plan_bibs(paths: &[PathBuf], style: &str) -> anyhow::Result<Vec<Bi
         .collect()
 }
 
-/// Two bibliography files must not end with the same key for different
-/// entries, and a key shared by two files (the same entry kept in both) must
-/// become the same new key in each. Duplicates within one file are left to
-/// the per-file key generator.
+/// A key used by two entries of one file is refused: BibTeX resolves
+/// `\cite{dup}` to the first entry, but each entry gets its own new key, so
+/// no single rewrite is correct.
+fn check_duplicate_keys(plan: &BibPlan) -> anyhow::Result<()> {
+    let mut seen = HashSet::new();
+    for (old, _) in plan.key_pairs() {
+        anyhow::ensure!(
+            seen.insert(old),
+            "Duplicate key '{old}' in {}: two entries share it, so its \\cite commands \
+             cannot be rewritten. Rename or remove one of the entries first.",
+            plan.path.display()
+        );
+    }
+    Ok(())
+}
+
+/// No key may appear twice in one file. Two bibliography files must not end
+/// with the same key for different entries, and a key shared by two files
+/// (the same entry kept in both) must become the same new key in each.
 pub(crate) fn check_key_collisions(plans: &[BibPlan]) -> anyhow::Result<()> {
+    for plan in plans {
+        check_duplicate_keys(plan)?;
+    }
     let mut by_new: HashMap<&str, (&Path, &str)> = HashMap::new();
     let mut by_old: HashMap<&str, (&Path, &str)> = HashMap::new();
     for plan in plans {

@@ -128,6 +128,32 @@ fn test_fix_keys_conflicting_keys_across_bib_files_change_nothing() {
 }
 
 #[test]
+fn test_fix_keys_duplicate_key_in_one_file_changes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    // Two different works share `foo`; BibTeX would cite the first one.
+    let bib = format!(
+        "{}\n{}",
+        KNUTH.replace("knuth1984", "foo"),
+        LAMPORT.replace("lamport94", "foo")
+    );
+    let refs = dir.path().join("refs.bib");
+    fs::write(&refs, &bib).unwrap();
+    let main = dir.path().join("main.tex");
+    let tex = "\\cite{foo}\n\\bibliography{refs}\n";
+    fs::write(&main, tex).unwrap();
+
+    // Refused on every run, before anything is written.
+    for _ in 0..2 {
+        let err = run_real(&main, &opts()).unwrap_err().to_string();
+        assert!(err.contains("Duplicate key 'foo'"), "{err}");
+        assert_eq!(read(&refs), bib);
+        assert_eq!(read(&main), tex);
+        assert!(!dir.path().join("refs.bib.bak").exists());
+        assert!(!dir.path().join("main.tex.bak").exists());
+    }
+}
+
+#[test]
 fn test_fix_keys_same_key_in_two_files_must_agree() {
     let dir = tempfile::tempdir().unwrap();
     let a = dir.path().join("a.bib");

@@ -13,7 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from `-b` (repeatable), re-keys each as `dider bibfile format keys -i` does (`-s/--key-style` accepted), then
   updates `\cite` commands in the document and its `\input` files. All files are written together or not at
   all; changed files are backed up to `<file>.bak` (`--no-backup` skips this); `-c/--dry-run` prints the
-  old -> new mapping and writes nothing. Key collisions across `.bib` files stop the run, and the globally
+  old -> new mapping and writes nothing. Key collisions across `.bib` files and keys shared by two entries of one file
+  stop the run, and the globally
   configured main bibliography is never re-keyed through discovery.
 
 ### Changed
