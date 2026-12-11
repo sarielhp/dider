@@ -91,6 +91,12 @@ pub fn is_plausible_title(title: &str) -> bool {
 }
 
 pub fn should_short_circuit_dblp(crossref_candidates: &[Candidate], title: &str) -> bool {
+    // An exact generic/short title ("Introduction", "Test Title Words")
+    // matches unrelated records easily; it is not evidence enough to
+    // skip the corroborating DBLP search.
+    if crate::matcher::Matcher::title_evidence_is_weak(title) {
+        return false;
+    }
     crossref_candidates
         .iter()
         .filter_map(|c| c.title.as_deref())

@@ -3,12 +3,17 @@
 //! choosing one value or dropping the others.
 //!
 //! A candidate is considered when its match score reaches the acceptance
-//! threshold minus [`PLAUSIBLE_MARGIN`]; below the threshold it must also
-//! share an author surname with the entry. Other versions of the work are
-//! skipped: a preprint, conference paper, journal article or book record
-//! only informs an entry of the same kind (`enrich versions` finds the
-//! others). The record of the entry's own DOI is exempt from both checks.
-//! Values are never written over the entry's own fields.
+//! threshold minus [`PLAUSIBLE_MARGIN`], and only when it is a plausible
+//! match for the same work: its authors must not disagree with the
+//! entry's, its year must be within the matcher's plausible gap, its
+//! venue must not clearly disagree, and it
+//! must not rest on weak evidence alone (a generic/short title or a sole
+//! very common surname with no corroborating venue, pages, publisher or
+//! ISBN). Other versions of the work are skipped: a preprint, conference
+//! paper, journal article or book record only informs an entry of the
+//! same kind (`enrich versions` finds the others). The record of the
+//! entry's own DOI is exempt from these checks. Values are never written
+//! over the entry's own fields.
 
 use crate::alt_fields::{self, AltBook};
 use crate::matcher::Matcher;
@@ -105,6 +110,24 @@ fn authors_disagree(entry: &BibEntry, cand: &Candidate) -> bool {
     )
 }
 
+fn years_disagree(entry: &BibEntry, cand: &Candidate) -> bool {
+    Matcher::entry_year_gap(entry, cand)
+        .is_some_and(|gap| gap > crate::matcher::MAX_PLAUSIBLE_YEAR_GAP)
+}
+
+/// Same-work gate for alternatives: a high (or merely plausible) score
+/// built on title agreement alone does not make a candidate the same
+/// work. Author disagreement (when both sides name authors), a year gap
+/// beyond the plausible range, a clear venue mismatch, and weak
+/// title/author evidence all disqualify it, whatever score it arrived
+/// with.
+fn is_plausible_same_work(entry: &BibEntry, cand: &Candidate) -> bool {
+    !authors_disagree(entry, cand)
+        && !years_disagree(entry, cand)
+        && !Matcher::venue_mismatches(entry, cand)
+        && !Matcher::has_weak_evidence(entry, cand)
+}
+
 /// Candidates that may contribute alternatives, best first; the order is
 /// deterministic (score, then source, then title) so reruns agree.
 fn plausible_candidates<'a>(
@@ -118,8 +141,7 @@ fn plausible_candidates<'a>(
         .filter(|(cand, score)| {
             *score >= floor
                 && (cand.source == OWN_DOI_SOURCE
-                    || (!is_other_version(entry, cand)
-                        && (*score >= min_score || !authors_disagree(entry, cand))))
+                    || (!is_other_version(entry, cand) && is_plausible_same_work(entry, cand)))
         })
         .collect();
     kept.sort_by(|(a, sa), (b, sb)| {

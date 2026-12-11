@@ -25,6 +25,193 @@ static LETTER_ACCENT_RE: LazyLock<Regex> =
 static COMMAND_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\\(?:[a-zA-Z]+)\s*\{([^}]*)\}").unwrap());
 
+/// Conservative cap for matches whose evidence is weak (generic/short
+/// title or a sole very common surname, with no corroborating venue,
+/// pages, publisher or ISBN), whose years differ by more than
+/// [`MAX_PLAUSIBLE_YEAR_GAP`], or whose venues clearly disagree. The
+/// enricher's default acceptance threshold is 0.82, so 0.81 keeps such
+/// candidates out of auto-accept while leaving them in the plausible
+/// band (default floor 0.72) for the stricter alternative screening in
+/// `resolvers::alternatives`. An exact DOI match is exempt: it is an
+/// identifier, not title/author evidence.
+pub(crate) const BELOW_AUTO_ACCEPT_CAP: f64 = 0.81;
+
+/// Largest year gap the consensus matcher also treats as a different
+/// work (`resolvers::consensus::is_candidate_match` uses the same veto).
+pub(crate) const MAX_PLAUSIBLE_YEAR_GAP: i32 = 2;
+
+/// Title words carrying no identifying content on their own: a title made
+/// only of these (or a single word at all) matches unrelated papers.
+const GENERIC_TITLE_WORDS: &[&str] = &[
+    "test",
+    "title",
+    "words",
+    "word",
+    "introduction",
+    "preface",
+    "editorial",
+    "untitled",
+    "foreword",
+    "abstract",
+    "conclusion",
+    "conclusions",
+    "overview",
+    "summary",
+    "announcement",
+    "commentary",
+    "remark",
+    "remarks",
+    "note",
+    "notes",
+    "unknown",
+    "miscellaneous",
+    "misc",
+    "example",
+    "sample",
+    "dummy",
+    "placeholder",
+    "lorem",
+    "ipsum",
+    "paper",
+    "article",
+    "study",
+    "report",
+    "review",
+    "results",
+    "research",
+    "general",
+    "no",
+    "none",
+];
+
+/// Surnames borne by very large numbers of authors (plus the canonical
+/// placeholder "Doe"): a sole-author overlap on one of these is weak
+/// evidence that two records are the same work.
+const COMMON_SURNAMES: &[&str] = &[
+    "doe",
+    "smith",
+    "johnson",
+    "williams",
+    "brown",
+    "jones",
+    "garcia",
+    "miller",
+    "davis",
+    "rodriguez",
+    "martinez",
+    "hernandez",
+    "lopez",
+    "gonzalez",
+    "wilson",
+    "anderson",
+    "thomas",
+    "taylor",
+    "moore",
+    "jackson",
+    "martin",
+    "lee",
+    "perez",
+    "thompson",
+    "white",
+    "harris",
+    "sanchez",
+    "clark",
+    "ramirez",
+    "lewis",
+    "robinson",
+    "walker",
+    "young",
+    "allen",
+    "king",
+    "wright",
+    "scott",
+    "torres",
+    "nguyen",
+    "hill",
+    "flores",
+    "green",
+    "adams",
+    "nelson",
+    "baker",
+    "hall",
+    "rivera",
+    "campbell",
+    "mitchell",
+    "carter",
+    "roberts",
+    "wang",
+    "li",
+    "zhang",
+    "liu",
+    "chen",
+    "yang",
+    "huang",
+    "zhou",
+    "wu",
+    "xu",
+    "sun",
+    "hu",
+    "zhu",
+    "gao",
+    "lin",
+    "he",
+    "guo",
+    "ma",
+    "luo",
+    "kim",
+    "park",
+    "choi",
+    "khan",
+    "patel",
+    "singh",
+    "kumar",
+    "sharma",
+    "ali",
+    "ahmed",
+    "mohammed",
+    "hossain",
+    "rahman",
+    "sato",
+    "suzuki",
+    "takahashi",
+    "tanaka",
+    "watanabe",
+    "yamamoto",
+    "nakamura",
+    "kobayashi",
+];
+
+/// Venue/publisher words so generic that sharing one ("Journal",
+/// "Transactions", ...) is no evidence two venues are the same.
+const GENERIC_VENUE_WORDS: &[&str] = &[
+    "the",
+    "of",
+    "and",
+    "for",
+    "journal",
+    "transactions",
+    "proceedings",
+    "review",
+    "letters",
+    "bulletin",
+    "quarterly",
+    "annual",
+    "magazine",
+    "series",
+    "international",
+    "research",
+    "science",
+    "sciences",
+    "studies",
+    "advances",
+    "reports",
+    "news",
+    "communications",
+    "press",
+    "publishing",
+    "publisher",
+];
+
 pub struct PreparedEntry<'a> {
     pub entry: &'a BibEntry,
     pub cleaned_doi: Option<String>,
@@ -38,7 +225,10 @@ pub struct Matcher;
 impl Matcher {
     pub fn prepare_entry(entry: &BibEntry) -> PreparedEntry<'_> {
         let cleaned_doi = entry.fields.get("doi").map(|d| Self::clean_doi(d));
-        let normalized_title = entry.fields.get("title").map(|t| Self::normalize_text(t));
+        let normalized_title = entry
+            .fields
+            .get("title")
+            .map(|t| Self::normalize_text(&Self::strip_latex(t)));
         let lastnames = entry
             .fields
             .get("author")
@@ -78,7 +268,16 @@ impl Matcher {
         let author_sim = Self::compute_author_similarity_prepared(prepared, candidate);
         let year_sim = Self::compute_year_similarity_prepared(prepared, candidate);
 
-        (title_sim * 0.65) + (author_sim * 0.20) + (year_sim * 0.15)
+        let score = (title_sim * 0.65) + (author_sim * 0.20) + (year_sim * 0.15);
+        if Self::has_weak_evidence_prepared(prepared, candidate)
+            || Self::year_gap_prepared(prepared, candidate)
+                .is_some_and(|gap| gap > MAX_PLAUSIBLE_YEAR_GAP)
+            || Self::has_clear_venue_mismatch(prepared, candidate)
+        {
+            score.min(BELOW_AUTO_ACCEPT_CAP)
+        } else {
+            score
+        }
     }
 
     fn check_doi_prepared(prepared: &PreparedEntry, candidate: &Candidate) -> Option<f64> {
@@ -114,7 +313,7 @@ impl Matcher {
             return 0.0;
         };
 
-        let norm_c = Self::normalize_text(c_title);
+        let norm_c = Self::normalize_text(&Self::strip_latex(c_title));
 
         if norm_e.is_empty() || norm_c.is_empty() {
             return 0.0;
@@ -126,6 +325,14 @@ impl Matcher {
         strsim::jaro_winkler(norm_e, &norm_c)
     }
 
+    fn candidate_lastnames(candidate: &Candidate) -> Vec<String> {
+        candidate
+            .authors
+            .iter()
+            .flat_map(|a| Self::extract_lastnames(a))
+            .collect()
+    }
+
     fn compute_author_similarity_prepared(prepared: &PreparedEntry, candidate: &Candidate) -> f64 {
         if !prepared.entry.fields.contains_key("author") {
             return 0.7;
@@ -134,18 +341,20 @@ impl Matcher {
             return 0.7;
         }
 
-        let cand_lastnames: Vec<String> = candidate
-            .authors
-            .iter()
-            .flat_map(|a| Self::extract_lastnames(a))
-            .collect();
-
-        if prepared
+        let cand_lastnames = Self::candidate_lastnames(candidate);
+        let matched = prepared
             .lastnames
             .iter()
-            .any(|e| cand_lastnames.contains(e))
-        {
-            return 1.0;
+            .filter(|e| cand_lastnames.contains(e))
+            .count();
+        if matched > 0 {
+            // Proportional, not any-overlap: one shared surname out of
+            // several authors on either side is only partial agreement.
+            // Full lists that agree (initials vs full names included,
+            // since only surnames are compared) still score 1.0.
+            let recall = matched as f64 / prepared.lastnames.len() as f64;
+            let precision = (matched as f64 / cand_lastnames.len() as f64).min(1.0);
+            return 2.0 * recall * precision / (recall + precision);
         }
 
         if let (Some(first_e), Some(first_c)) = (prepared.lastnames.first(), cand_lastnames.first())
@@ -179,6 +388,226 @@ impl Matcher {
             },
             None => 0.8,
         }
+    }
+
+    /// Whether a title carries too little identifying content to
+    /// distinguish works on its own: a single word, or only generic
+    /// words ("Test Title Words", "Introduction", "Untitled").
+    pub(crate) fn title_evidence_is_weak(title: &str) -> bool {
+        let normalized = Self::normalize_text(&Self::strip_latex(title));
+        Self::normalized_title_is_weak(&normalized)
+    }
+
+    fn normalized_title_is_weak(normalized: &str) -> bool {
+        let tokens: Vec<&str> = normalized.split_whitespace().collect();
+        tokens.len() == 1
+            || (!tokens.is_empty() && tokens.iter().all(|t| GENERIC_TITLE_WORDS.contains(t)))
+    }
+
+    /// Whether an entry/candidate pair rests only on weak evidence: a
+    /// weak title or a sole very common surname, with no corroborating
+    /// venue, pages, publisher or ISBN agreement.
+    pub(crate) fn has_weak_evidence(entry: &BibEntry, candidate: &Candidate) -> bool {
+        let prepared = Self::prepare_entry(entry);
+        Self::has_weak_evidence_prepared(&prepared, candidate)
+    }
+
+    fn has_weak_evidence_prepared(prepared: &PreparedEntry, candidate: &Candidate) -> bool {
+        if Self::has_corroboration(prepared, candidate) {
+            return false;
+        }
+        let weak_title = prepared
+            .normalized_title
+            .as_deref()
+            .is_some_and(Self::normalized_title_is_weak);
+        weak_title || Self::sole_common_surname_overlap(prepared, candidate)
+    }
+
+    fn surname_is_common(surname: &str) -> bool {
+        surname
+            .split_whitespace()
+            .last()
+            .is_some_and(|last| COMMON_SURNAMES.contains(&last))
+    }
+
+    fn sole_common_surname_overlap(prepared: &PreparedEntry, candidate: &Candidate) -> bool {
+        let cand_lastnames = Self::candidate_lastnames(candidate);
+        if prepared.lastnames.len() != 1 || cand_lastnames.len() != 1 {
+            return false;
+        }
+        let entry_name = &prepared.lastnames[0];
+        let cand_name = &cand_lastnames[0];
+        Self::surname_is_common(entry_name)
+            && (entry_name == cand_name || strsim::jaro_winkler(entry_name, cand_name) >= 0.85)
+    }
+
+    /// Absolute year gap when both sides state a year.
+    pub(crate) fn entry_year_gap(entry: &BibEntry, candidate: &Candidate) -> Option<i32> {
+        let prepared = Self::prepare_entry(entry);
+        Self::year_gap_prepared(&prepared, candidate)
+    }
+
+    fn year_gap_prepared(prepared: &PreparedEntry, candidate: &Candidate) -> Option<i32> {
+        let y1 = prepared.parsed_year?;
+        let y2 = candidate
+            .year
+            .as_deref()
+            .and_then(|y| YEAR_RE.find(y))
+            .and_then(|m| m.as_str().parse::<i32>().ok())?;
+        Some((y1 - y2).abs())
+    }
+
+    fn normalized_field(entry_value: Option<&String>, cand_value: Option<&String>) -> bool {
+        match (entry_value, cand_value) {
+            (Some(a), Some(b)) => {
+                let (na, nb) = (Self::normalize_text(a), Self::normalize_text(b));
+                !na.is_empty() && na == nb
+            }
+            _ => false,
+        }
+    }
+
+    fn entry_venue_values(prepared: &PreparedEntry) -> Vec<String> {
+        ["journal", "booktitle"]
+            .iter()
+            .filter(|field| !prepared.entry.is_macro_reference(field))
+            .filter_map(|field| prepared.entry.fields.get(*field))
+            .cloned()
+            .collect()
+    }
+
+    fn candidate_venue_values(candidate: &Candidate) -> Vec<String> {
+        [candidate.journal.as_ref(), candidate.booktitle.as_ref()]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect()
+    }
+
+    fn venue_tokens(text: &str, exclude_generic: bool) -> Vec<String> {
+        Self::normalize_text(&Self::strip_latex(text))
+            .split_whitespace()
+            .filter(|t| {
+                t.len() >= 3
+                    && (!exclude_generic || !GENERIC_VENUE_WORDS.contains(t))
+                    && !matches!(*t, "the" | "and" | "for" | "de" | "der" | "van" | "von")
+            })
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn tokens_overlap(left: &[String], right: &[String]) -> bool {
+        // Prefix allowance covers venue abbreviations ("Comput." for
+        // "Computer"); a shared generic word alone never reaches here
+        // because corroboration compares substantive tokens only.
+        left.iter().any(|x| {
+            right.iter().any(|y| {
+                x == y
+                    || (x.len() >= 4
+                        && y.len() >= 4
+                        && (x.starts_with(y.as_str()) || y.starts_with(x.as_str())))
+            })
+        })
+    }
+
+    fn substantive_venues_overlap(prepared: &PreparedEntry, candidate: &Candidate) -> bool {
+        let entry_tokens: Vec<String> = Self::entry_venue_values(prepared)
+            .iter()
+            .flat_map(|v| Self::venue_tokens(v, true))
+            .collect();
+        let cand_tokens: Vec<String> = Self::candidate_venue_values(candidate)
+            .iter()
+            .flat_map(|v| Self::venue_tokens(v, true))
+            .collect();
+        Self::tokens_overlap(&entry_tokens, &cand_tokens)
+    }
+
+    fn publisher_matches(prepared: &PreparedEntry, candidate: &Candidate) -> bool {
+        let (Some(own), Some(theirs)) = (
+            prepared.entry.fields.get("publisher"),
+            candidate.publisher.as_ref(),
+        ) else {
+            return false;
+        };
+        Self::tokens_overlap(
+            &Self::venue_tokens(own, true),
+            &Self::venue_tokens(theirs, true),
+        )
+    }
+
+    /// Agreement beyond title/author/year that can rescue weak evidence.
+    fn has_corroboration(prepared: &PreparedEntry, candidate: &Candidate) -> bool {
+        Self::normalized_field(prepared.entry.fields.get("pages"), candidate.pages.as_ref())
+            || Self::normalized_field(prepared.entry.fields.get("isbn"), candidate.isbn.as_ref())
+            || Self::substantive_venues_overlap(prepared, candidate)
+            || Self::publisher_matches(prepared, candidate)
+    }
+
+    /// Entry/candidate form of [`Self::has_clear_venue_mismatch`], for
+    /// the alternatives screening which works from the raw entry.
+    pub(crate) fn venue_mismatches(entry: &BibEntry, candidate: &Candidate) -> bool {
+        let prepared = Self::prepare_entry(entry);
+        Self::has_clear_venue_mismatch(&prepared, candidate)
+    }
+
+    /// One venue abbreviates the other as an acronym token ("LNCS" for
+    /// "Lecture Notes in Computer Science", "JACM" for "Journal of the
+    /// ACM"): the acronym's letters appear in order in the full name.
+    fn venue_acronym_matches(abbreviated: &str, full: &str) -> bool {
+        let Some(acronym) = abbreviated
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|t| t.len() >= 2 && t.chars().all(|c| c.is_ascii_uppercase()))
+            .max_by_key(|t| t.len())
+        else {
+            return false;
+        };
+        let letters: String = Self::normalize_text(&Self::strip_latex(full))
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect();
+        let mut remaining = letters.chars();
+        acronym
+            .to_lowercase()
+            .chars()
+            .all(|n| remaining.by_ref().any(|c| c == n))
+    }
+
+    /// Both sides name venues, no venue token agrees (abbreviations
+    /// allowed), no pair of venue strings is textually close, and the
+    /// pages do not agree either: a clear venue mismatch. A macro venue
+    /// on the entry side is unresolved text, never a mismatch.
+    fn has_clear_venue_mismatch(prepared: &PreparedEntry, candidate: &Candidate) -> bool {
+        let entry_venues = Self::entry_venue_values(prepared);
+        let cand_venues = Self::candidate_venue_values(candidate);
+        if entry_venues.is_empty() || cand_venues.is_empty() {
+            return false;
+        }
+        if Self::normalized_field(prepared.entry.fields.get("pages"), candidate.pages.as_ref()) {
+            return false;
+        }
+        let entry_tokens: Vec<String> = entry_venues
+            .iter()
+            .flat_map(|v| Self::venue_tokens(v, false))
+            .collect();
+        let cand_tokens: Vec<String> = cand_venues
+            .iter()
+            .flat_map(|v| Self::venue_tokens(v, false))
+            .collect();
+        if Self::tokens_overlap(&entry_tokens, &cand_tokens) {
+            return false;
+        }
+        if entry_venues.iter().any(|e| {
+            cand_venues
+                .iter()
+                .any(|c| Self::venue_acronym_matches(e, c) || Self::venue_acronym_matches(c, e))
+        }) {
+            return false;
+        }
+        !entry_venues.iter().any(|e| {
+            cand_venues
+                .iter()
+                .any(|c| Self::score_similarity(e, c) >= 0.60)
+        })
     }
 
     pub fn is_doi_link(url: &str) -> bool {
@@ -375,262 +804,5 @@ impl Matcher {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::HashMap;
-
-    #[test]
-    fn lastnames_agree_across_name_formats() {
-        let both = |a: &str, b: &str| {
-            assert_eq!(
-                Matcher::extract_lastnames(a),
-                Matcher::extract_lastnames(b),
-                "{a} / {b}"
-            );
-        };
-        both("S. {Har{-}Peled}", "Har-Peled, Sariel");
-        both(
-            "Sariel Har-Peled and Jim Ruppert",
-            "Har-Peled, S. and Ruppert, J.",
-        );
-        both("A. F. van der Stappen", "van der Stappen, A. F.");
-        both("Peter van {Emde Boas}", "Emde Boas, P. van");
-        both("U.~Feige", "U. Feige");
-        both("Yong-Yeol~Ahn and Sue Moon", "Y.Y. Ahn and S. Moon");
-        assert_eq!(
-            Matcher::extract_lastnames("S. Har-Peled"),
-            vec!["har peled"]
-        );
-    }
-
-    #[test]
-    fn test_clean_doi() {
-        assert_eq!(
-            Matcher::clean_doi("https://doi.org/10.1145/299649.299783"),
-            "10.1145/299649.299783"
-        );
-        assert_eq!(
-            Matcher::clean_doi("doi:10.1109/dac.1988.14808"),
-            "10.1109/dac.1988.14808"
-        );
-    }
-
-    #[test]
-    fn test_is_doi_link_and_extract_doi() {
-        assert!(Matcher::is_doi_link(
-            "https://doi.org/10.1145/299649.299783"
-        ));
-        assert!(Matcher::is_doi_link("http://dx.doi.org/10.1000/182"));
-        assert!(Matcher::is_doi_link("https://doi.org/10.1234/bad_doi"));
-        assert!(Matcher::is_doi_link("doi:10.1000/182"));
-        assert!(Matcher::is_doi_link("10.1000/182"));
-
-        assert_eq!(
-            Matcher::extract_doi_from_url("https://doi.org/10.1145/299649.299783"),
-            Some("10.1145/299649.299783".to_string())
-        );
-        assert_eq!(
-            Matcher::extract_doi_from_url("http://dx.doi.org/10.1000/182"),
-            Some("10.1000/182".to_string())
-        );
-        assert_eq!(
-            Matcher::extract_doi_from_url("https://doi.org/10.1007/BFb0023820"),
-            Some("10.1007/BFb0023820".to_string())
-        );
-
-        assert!(!Matcher::is_doi_link("https://arxiv.org/abs/2104.12345"));
-        assert!(!Matcher::is_doi_link("https://example.com/paper.pdf"));
-        assert!(!Matcher::is_doi_link("https://doi.org/"));
-        assert_eq!(
-            Matcher::extract_doi_from_url("https://example.com/foo"),
-            None
-        );
-    }
-
-    #[test]
-    fn test_matcher_score() {
-        let mut fields = HashMap::new();
-        fields.insert(
-            "title".to_string(),
-            "Theory of Reproducing Kernels".to_string(),
-        );
-        fields.insert("author".to_string(), "N. Aronszajn".to_string());
-        fields.insert("year".to_string(), "1950".to_string());
-        let entry = BibEntry {
-            key: "Aronszajn1950".to_string(),
-            entry_type: "article".to_string(),
-            fields,
-            former_keys: Vec::new(),
-            macro_refs: std::collections::HashMap::new(),
-            leading_comments: Vec::new(),
-        };
-
-        let candidate = Candidate {
-            source: "crossref".to_string(),
-            title: Some("Theory of reproducing kernels".to_string()),
-            authors: vec!["N Aronszajn".to_string()],
-            year: Some("1950".to_string()),
-            doi: Some("10.1090/S0002-9947-1950-0051437-7".to_string()),
-            ..Default::default()
-        };
-
-        let score = Matcher::score(&entry, &candidate);
-        assert!(score >= 0.85);
-    }
-
-    #[test]
-    fn test_matcher_regexes_and_empty_title() {
-        // 1. Unicode letters preserved
-        let norm = Matcher::normalize_text("École Normale");
-        assert!(norm.contains("école"), "Expected accents preserved: {norm}");
-
-        // 2. Empty title similarity scores 0.0
-        let mut e1 = BibEntry::new("article", "k1");
-        e1.fields.insert("title".to_string(), "!!!".to_string());
-        let c1 = Candidate {
-            title: Some("???".to_string()),
-            ..Default::default()
-        };
-        assert_eq!(Matcher::compute_title_similarity(&e1, &c1), 0.0);
-
-        // 3. Comma-separated authors & LaTeX accents
-        let authors = r"Knuth, Donald E. and Leslie Lamport and Ir{\'e}n{\'e}e-Jules Bienaym{\'e}";
-        let lastnames = Matcher::extract_lastnames(authors);
-        assert_eq!(lastnames, vec!["knuth", "lamport", "bienayme"]);
-
-        // 4. YEAR_RE matches 4 digits
-        assert!(YEAR_RE.is_match("Published in 2021"));
-        assert!(!YEAR_RE.is_match("dddd"));
-    }
-
-    #[test]
-    fn test_strip_latex_handles_urls_font_switches_and_letter_accents() {
-        assert_eq!(Matcher::strip_latex(r"\underline{Foo} Bar"), "Foo Bar");
-        assert_eq!(
-            Matcher::strip_latex(r"\url{http://x.org} Url Title").trim(),
-            "Url Title"
-        );
-        assert_eq!(
-            Matcher::strip_latex(r"{\em Emphasized} Title").trim(),
-            "Emphasized Title"
-        );
-        assert_eq!(
-            Matcher::strip_latex(r"\href{u}{Linked} Title"),
-            "Linked Title"
-        );
-        assert_eq!(Matcher::strip_latex(r"\emph{Kept} Words"), "Kept Words");
-        assert_eq!(
-            Matcher::strip_latex(r"Erd{\H o}s and \v{C}apek"),
-            "Erdos and Capek"
-        );
-        assert_eq!(
-            Matcher::strip_latex(r#"\"{U}ber {\"O}sterlund"#),
-            "Uber Osterlund"
-        );
-    }
-
-    #[test]
-    fn test_matcher_normalize_text_zero_regex_equivalence() {
-        assert_eq!(
-            Matcher::normalize_text("   -- Hello, World! --   "),
-            "hello world"
-        );
-        assert_eq!(
-            Matcher::normalize_text("Hélène & François: L'été (2024)"),
-            "hélène françois l été 2024"
-        );
-        assert_eq!(Matcher::normalize_text("!!!???"), "");
-        assert_eq!(Matcher::normalize_text("word"), "word");
-    }
-
-    #[test]
-    fn test_matcher_prepared_entry_equivalence() {
-        let mut fields = HashMap::new();
-        fields.insert(
-            "title".to_string(),
-            "Fast Matrix Multiplication Revisited".to_string(),
-        );
-        fields.insert("author".to_string(), "V. Williams and R. Xu".to_string());
-        fields.insert("year".to_string(), "2023".to_string());
-        fields.insert("doi".to_string(), "10.1145/3618260.3649767".to_string());
-        let entry = BibEntry {
-            key: "Williams2023".to_string(),
-            entry_type: "inproceedings".to_string(),
-            fields,
-            former_keys: Vec::new(),
-            macro_refs: std::collections::HashMap::new(),
-            leading_comments: Vec::new(),
-        };
-
-        let prepared = Matcher::prepare_entry(&entry);
-
-        let cand_exact = Candidate {
-            source: "crossref".to_string(),
-            title: Some("Fast Matrix Multiplication Revisited".to_string()),
-            authors: vec!["Virginia Williams".to_string(), "Renfei Xu".to_string()],
-            year: Some("2023".to_string()),
-            doi: Some("10.1145/3618260.3649767".to_string()),
-            ..Default::default()
-        };
-
-        assert_eq!(
-            Matcher::score(&entry, &cand_exact),
-            Matcher::score_prepared(&prepared, &cand_exact)
-        );
-
-        let cand_fuzzy = Candidate {
-            source: "dblp".to_string(),
-            title: Some("Fast Matrix Multiplication Revisited".to_string()),
-            authors: vec!["Virginia Vassilevska Williams".to_string()],
-            year: Some("2023".to_string()),
-            doi: None,
-            ..Default::default()
-        };
-
-        let score_orig = Matcher::score(&entry, &cand_fuzzy);
-        let score_prep = Matcher::score_prepared(&prepared, &cand_fuzzy);
-        assert_eq!(score_orig, score_prep);
-        assert!(score_orig > 0.8);
-    }
-
-    #[test]
-    fn test_matcher_score_similarity() {
-        assert_eq!(Matcher::score_similarity("", "foo"), 0.0);
-        assert_eq!(
-            Matcher::score_similarity(
-                "Fast Matrix Multiplication Revisited",
-                "fast matrix multiplication revisited"
-            ),
-            1.0
-        );
-        let sim = Matcher::score_similarity(
-            "Fast Matrix Multiplication Revisited.",
-            "Fast Matrix Multiplication Revisited",
-        );
-        assert!(sim > 0.99);
-    }
-
-    #[test]
-    fn test_repair_glued_and_in_authors() {
-        assert_eq!(
-            Matcher::repair_glued_and("PREPARATAAND S.J. HONG"),
-            "PREPARATA AND S.J. HONG"
-        );
-        assert_eq!(
-            Matcher::repair_glued_and("BENTLEYAND M.I. SHAMOS"),
-            "BENTLEY AND M.I. SHAMOS"
-        );
-        assert_eq!(
-            Matcher::repair_glued_and("SHAMOSAND D. HOEY"),
-            "SHAMOS AND D. HOEY"
-        );
-        assert_eq!(
-            Matcher::repair_glued_and("ANDJ.L. BENTLEY"),
-            "AND J.L. BENTLEY"
-        );
-        assert_eq!(Matcher::repair_glued_and("HOLLAND, 1980"), "HOLLAND, 1980");
-
-        let lasts = Matcher::extract_lastnames("PREPARATAAND S.J. HONG");
-        assert_eq!(lasts, vec!["preparata", "hong"]);
-    }
-}
+#[path = "matcher_tests.rs"]
+mod tests;

@@ -97,10 +97,10 @@ fn test_near_miss_with_other_authors_is_ignored() {
     stranger.authors = vec!["Alan Turing".to_string()];
     stranger.doi = Some("10.1000/other".to_string());
     assert!(record_alternatives(&mut entry, &[(stranger.clone(), 0.78)], 0.82).is_empty());
-    assert_eq!(
-        record_alternatives(&mut entry, &[(stranger, 0.85)], 0.82),
-        vec!["doi_alt"],
-        "accepted candidates count even with differing authors"
+    assert!(
+        record_alternatives(&mut entry, &[(stranger, 0.85)], 0.82).is_empty(),
+        "a candidate whose authors disagree is not the same work, \
+         however its score was produced"
     );
 }
 
@@ -211,6 +211,69 @@ fn test_alternatives_survive_format_round_trip_with_both_parsers() {
             "{engine:?}"
         );
     }
+}
+
+#[test]
+fn test_venue_mismatch_candidate_contributes_no_alternatives() {
+    let mut entry = knuth_entry();
+    let mut other = cand("crossref");
+    other.journal = Some("Nature".to_string());
+    other.pages = Some("1--2".to_string());
+    other.doi = Some("10.1000/elsewhere".to_string());
+    assert!(
+        record_alternatives(&mut entry, &[(other, 0.95)], 0.82).is_empty(),
+        "a clearly different venue is another work, not an alternative"
+    );
+}
+
+#[test]
+fn test_unrelated_candidates_contribute_no_alternatives() {
+    // The observed import: a made-up Doe entry gained year alternatives
+    // 2016/2020/2024 from unrelated hits. Scores are the real Matcher
+    // scores for these hand-built candidates, as the enricher computes.
+    let mut entry = BibEntry::new("d-ttw-19", "article");
+    entry.set_field("author", "Jane Doe");
+    entry.set_field("title", "Test Title Words");
+    entry.set_field("journal", "Journal");
+    entry.set_field("year", "2019");
+    let before = entry.fields.clone();
+    let mut considered = Vec::new();
+    for year in ["2016", "2020", "2024"] {
+        let cand = Candidate {
+            source: "crossref".to_string(),
+            title: Some("Test Title Words".to_string()),
+            authors: vec!["John Doe".to_string()],
+            year: Some(year.to_string()),
+            doi: Some(format!("10.1000/example-{year}")),
+            journal: Some("Journal of Examples".to_string()),
+            volume: Some("7".to_string()),
+            pages: Some("1--10".to_string()),
+            ..Default::default()
+        };
+        let score = crate::matcher::Matcher::score(&entry, &cand);
+        considered.push((cand, score));
+    }
+    assert!(record_alternatives(&mut entry, &considered, 0.82).is_empty());
+    assert_eq!(entry.fields, before, "no *_alt field from unrelated hits");
+}
+
+#[test]
+fn test_far_year_candidate_contributes_no_alternatives() {
+    let mut entry = knuth_entry();
+    let mut other = cand("crossref");
+    other.year = Some("1979".to_string());
+    other.doi = Some("10.1000/elsewhere".to_string());
+    assert!(
+        record_alternatives(&mut entry, &[(other.clone(), 0.95)], 0.82).is_empty(),
+        "a five-year gap is another work, not a year alternative"
+    );
+    let mut near = other;
+    near.year = Some("1983".to_string());
+    assert_eq!(
+        record_alternatives(&mut entry, &[(near, 0.95)], 0.82),
+        vec!["doi_alt", "year_alt"],
+        "a one-year gap on the same title and author stays an alternative"
+    );
 }
 
 /// A candidate whose DOI doi.org could not check (unreachable) is left for a

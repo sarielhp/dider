@@ -25,6 +25,23 @@ fn test_should_short_circuit_dblp() {
     }];
     assert!(should_short_circuit_dblp(&cands, title));
 
+    // An exact generic title is not evidence enough to skip DBLP.
+    let generic_cands = vec![Candidate {
+        title: Some("Introduction".to_string()),
+        source: "crossref".to_string(),
+        ..Default::default()
+    }];
+    assert!(!should_short_circuit_dblp(&generic_cands, "Introduction"));
+    let generic_cands = vec![Candidate {
+        title: Some("Test Title Words".to_string()),
+        source: "crossref".to_string(),
+        ..Default::default()
+    }];
+    assert!(!should_short_circuit_dblp(
+        &generic_cands,
+        "Test Title Words"
+    ));
+
     let low_sim_cands = vec![Candidate {
         title: Some("Something Completely Different".to_string()),
         source: "crossref".to_string(),

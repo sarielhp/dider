@@ -23,8 +23,15 @@ impl Enricher {
         // A DOI whose record only nearly matches stays, but is not trusted
         // when ranking the other candidates.
         let doubtful_doi = triage.considered.is_some() && best_cand.is_none();
+        // An applied own-DOI record carries its real score; defaulting to
+        // 1.0 here would print a misleading 100% when only alternatives
+        // from weaker candidates were recorded.
+        let mut best_score = triage
+            .considered
+            .as_ref()
+            .map(|(_, score)| *score)
+            .unwrap_or(0.0);
         let mut considered: Vec<(Candidate, f64)> = triage.considered.into_iter().collect();
-        let mut best_score = 1.0;
 
         if options.force_enrich
             || dead_doi
@@ -48,6 +55,14 @@ impl Enricher {
                 changes.extend(applied);
                 best_cand = chosen.or(best_cand);
             }
+        }
+
+        if best_cand.is_none()
+            && let Some((_, score)) = considered
+                .iter()
+                .max_by(|left, right| left.1.total_cmp(&right.1))
+        {
+            best_score = *score;
         }
 
         changes.extend(super::super::alternatives::record_alternatives(

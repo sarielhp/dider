@@ -28,6 +28,51 @@ fn test_consider_best_keeps_richer_names_from_matching_sources() {
 }
 
 #[test]
+fn test_ranking_rejects_bogus_but_accepts_genuine_candidate() {
+    // Feed hand-built candidates through the same Ranking the enricher
+    // uses (Tier 1 merge -> Ranking::offer): bogus Doe/generic-title hit
+    // scores below the threshold and never becomes best; the genuine
+    // candidate (case/punctuation/LaTeX differences, initials) does.
+    let mut bogus_entry = BibEntry::new("d-ttw-19", "article");
+    bogus_entry.set_field("author", "Jane Doe");
+    bogus_entry.set_field("title", "Test Title Words");
+    bogus_entry.set_field("journal", "Journal");
+    bogus_entry.set_field("year", "2019");
+    let bogus = Candidate {
+        source: "crossref".to_string(),
+        title: Some("Test Title Words".to_string()),
+        authors: vec!["John Doe".to_string()],
+        year: Some("2019".to_string()),
+        doi: Some("10.1000/bogus".to_string()),
+        journal: Some("Journal of Examples".to_string()),
+        ..Default::default()
+    };
+    let bogus_score = Matcher::score(&bogus_entry, &bogus);
+    let mut ranking = Ranking::default();
+    ranking.offer(bogus, bogus_score, 0.82);
+    assert!(ranking.best.is_none(), "bogus score was {bogus_score}");
+
+    let mut entry = BibEntry::new("williams2023", "article");
+    entry.set_field("title", r"{\em Fast Matrix Multiplication}: Revisited!");
+    entry.set_field("author", "V. Williams and R. Xu");
+    entry.set_field("year", "2023");
+    let genuine = Candidate {
+        source: "crossref".to_string(),
+        title: Some("Fast Matrix Multiplication Revisited".to_string()),
+        authors: vec!["Virginia Williams".to_string(), "Renfei Xu".to_string()],
+        year: Some("2023".to_string()),
+        doi: Some("10.1145/3618260.3649767".to_string()),
+        ..Default::default()
+    };
+    let genuine_score = Matcher::score(&entry, &genuine);
+    let mut ranking = Ranking::default();
+    ranking.offer(genuine, genuine_score, 0.82);
+    let (best, score) = ranking.best.expect("genuine candidate accepted");
+    assert_eq!(best.source, "crossref");
+    assert_eq!(score, 1.0);
+}
+
+#[test]
 fn test_web_search_and_ai_candidate_no_self_scoring() {
     let mut entry = BibEntry::new("knuth1984", "article");
     entry
