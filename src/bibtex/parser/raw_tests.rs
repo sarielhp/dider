@@ -113,12 +113,14 @@ fn assert_macro_fidelity(db: &BibDatabase, engine: &str) {
 
 #[test]
 fn test_nom_preserves_all_macros_and_references() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let db = NomAdapter::parse(MACRO_FIDELITY_BIB).unwrap();
     assert_macro_fidelity(&db, "nom");
 }
 
 #[test]
 fn test_biblatex_preserves_all_macros_and_references() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let db = BiblatexAdapter::parse(MACRO_FIDELITY_BIB).unwrap();
     assert_macro_fidelity(&db, "biblatex");
 }
@@ -199,6 +201,7 @@ fn test_padded_macro_redefinitions_are_kept_and_written_verbatim() {
 
 #[test]
 fn test_formatted_output_keeps_both_padded_pre_definitions_in_order() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     // The second definition is the effective one in BibTeX; dropping either
     // (e.g. because they differ only in padding) changes `pre # SOCG` from
     // "Proc. SOCG" to "Proc.SOCG" or vice versa.
@@ -251,6 +254,7 @@ const LOSSY_FIXTURE: &str = r#"
 
 #[test]
 fn test_biblatex_engine_takes_verbatim_values_from_raw_pass() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let db = BiblatexAdapter::parse(LOSSY_FIXTURE).unwrap();
     let e = db.get("a1").expect("a1");
     assert_eq!(e.fields["pages"], "1--10");
@@ -288,6 +292,7 @@ fn test_biblatex_engine_takes_verbatim_values_from_raw_pass() {
 
 #[test]
 fn test_duplicate_keys_keep_their_own_macro_fields() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let src = "@article{dup, author={A}, title={T1}, journal = DCG, year=2001}\n\n@article{dup, author={B}, title={T2}, journal = {Literal}, year=2002}\n\n@article{dup, author={C}, title={T3}, journal = JACM, year=2003}\n";
     let (db, out) = format_with_both_engines(src);
     assert_eq!(db.entries[0].fields["journal"], "DCG");
@@ -300,6 +305,7 @@ fn test_duplicate_keys_keep_their_own_macro_fields() {
 
 #[test]
 fn test_concatenation_pieces_keep_their_exact_text() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let src = "@string{SOCG = \"Proc. Sympos. Comput. Geom.\"}\n@string{SOCG7 = {Proc. 7th } # SOCG}\n@inproceedings{r6,\n  author = {A},\n  title = {T},\n  booktitle = {Proc. 7th } # SOCG,\n  note = \"a \" # SOCG # { b},\n  year = 1991\n}\n";
     let (db, out) = format_with_both_engines(src);
     let e = &db.entries[0];
@@ -315,6 +321,7 @@ fn test_concatenation_pieces_keep_their_exact_text() {
 
 #[test]
 fn test_literal_first_string_concatenation_is_read_by_both_engines() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let src = "@string{S1 = \"A\" # \" B\"}\n@article{k, title={{Exact} T}, author={{\\\"O}zt{\\\"u}rk, M.}, journal=S1, year=2001}\n";
     let (db, out) = format_with_both_engines(src);
     assert_eq!(
@@ -333,6 +340,7 @@ fn test_literal_first_string_concatenation_is_read_by_both_engines() {
 
 #[test]
 fn test_string_value_keeps_inner_protective_braces() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let src = "@string{SIAM = \"{SIAM}\"}\n@string{ACM = {{ACM}}}\n@string{CS = {C\\# Lang}}\n@article{s, author={A}, title={T}, publisher=SIAM, year=2001}\n";
     let (_, out) = format_with_both_engines(src);
     assert!(out.contains("@string{SIAM = {{SIAM}}}"), "{out}");
@@ -342,6 +350,7 @@ fn test_string_value_keeps_inner_protective_braces() {
 
 #[test]
 fn test_commented_out_items_are_comments() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let src = r#"%@preamble{"\providecommand{\CNFWADS}{{\em{\textrm{(WADS)}}}}%
 % @article{old,
 %   title = {Old {"

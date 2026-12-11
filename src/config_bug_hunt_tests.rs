@@ -322,6 +322,7 @@ fn test_configured_source_bib_global_over_local_then_fallback() {
 
 #[test]
 fn test_discovery_candidate_order_and_git_boundary() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let root = tempfile::tempdir().unwrap();
     let project = root.path().join("proj");
     let inner = project.join("a/b");

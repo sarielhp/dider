@@ -15,6 +15,7 @@ pub(super) fn parse_or_has_examples(args: &[&str]) -> bool {
 
 #[test]
 fn test_canonical_root_routes() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     // Omitting subcommand is rejected by Clap
     assert!(parse_cli(&["dider", "bibfile"]).is_err());
     assert!(parse_cli(&["dider", "config"]).is_err());
@@ -59,6 +60,7 @@ fn test_canonical_root_routes() {
 
 #[test]
 fn test_canonical_bibfile_routes() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let cli = parse_cli(&["dider", "bibfile", "add", "10.1234/test"]).expect("b a");
     assert!(matches!(
         cli.command,
@@ -126,6 +128,7 @@ fn test_canonical_bibfile_routes() {
 
 #[test]
 fn test_canonical_latex_config_enrich_routes() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let cli = parse_cli(&["dider", "latex", "check", "paper.tex"]).expect("l c");
     assert!(matches!(
         cli.command,
@@ -208,6 +211,7 @@ fn test_canonical_latex_config_enrich_routes() {
 
 #[test]
 fn test_cli_root_commands_parsing() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let cli = parse_cli(&["dider", "config", "init"]).expect("config init should parse");
     assert!(matches!(cli.command, Some(Commands::Config { .. })));
 
@@ -248,6 +252,7 @@ fn test_cli_root_commands_parsing() {
 
 #[test]
 fn test_cli_config_all_subcommands() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let commands = [
         vec!["dider", "config", "init"],
         vec!["dider", "config", "show"],
@@ -286,6 +291,7 @@ fn test_cli_config_all_subcommands() {
 
 #[test]
 fn test_cli_bib_and_format_subcommands() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let bib_cmds = [
         vec!["dider", "bibfile", "add", "10.1234/test"],
         vec!["dider", "bibfile", "find", "attention", "vaswani"],
@@ -355,6 +361,7 @@ fn test_cli_bib_and_format_subcommands() {
 
 #[test]
 fn test_cli_enrich_and_latex_subcommands() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let enrich_cmds = [
         vec![
             "dider",
@@ -428,6 +435,7 @@ fn test_cli_enrich_and_latex_subcommands() {
 
 #[test]
 fn test_mandatory_positional_arguments_rejected_when_missing() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let missing_args_cases = [
         vec!["dider", "enrich", "metadata"],
         vec!["dider", "enrich", "download"],
@@ -481,6 +489,7 @@ fn test_mandatory_positional_arguments_rejected_when_missing() {
 
 #[test]
 fn test_cli_config_dblp_actions() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let cli = parse_cli(&["dider", "config", "dblp", "install"]).expect("config dblp install");
     match cli.command {
         Some(Commands::Config {
@@ -540,6 +549,7 @@ fn test_cli_config_dblp_actions() {
 
 #[test]
 fn test_cli_config_cache_actions() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let cli = parse_cli(&["dider", "config", "cache", "stats"]).expect("config cache stats");
     match cli.command {
         Some(Commands::Config {
@@ -587,6 +597,7 @@ fn test_cli_config_cache_actions() {
 
 #[test]
 fn test_missing_subcommand_exits_with_clap_missing_subcommand_error() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let roots = ["bibfile", "config", "enrich", "latex"];
     for root in roots {
         let err = parse_cli(&["dider", root]).expect_err("Root command alone must fail");
@@ -630,6 +641,7 @@ fn test_parser_flag_beats_dider_parser_env_both_directions() {
 #[test]
 #[ignore = "design question: there is no `config get`/`config unset` subcommand (only set/show, with an empty value clearing some keys). Should the CLI grow canonical get/unset subcommands, or is `config show` plus empty-value clearing the intended interface?"]
 fn design_question_config_get_and_unset_subcommands_exist() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     assert!(parse_cli(&["dider", "config", "get", "main"]).is_ok());
     assert!(parse_cli(&["dider", "config", "unset", "main"]).is_ok());
 }

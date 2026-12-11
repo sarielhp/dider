@@ -115,6 +115,7 @@ fn test_clean_and_unwrap_hyphenation() {
 #[tokio::test]
 #[ignore = "tier3"]
 async fn test_pdf_digital_references_extraction_live() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let temp_dir = tempfile::tempdir().unwrap();
     let tex_file = temp_dir.path().join("paper.tex");
     let tex_content = r"
@@ -347,6 +348,7 @@ fn test_deinterlace_text_lines() {
 
 #[tokio::test]
 async fn test_extract_references_0041_layout_multicolumn() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let path = std::path::Path::new("examples/pdfs/0041.pdf");
     if !path.exists() {
         return;
@@ -357,6 +359,7 @@ async fn test_extract_references_0041_layout_multicolumn() {
 
 #[tokio::test]
 async fn test_extract_references_0042() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let path = std::path::Path::new("examples/pdfs/0042.pdf");
     if !path.exists() {
         return;
@@ -378,6 +381,7 @@ async fn test_extract_references_0042() {
 
 #[tokio::test]
 async fn test_extract_references_0046() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let path = std::path::Path::new("examples/pdfs/0046.pdf");
     if !path.exists() {
         return;
@@ -388,6 +392,7 @@ async fn test_extract_references_0046() {
 
 #[tokio::test]
 async fn test_extract_references_0047() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let path = std::path::Path::new("examples/pdfs/0047.pdf");
     if !path.exists() {
         return;
@@ -402,6 +407,7 @@ async fn test_extract_references_0047() {
 
 #[tokio::test]
 async fn test_extract_references_0048() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let path = std::path::Path::new("examples/pdfs/0048.pdf");
     if !path.exists() {
         return;
@@ -412,6 +418,7 @@ async fn test_extract_references_0048() {
 
 #[tokio::test]
 async fn test_extract_references_0044() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let path = std::path::Path::new("examples/pdfs/0044.pdf");
     if !path.exists() {
         return;
@@ -422,6 +429,7 @@ async fn test_extract_references_0044() {
 
 #[tokio::test]
 async fn test_extract_references_0049() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let path = std::path::Path::new("examples/pdfs/0049.pdf");
     if !path.exists() {
         return;
@@ -432,6 +440,7 @@ async fn test_extract_references_0049() {
 
 #[tokio::test]
 async fn test_extract_references_0050() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let path = std::path::Path::new("examples/pdfs/0050.pdf");
     if !path.exists() {
         return;
@@ -446,6 +455,7 @@ async fn test_extract_references_0050() {
 
 #[tokio::test]
 async fn test_extract_references_0003() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let path = std::path::Path::new("examples/pdfs/0003.pdf");
     if !path.exists() {
         return;

@@ -6,6 +6,7 @@ use crate::shortcut_registry::ShortcutRegistry;
 
 #[tokio::test]
 async fn test_enricher_joinset_order_preservation() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let mut bib = BibDatabase::new();
     for i in 0..10 {
         let mut entry = BibEntry::new(&format!("entry_{i}"), "article");
@@ -28,6 +29,7 @@ async fn test_enricher_joinset_order_preservation() {
 
 #[tokio::test]
 async fn test_enricher_joinset_cancellation_aborts_workers() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let mut bib = BibDatabase::new();
     for i in 0..5 {
         let mut entry = BibEntry::new(&format!("k_{i}"), "article");
@@ -49,6 +51,7 @@ async fn test_enricher_joinset_cancellation_aborts_workers() {
 
 #[tokio::test]
 async fn test_enricher_bounded_concurrency_queue() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let mut bib = BibDatabase::new();
     for i in 0..15 {
         let mut entry = BibEntry::new(&format!("k_{i}"), "article");
@@ -95,6 +98,7 @@ fn test_log_enrichment_and_summary_diagnostics() {
 
 #[tokio::test]
 async fn test_enricher_skips_already_stamped_entries_without_force_enrich() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let mut bib = BibDatabase::new();
     let mut entry = BibEntry::new("stamped_entry", "article");
     entry
@@ -121,6 +125,7 @@ async fn test_enricher_skips_already_stamped_entries_without_force_enrich() {
 
 #[tokio::test]
 async fn test_enricher_skips_legacy_stamped_entries() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let mut bib = BibDatabase::new();
     let mut entry = BibEntry::new("legacy_stamped_entry", "article");
     entry
@@ -147,6 +152,7 @@ async fn test_enricher_skips_legacy_stamped_entries() {
 
 #[tokio::test]
 async fn test_auto_enrich_single_entry_does_not_poison_on_empty_changes() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let mut entry = BibEntry::new("test_no_poison", "article");
     entry
         .fields
@@ -180,6 +186,7 @@ async fn test_auto_enrich_single_entry_does_not_poison_on_empty_changes() {
 
 #[tokio::test]
 async fn test_auto_enrich_single_entry_idempotent_when_already_marked() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let mut entry = BibEntry::new("test_already_marked", "article");
     entry
         .fields
@@ -200,6 +207,7 @@ async fn test_auto_enrich_single_entry_idempotent_when_already_marked() {
 
 #[tokio::test]
 async fn test_auto_enrich_single_entry_disabled_in_config() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let mut entry = BibEntry::new("disabled_test", "article");
     let config = Config {
         auto_enrich: false,
@@ -216,6 +224,7 @@ async fn test_auto_enrich_single_entry_disabled_in_config() {
 #[tokio::test]
 #[ignore = "network"]
 async fn test_network_policy_flag_enforcement_allow_ai_false_skips_gemini() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let mut entry = BibEntry::new("aho1974", "book");
     entry
         .fields

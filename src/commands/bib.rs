@@ -481,6 +481,7 @@ mod tests {
 
     #[test]
     fn test_bib_action_no_single_letter_f_alias() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let res = Wrapper::try_parse_from(["test", "f", "file", "refs.bib"]);
         assert!(res.is_err(), "single letter 'f' should not route to Format");
     }

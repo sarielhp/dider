@@ -374,6 +374,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_add_empty_source_and_key_without_keys_are_errors() {
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
         let err = run("", &[], None, true).await.unwrap_err().to_string();
         assert!(err.contains("Usage: dider bibfile add"), "{err}");
 
@@ -393,6 +394,7 @@ mod tests {
 
     #[test]
     fn test_validate_target_without_file_is_error() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let err = validate_target_and_load_main(None)
             .err()
             .unwrap()
@@ -411,6 +413,7 @@ mod tests {
 
     #[test]
     fn test_add_deduplicates_key_and_doi() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let bib_path = temp_dir.path().join("main.bib");
 
@@ -464,6 +467,7 @@ mod tests {
 
     #[test]
     fn test_atomic_append_entry() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let target = temp_dir.path().join("main.bib");
 
@@ -491,6 +495,7 @@ mod tests {
 
     #[test]
     fn test_append_entry_to_target_custom_file() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let custom_file = temp_dir.path().join("sub/custom.bib");
         let custom_str = custom_file.to_string_lossy();
@@ -512,6 +517,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_auto_enrich_and_no_enrich_flag_behavior() {
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
         let mut entry1 = BibEntry::new("TestEnriched", "article");
         entry1
             .fields
@@ -658,6 +664,7 @@ mod tests {
 
     #[test]
     fn test_append_entry_to_target_directory_fails_without_writing() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let target_dir = temp_dir.path().join("dir.bib");
         std::fs::create_dir(&target_dir).unwrap();

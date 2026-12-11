@@ -44,6 +44,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_download_validation_errors_are_returned_not_exits() {
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
         let temp_dir = tempfile::tempdir().unwrap();
         let dir = temp_dir.path().to_string_lossy().to_string();
         let missing = temp_dir.path().join("missing.bib");
@@ -65,6 +66,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_download_read_error_context() {
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
         let temp_dir = tempfile::tempdir().unwrap();
         let dir_as_file = temp_dir.path().join("dir_file.bib");
         std::fs::create_dir(&dir_as_file).unwrap();

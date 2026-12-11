@@ -189,6 +189,7 @@ mod tests {
 
     #[test]
     fn test_undo_swaps_and_second_undo_switches_back() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
         let bib = dir.path().join("refs.bib");
         let bak = dir.path().join("refs.bib.bak");
@@ -210,6 +211,7 @@ mod tests {
 
     #[test]
     fn test_undo_without_backup_fails_and_leaves_file() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
         let tex = dir.path().join("paper.tex");
         write(&tex, "\\cite{a}\n");
@@ -225,6 +227,7 @@ mod tests {
 
     #[test]
     fn test_undo_identical_backup_changes_nothing() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
         let bib = dir.path().join("refs.bib");
         let bak = dir.path().join("refs.bib.bak");
@@ -237,6 +240,7 @@ mod tests {
 
     #[test]
     fn test_undo_restores_missing_file_from_backup() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
         let bib = dir.path().join("refs.bib");
         let bak = dir.path().join("refs.bib.bak");
@@ -251,6 +255,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_undo_follows_symlink_and_keeps_link() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
         let real_dir = dir.path().join("real");
         fs::create_dir(&real_dir).unwrap();
@@ -277,6 +282,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_undo_through_dangling_symlink_restores_referent() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
         let real_dir = dir.path().join("real");
         fs::create_dir(&real_dir).unwrap();
@@ -335,6 +341,7 @@ mod tests {
     /// the most recent write, also after an earlier undo.
     #[test]
     fn test_undo_reverts_the_most_recent_write() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
         let bib = dir.path().join("r.bib");
         write(&bib, "@string{j = \"J\"}\n@misc{aa,title={A},journal=j}\n");
@@ -368,6 +375,7 @@ mod tests {
     /// A rewrite that changes nothing keeps the backup of the last real write.
     #[test]
     fn test_noop_rewrite_keeps_undo_state() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
         let bib = dir.path().join("r.bib");
         let original = "@misc{aa,title={A}}\n";
@@ -384,6 +392,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_undo_through_forty_link_dangling_chain_restores_referent() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
         let real_dir = dir.path().join("real");
         fs::create_dir(&real_dir).unwrap();
@@ -413,6 +422,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_undo_symlink_loop_fails_and_preserves_links() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
         let a = dir.path().join("a.bib");
         let b = dir.path().join("b.bib");
@@ -435,6 +445,7 @@ mod tests {
 
     #[test]
     fn test_undo_refuses_directory_backup_and_leaves_files_untouched() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
         let bib = dir.path().join("refs.bib");
         let bak = dir.path().join("refs.bib.bak");
@@ -451,6 +462,7 @@ mod tests {
 
     #[test]
     fn test_undo_refuses_directory_target_and_leaves_files_untouched() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
         let bib = dir.path().join("refs.bib");
         fs::create_dir(&bib).unwrap();
@@ -468,6 +480,7 @@ mod tests {
     #[test]
     #[ignore = "design question: undo refuses a symlinked .bak via symlink_metadata instead of following it like the target link; following would swap with a file outside the directory (planted-link risk), refusing may be intended"]
     fn test_undo_follows_symlinked_backup_design_question() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
         let bib = dir.path().join("refs.bib");
         let archive = dir.path().join("archive.bib");
@@ -490,6 +503,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_undo_swaps_contents_and_modes_including_readonly_target() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let bib = dir.path().join("refs.bib");
@@ -509,6 +523,7 @@ mod tests {
 
     #[test]
     fn test_undo_preserves_exact_bytes() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let cases: &[(&[u8], &[u8])] = &[
             (b"", b"old"),
             (b"new", b""),
@@ -549,6 +564,7 @@ mod tests {
 
     #[test]
     fn test_undo_with_stale_lock_file_succeeds_and_removes_it() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
         let bib = dir.path().join("refs.bib");
         write(&bib, "new\n");
@@ -563,6 +579,7 @@ mod tests {
 
     #[test]
     fn test_undo_fails_when_lock_path_is_directory() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
         let bib = dir.path().join("refs.bib");
         write(&bib, "new\n");
@@ -577,6 +594,7 @@ mod tests {
 
     #[test]
     fn test_undo_supports_unicode_and_long_filenames() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
         let names = [
             "références 📚.bib".to_string(),
@@ -597,6 +615,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_undo_supports_non_utf8_filename() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         use std::os::unix::ffi::OsStrExt;
         let dir = tempfile::tempdir().unwrap();
         let target = dir
@@ -628,6 +647,7 @@ mod tests {
 
     #[test]
     fn test_undo_reverts_format_file_output_write() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
         let input = dir.path().join("in.bib");
         let output = dir.path().join("out.bib");
@@ -647,6 +667,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn test_format_file_output_through_dangling_symlink_writes_referent() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
         let real_dir = dir.path().join("real");
         fs::create_dir(&real_dir).unwrap();

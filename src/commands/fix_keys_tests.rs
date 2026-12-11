@@ -43,6 +43,7 @@ fn paper(dir: &Path, bib: &str) -> (PathBuf, PathBuf, PathBuf) {
 
 #[test]
 fn test_fix_keys_rekeys_bib_and_rewrites_cites_in_input_files() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let dir = tempfile::tempdir().unwrap();
     let (main, refs, intro) = paper(dir.path(), &format!("{KNUTH}\n{LAMPORT}"));
 
@@ -68,6 +69,7 @@ fn test_fix_keys_rekeys_bib_and_rewrites_cites_in_input_files() {
 
 #[test]
 fn test_fix_keys_second_run_changes_nothing() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let dir = tempfile::tempdir().unwrap();
     let (main, refs, intro) = paper(dir.path(), &format!("{KNUTH}\n{LAMPORT}"));
     run_real(&main, &opts()).unwrap();
@@ -78,6 +80,7 @@ fn test_fix_keys_second_run_changes_nothing() {
 
 #[test]
 fn test_fix_keys_key_moved_to_another_entry_is_rewritten_once_and_stays_stable() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     // `k-lp-84` wrongly names Lamport's book; Knuth's paper owns it after
     // re-keying. Citations must follow the entries, also on a second run.
     let dir = tempfile::tempdir().unwrap();
@@ -115,6 +118,7 @@ fn test_moved_keys_empty_without_chain_and_finds_moved_key() {
 
 #[test]
 fn test_fix_keys_conflicting_keys_across_bib_files_change_nothing() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let dir = tempfile::tempdir().unwrap();
     let a = dir.path().join("a.bib");
     let b = dir.path().join("b.bib");
@@ -135,6 +139,7 @@ fn test_fix_keys_conflicting_keys_across_bib_files_change_nothing() {
 
 #[test]
 fn test_fix_keys_duplicate_key_in_one_file_changes_nothing() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let dir = tempfile::tempdir().unwrap();
     // Two different works share `foo`; BibTeX would cite the first one.
     let bib = format!(
@@ -161,6 +166,7 @@ fn test_fix_keys_duplicate_key_in_one_file_changes_nothing() {
 
 #[test]
 fn test_fix_keys_same_key_in_two_files_must_agree() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let dir = tempfile::tempdir().unwrap();
     let a = dir.path().join("a.bib");
     let b = dir.path().join("b.bib");
@@ -176,6 +182,7 @@ fn test_fix_keys_same_key_in_two_files_must_agree() {
 
 #[test]
 fn test_fix_keys_several_bib_files_with_explicit_b() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let dir = tempfile::tempdir().unwrap();
     let a = dir.path().join("a.bib");
     let b = dir.path().join("b.bib");
@@ -197,6 +204,7 @@ fn test_fix_keys_several_bib_files_with_explicit_b() {
 
 #[test]
 fn test_fix_keys_swap_failure_restores_every_file() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let dir = tempfile::tempdir().unwrap();
     let original_bib = format!("{KNUTH}\n{LAMPORT}");
     let (main, refs, intro) = paper(dir.path(), &original_bib);
@@ -226,6 +234,7 @@ fn test_fix_keys_swap_failure_restores_every_file() {
 
 #[test]
 fn test_fix_keys_failure_after_rename_restores_that_file_too() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     // The last swap renames its file into place and then fails (as a failed
     // directory sync would); every file, that one included, is restored.
     let dir = tempfile::tempdir().unwrap();
@@ -251,6 +260,7 @@ fn test_fix_keys_failure_after_rename_restores_that_file_too() {
 
 #[test]
 fn test_fix_keys_dry_run_writes_nothing() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let dir = tempfile::tempdir().unwrap();
     let original_bib = format!("{KNUTH}\n{LAMPORT}");
     let (main, refs, intro) = paper(dir.path(), &original_bib);
@@ -293,6 +303,7 @@ const MACRO_BIB: &str = r#"% user header comment
 
 #[test]
 fn test_fix_keys_preserves_macros_preambles_and_comments() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let dir = tempfile::tempdir().unwrap();
     let refs = dir.path().join("refs.bib");
     fs::write(&refs, MACRO_BIB).unwrap();
@@ -334,6 +345,7 @@ fn test_fix_keys_preserves_macros_preambles_and_comments() {
 
 #[test]
 fn test_fix_keys_requires_a_bibliography() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let dir = tempfile::tempdir().unwrap();
     let main = dir.path().join("main.tex");
     fs::write(&main, "\\cite{x}\n\\bibliography{missing}\n").unwrap();
@@ -358,6 +370,7 @@ fn test_fix_keys_refuses_discovered_main_bibliography() {
 
 #[test]
 fn test_fix_keys_keeps_historical_former_keys() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     // A rename recorded by an earlier run still updates stale citations.
     let dir = tempfile::tempdir().unwrap();
     let refs = dir.path().join("refs.bib");
@@ -377,6 +390,7 @@ fn test_fix_keys_keeps_historical_former_keys() {
 
 #[test]
 fn test_fix_keys_backup_replaces_older_bak_so_undo_reverts_this_run() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let dir = tempfile::tempdir().unwrap();
     let original = format!("{KNUTH}\n{LAMPORT}");
     let (main, refs, _intro) = paper(dir.path(), &original);
@@ -395,6 +409,7 @@ fn test_fix_keys_backup_replaces_older_bak_so_undo_reverts_this_run() {
 
 #[test]
 fn test_fix_keys_failed_run_keeps_the_earlier_backup() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     // A failing run restores every file and must not overwrite the undo
     // state of an earlier write.
     let dir = tempfile::tempdir().unwrap();
@@ -421,6 +436,7 @@ fn test_fix_keys_failed_run_keeps_the_earlier_backup() {
 
 #[test]
 fn test_fix_keys_refuses_keys_differing_only_in_case() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     // BibTeX resolves `Smith20` and `smith20` to the same (\cite cites the
     // first), so no single rewrite is correct: the run must stop and
     // change nothing, as it does for exact duplicate keys.
@@ -438,6 +454,7 @@ fn test_fix_keys_refuses_keys_differing_only_in_case() {
 
 #[test]
 fn test_fix_keys_dry_run_creates_no_lock_or_backup_files() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let dir = tempfile::tempdir().unwrap();
     let (main, _refs, _intro) = paper(dir.path(), &format!("{KNUTH}\n{LAMPORT}"));
     let mut o = opts();

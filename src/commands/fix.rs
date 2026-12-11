@@ -263,6 +263,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_fix_missing_file_is_error() {
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
         let err = run(FixArgs {
             file: "/nonexistent/nope.bib".to_string(),
             dry_run: false,
@@ -300,6 +301,7 @@ mod tests {
 
     #[test]
     fn test_fix_preserves_custom_fields_by_default() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let bib = "@article(test,\n  author = {Smith},\n  title = {Paper},\n  year = {2020},\n  pages = {1-10},\n  my_custom = {keep_me},\n  timestamp = {2020-01-01}\n)\n";
         let (db, rep) = fix_and_parse(bib, false).unwrap();
         assert_eq!(rep.parens_upgraded, 1);
@@ -312,6 +314,7 @@ mod tests {
 
     #[test]
     fn test_fix_strips_junk_fields_when_flag_enabled() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let bib = "@article{test,\n  author = {Smith},\n  title = {Paper},\n  year = {2020},\n  my_custom = {keep_me},\n  timestamp = {2020-01-01}\n}\n";
         let (db, rep) = fix_and_parse(bib, true).unwrap();
         assert_eq!(rep.junk_fields_removed, 1);
@@ -459,6 +462,7 @@ mod tests {
 
     #[test]
     fn test_fix_args_dry_run_and_in_place_conflict_with_output() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         #[derive(clap::Parser, Debug)]
         struct FixWrapper {
             #[command(flatten)]
@@ -723,6 +727,7 @@ mod tests {
     #[test]
     #[ignore = "design question: a leading UTF-8 BOM parses as a @comment holding the BOM and is re-emitted by fix/format; stripping it belongs to the shared parser (outside src/commands/), so decide there whether BOMs are dropped or kept"]
     fn test_fix_strips_leading_bom_instead_of_emitting_comment() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let (db, _report) = fix_and_parse(
             "\u{feff}@article{k, author = {A}, title = {T}, year = {2020}}\n",
             false,

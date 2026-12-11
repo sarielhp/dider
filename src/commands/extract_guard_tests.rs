@@ -28,6 +28,7 @@ fn setup_test_config_and_bib(
 
 #[test]
 fn test_prune_guard_covers_missing_main_bib_spelled_indirectly() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     // The configured main bibliography need not exist for the guard to
     // apply: `sub/../missing.bib` names the same file as `missing.bib`.
     let temp_dir = tempfile::tempdir().unwrap();
@@ -46,6 +47,7 @@ fn test_prune_guard_covers_missing_main_bib_spelled_indirectly() {
 #[cfg(unix)]
 #[test]
 fn test_prune_guard_covers_missing_main_bib_through_symlinked_dir() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let temp_dir = tempfile::tempdir().unwrap();
     let real_dir = temp_dir.path().join("real");
     std::fs::create_dir_all(&real_dir).unwrap();

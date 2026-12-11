@@ -49,6 +49,7 @@ fn test_resolve_macro_field_ignores_venue_padding() {
 
 #[test]
 fn test_format_bibliography_macros_and_preamble_and_comments() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let mut db = BibDatabase::new();
     db.macros
         .push(("ieee".to_string(), "IEEE Trans.".to_string()));
@@ -73,6 +74,7 @@ fn test_format_bibliography_macros_and_preamble_and_comments() {
 
 #[test]
 fn test_format_preserves_standard_type_and_key_and_strips_junk_fields() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let mut entry = BibEntry::new("ietf-quic", "techreport");
     entry
         .fields
@@ -221,6 +223,7 @@ fn test_dider_fields_always_at_end() {
 
 #[test]
 fn test_regression_issue_1_commented_entry_wrapped_as_comment() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let mut db = BibDatabase::new();
     db.comments
         .push("@article{ghost, author = {X}, title = {Retracted}, year = {1999}}".to_string());
@@ -234,6 +237,7 @@ fn test_regression_issue_1_commented_entry_wrapped_as_comment() {
 
 #[test]
 fn test_regression_issue_7_format_string_concatenation() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let mut db = BibDatabase::new();
     db.macros
         .push(("jacmx".to_string(), "jacm # \" (extended)\"".to_string()));
@@ -243,6 +247,7 @@ fn test_regression_issue_7_format_string_concatenation() {
 
 #[test]
 fn test_regression_issue_10_case_protection_double_braces() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let mut db = BibDatabase::new();
     let mut entry = BibEntry::new("dna2001", "article");
     entry.set_field("title", "{Nash Equilibria in DNA Computing}");
@@ -254,6 +259,7 @@ fn test_regression_issue_10_case_protection_double_braces() {
 
 #[test]
 fn test_regression_issue_11_builtin_month_macros() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let mut db = BibDatabase::new();
     let mut entry = BibEntry::new("k", "article");
     entry.set_field("month", "jul");
@@ -324,6 +330,7 @@ fn test_format_venue_shortcuts_never_wrapped_in_braces() {
 
 #[test]
 fn test_literal_hash_in_field_value_is_braced() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let shortcuts = crate::shortcut_registry::ShortcutRegistry::default();
     assert_eq!(
         format_field_value("title", "C # Programming", &[], &shortcuts),
@@ -406,6 +413,7 @@ fn test_local_macro_name_only_bare_in_macro_eligible_fields() {
 
 #[test]
 fn test_entry_type_emitted_lowercase() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let mut entry = BibEntry::new("k", "Article");
     entry.set_field("title", "T");
     let header = format_entry(&entry).lines().next().unwrap().to_string();
@@ -415,6 +423,7 @@ fn test_entry_type_emitted_lowercase() {
 
 #[test]
 fn test_format_entry_ignores_former_key_matching_current_key() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let mut entry = BibEntry::new("knuth84", "article");
     entry.set_field("title", "Test");
     entry.add_former_key("old_key");

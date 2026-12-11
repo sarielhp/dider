@@ -105,6 +105,23 @@ mod tests {
     use super::*;
     use crate::models::{BibDatabase, BibEntry};
 
+    /// Restores the process working directory on drop (under `TEST_ENV_MUTEX`).
+    struct CwdGuard(std::path::PathBuf);
+
+    impl CwdGuard {
+        fn enter(dir: &std::path::Path) -> Self {
+            let original = std::env::current_dir().unwrap();
+            std::env::set_current_dir(dir).unwrap();
+            Self(original)
+        }
+    }
+
+    impl Drop for CwdGuard {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.0);
+        }
+    }
+
     fn entry(key: &str, entry_type: &str, fields: &[(&str, &str)]) -> BibEntry {
         let mut e = BibEntry::new(key, entry_type);
         for (k, v) in fields {
@@ -169,10 +186,8 @@ mod tests {
         crate::config::Config::save_local_config(project.path(), &local).unwrap();
         assert!(!crate::config::Config::exists());
 
-        let orig = std::env::current_dir().unwrap();
-        std::env::set_current_dir(project.path()).unwrap();
+        let _cwd = CwdGuard::enter(project.path());
         let resolved = crate::commands::find::resolve_bib_path(None).unwrap();
-        std::env::set_current_dir(orig).unwrap();
 
         let resolved = resolved.canonicalize().unwrap();
         let expected = project.path().join("refs.bib").canonicalize().unwrap();

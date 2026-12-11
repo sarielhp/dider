@@ -26,6 +26,7 @@ fn test_dependency_sync_handles_cycles_lists_and_target_precedence() {
 
 #[test]
 fn test_extract_keeps_every_redefinition_of_a_required_macro() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let source = crate::parser::parse_bib(
         "@string{DCG = {A}}\n@string{DCG = {B}}\n@string{UNUSED = {U}}\n\
          @article{k, author = {X}, title = {T}, journal = DCG, year = {2000}}\n",
@@ -57,6 +58,7 @@ fn test_extract_keeps_every_redefinition_of_a_required_macro() {
 
 #[test]
 fn test_extract_target_padded_definition_wins_by_name() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     // Whether the target's definition is padded and the source's is not
     // (or vice versa) does not matter: the target already defines the
     // name, so it is kept verbatim and nothing is appended.

@@ -18,6 +18,7 @@ fn unchanged(src: &str) {
 
 #[test]
 fn comment_between_key_and_comma_is_hoisted() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let src = "@article{k % note\n, title = {T}, title = {T}}\n";
     let (out, rep) = clean_source(src);
     assert_eq!(rep.comments_hoisted, 1);
@@ -36,6 +37,7 @@ fn comment_between_key_and_comma_is_hoisted() {
 
 #[test]
 fn comma_inside_key_comment_does_not_end_the_key() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let src = "@article{k % a,b, still comment\n, title = {T}}\n";
     let (out, rep) = clean_source(src);
     assert_eq!(rep.comments_hoisted, 1);
@@ -100,6 +102,7 @@ fn must_not_change_battery() {
 
 #[test]
 fn duplicate_field_battery() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     // Same value through concatenation: removed.
     let src = "@book{k, note={a} # b # {c}, note={a} # b # {c}}\n";
     let (out, rep) = clean_source(src);
@@ -142,6 +145,7 @@ fn duplicate_field_battery() {
 
 #[test]
 fn comment_between_concatenation_pieces_is_hoisted() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let src = "@book{k, title = {T} # % cmt\n \" part\", year=2020}\n";
     let (out, rep) = clean_source(src);
     assert_eq!(rep.comments_hoisted, 1);
@@ -152,6 +156,7 @@ fn comment_between_concatenation_pieces_is_hoisted() {
 
 #[test]
 fn unwrapped_value_edges() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     // A continuation comma that does not start a field assignment is
     // part of the value.
     let src = "@article{k, title={{A}}: {{B}}, and {{C}},\n  year=2020}\n";
@@ -211,6 +216,7 @@ fn malformed_input_is_copied_verbatim() {
 
 #[test]
 fn crlf_comment_hoisting_is_idempotent() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let src = "@book{k,\r\n % cmt\r\n title={T}, title={U}}\r\n";
     let (once, rep) = clean_source(src);
     assert_eq!(rep.comments_hoisted, 1);
@@ -239,6 +245,7 @@ fn design_question_line_comment_form() {
      only, and the parser scanner does the same; decide whether comments \
      are allowed in that gap at all"]
 fn design_question_comment_between_type_and_brace() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let src = "@article % note\n{k, title = {T}}\n";
     let (out, _) = clean_source(src);
     assert!(out.starts_with("% note\n@article{k, title = {T}}"), "{out}");

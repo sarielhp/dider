@@ -206,6 +206,7 @@ fn test_scan_bib_files_and_discover_single() {
 
 #[test]
 fn test_find_local_config_file_hierarchical() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path().join("my_paper");
     let chapter = project.join("chapters").join("intro");
@@ -231,6 +232,7 @@ fn test_find_local_config_file_hierarchical() {
 
 #[test]
 fn test_local_config_layering_and_path_resolution() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let global_temp = tempfile::tempdir().unwrap();
     let project_temp = tempfile::tempdir().unwrap();
 

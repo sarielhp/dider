@@ -410,6 +410,7 @@ async fn test_preflight_without_declared_bib_or_config_keeps_nocfg_error() {
 
 #[test]
 fn test_unused_entries_reported_only_for_explicit_bib() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let source = crate::parser::parse_bib(PAPER_BIB).unwrap();
     let cited = vec!["alpha".to_string(), "beta".to_string()];
     let own = check(cited.clone(), &source, true);
@@ -420,6 +421,7 @@ fn test_unused_entries_reported_only_for_explicit_bib() {
 
 #[test]
 fn test_extraction_is_identical_under_both_parsers() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let cited = vec!["alpha".to_string(), "beta".to_string()];
     let render = |engine: crate::parser::Engine| {
         let source = engine.parse(PAPER_BIB).unwrap();
@@ -483,6 +485,7 @@ fn entry_with_doi(key: &str) -> BibEntry {
 
 #[tokio::test]
 async fn test_fabricated_doi_fails_preflight() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let cache = DoiCache::new();
     cache.seed(DEAD_DOI, None).await;
     let sources = no_registries();
@@ -509,6 +512,7 @@ async fn test_fabricated_doi_fails_preflight() {
 
 #[tokio::test]
 async fn test_unreachable_registries_pass_with_note() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let sources = no_registries();
     let outcome = audit_entries(
         &[entry_with_doi("offline24")],
@@ -532,6 +536,7 @@ async fn test_unreachable_registries_pass_with_note() {
 
 #[test]
 fn test_report_sections_and_failure_reasons() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let mut report = report_with(AuditOutcome::Skipped("skipped (--no-audit)".to_string()));
     report.citations.missing = vec!["ghost".to_string()];
     report.lint.errors.push("[alpha] broken".to_string());
@@ -595,6 +600,7 @@ fn verified_item(entry: BibEntry, fixed_doi: Option<&str>) -> AuditedItem {
 
 #[test]
 fn test_wrong_doi_of_verified_entry_fails_preflight() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let declared = entry_with_doi("alpha");
     let mut corrected = declared.clone();
     corrected
@@ -650,6 +656,7 @@ fn test_wrong_doi_of_verified_entry_fails_preflight() {
 
 #[tokio::test]
 async fn test_recorded_retraction_fails_preflight_without_crossref() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     // An earlier `dider audit` recorded a retraction; Crossref is not
     // queried this run (no registries), so the notice is carried over. The
     // DOI resolves from the seeded cache, so no request is sent.
@@ -684,6 +691,7 @@ async fn test_recorded_retraction_fails_preflight_without_crossref() {
 
 #[test]
 fn test_recorded_retraction_fails_preflight_when_audit_is_skipped() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let mut report = report_with(AuditOutcome::Skipped("skipped (--no-audit)".to_string()));
     let alpha = report
         .extracted
@@ -726,6 +734,7 @@ fn crossref_message(fixture: &str) -> serde_json::Value {
 
 #[tokio::test]
 async fn test_crossref_retraction_fails_and_correction_is_a_note() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     const RETRACTED: &str =
         include_str!("../../test_fixtures/crossref/retracted_with_correction.json");
     const NOTICE: &str = include_str!("../../test_fixtures/crossref/retraction_notice.json");
@@ -772,6 +781,7 @@ async fn test_crossref_retraction_fails_and_correction_is_a_note() {
 
 #[tokio::test]
 async fn test_audit_without_any_verification_is_noted_inconclusive() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let mut entry = entry_with_doi("nodoi24");
     entry.fields.remove("doi");
     let outcome = audit_entries(
@@ -844,6 +854,14 @@ async fn test_nocite_star_cites_every_entry() {
 /// `TEST_ENV_MUTEX`).
 struct CwdGuard(PathBuf);
 
+impl CwdGuard {
+    fn enter(dir: &Path) -> Self {
+        let original = std::env::current_dir().unwrap();
+        std::env::set_current_dir(dir).unwrap();
+        Self(original)
+    }
+}
+
 impl Drop for CwdGuard {
     fn drop(&mut self) {
         let _ = std::env::set_current_dir(&self.0);
@@ -872,8 +890,7 @@ async fn test_default_bib_is_the_one_latex_extract_reads() {
     };
     crate::config::Config::save_local_config(&project, &local).unwrap();
     let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", &config_dir);
-    let _cwd = CwdGuard(std::env::current_dir().unwrap());
-    std::env::set_current_dir(&project).unwrap();
+    let _cwd = CwdGuard::enter(&project);
 
     let effective = crate::config::Config::get("main_bib").unwrap();
     assert!(effective.ends_with("local.bib"), "{effective}");

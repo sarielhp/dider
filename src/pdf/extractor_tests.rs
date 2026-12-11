@@ -90,6 +90,7 @@ fn test_compute_relative_pdf_path() {
 #[tokio::test]
 #[ignore = "tier3"]
 async fn test_pdf_digital_extraction_live() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let temp_dir = tempfile::tempdir().unwrap();
     let tex_file = temp_dir.path().join("paper.tex");
     let tex_content = r"
@@ -139,6 +140,7 @@ async fn test_async_process_extractors() {
 
 #[tokio::test]
 async fn test_extract_text_rejects_non_pdf_input() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let html = temp.path().join("paper.pdf");
     std::fs::write(&html, b"<!DOCTYPE html><html>paywall</html>").unwrap();
@@ -234,6 +236,7 @@ async fn test_ocr_cache_isolation_ai_vs_local() {
 
 #[tokio::test]
 async fn test_extract_title_and_author_0043() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let pdf = Path::new("examples/pdfs/0043.pdf");
     if !pdf.exists() {
         return;

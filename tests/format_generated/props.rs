@@ -5,6 +5,31 @@
 //! (integration tests cannot import each other).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Mutex;
+
+/// Serializes every test in this binary that flips the global nocfg flag
+/// or reads config through it. (Integration tests link the library built
+/// without `cfg(test)`, so `crate::config::TEST_ENV_MUTEX` is unavailable
+/// here; this binary-local mutex is the equivalent serializer.)
+pub(super) static NOCFG_MUTEX: Mutex<()> = Mutex::new(());
+
+/// Restores the global nocfg flag on drop (including on panic). Hold
+/// [`NOCFG_MUTEX`] alongside it.
+pub(super) struct NocfgGuard(bool);
+
+impl NocfgGuard {
+    pub(super) fn set(value: bool) -> Self {
+        let previous = dider::config::is_nocfg();
+        dider::config::set_nocfg(value);
+        Self(previous)
+    }
+}
+
+impl Drop for NocfgGuard {
+    fn drop(&mut self) {
+        dider::config::set_nocfg(self.0);
+    }
+}
 
 use dider::bibtex::source_cleanup::clean_entries;
 use dider::formatter::format_bibliography;
@@ -123,7 +148,8 @@ pub(super) fn check_document(seed: u64, doc: &str) -> Vec<String> {
 }
 
 pub(super) fn assert_invariants(doc: &str) {
-    dider::config::set_nocfg(true);
+    let _lock = NOCFG_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let _nocfg = NocfgGuard::set(true);
     let failures = check_document(0, doc);
     assert!(
         failures.is_empty(),

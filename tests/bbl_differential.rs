@@ -349,6 +349,24 @@ fn check_style(label: &str, path: &Path, formatted: &str, style: &str, failures:
     }
 }
 
+/// Restores the global nocfg flag on drop (including on panic). This
+/// binary has a single test, so no mutex is needed to serialize it.
+struct NocfgGuard(bool);
+
+impl NocfgGuard {
+    fn set(value: bool) -> Self {
+        let previous = dider::config::is_nocfg();
+        dider::config::set_nocfg(value);
+        Self(previous)
+    }
+}
+
+impl Drop for NocfgGuard {
+    fn drop(&mut self) {
+        dider::config::set_nocfg(self.0);
+    }
+}
+
 #[test]
 #[ignore = "tier3: needs bibtex"]
 fn bbl_differential_plain_and_alpha() {
@@ -360,7 +378,7 @@ fn bbl_differential_plain_and_alpha() {
     // disable config so the check is hermetic and independent of the
     // developer's `shortcuts_bib` (the `--nocfg` test setup), exactly
     // as in `tests/format_invariants.rs`.
-    dider::config::set_nocfg(true);
+    let _nocfg = NocfgGuard::set(true);
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let files = corpus_files(root);
     let mut failures: Vec<String> = Vec::new();

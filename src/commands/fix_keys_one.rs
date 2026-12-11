@@ -267,6 +267,7 @@ mod tests {
 
     #[test]
     fn test_fix_keys_one_unreadable_later_input_changes_nothing() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         // Regression: documents were rewritten one at a time, so a later
         // `\input` file that cannot be read left earlier files rewritten
         // while the command reported an error.
@@ -296,6 +297,7 @@ mod tests {
 
     #[test]
     fn test_fix_keys_one_preserves_crlf_line_endings() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(
             dir.path().join("refs.bib"),
@@ -339,6 +341,7 @@ mod tests {
 
     #[test]
     fn test_fix_keys_root_relative_nested_input() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         std::fs::write(
             temp_dir.path().join("refs.bib"),
@@ -385,6 +388,7 @@ mod tests {
 
     #[test]
     fn test_changed_bib_reapplies_to_document() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
         let bib = dir.path().join("paper.bib");
         let tex = dir.path().join("paper.tex");
@@ -449,6 +453,7 @@ mod tests {
 
     #[test]
     fn test_load_fixes_from_bib() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let bib_path = temp_dir.path().join("refs.bib");
         std::fs::write(
@@ -476,6 +481,7 @@ mod tests {
 
     #[test]
     fn test_fix_keys_e2e_holds_lock_and_updates_manuscript() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let bib_path = temp_dir.path().join("paper.bib");
         std::fs::write(
@@ -515,6 +521,7 @@ mod tests {
 
     #[test]
     fn test_regression_issue_2_rejects_ambiguous_rename_chain() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let bib_path = temp_dir.path().join("paper.bib");
         std::fs::write(
@@ -538,6 +545,7 @@ mod tests {
 
     #[test]
     fn test_regression_issue_2_idempotent_application_tracking() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let bib_path = temp_dir.path().join("paper.bib");
         std::fs::write(
@@ -567,6 +575,7 @@ mod tests {
 
     #[test]
     fn test_fix_keys_from_bib_former_key_comments() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let bib_path = temp_dir.path().join("refs.bib");
         let bib_content = r"
@@ -603,6 +612,7 @@ See \cite{knuth1984} for details.
 
     #[test]
     fn test_fix_keys_with_input_subdocuments() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let bib_path = temp_dir.path().join("refs.bib");
         let bib_content = r"
@@ -640,6 +650,7 @@ See \cite{knuth1984} for details.
 
     #[test]
     fn test_load_fixes_rejects_conflicting_mappings() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let bib_path = temp_dir.path().join("conflict.bib");
         let bib_content = r"
@@ -667,6 +678,7 @@ See \cite{knuth1984} for details.
 
     #[test]
     fn test_load_fixes_ignores_self_mappings() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let bib_path = temp_dir.path().join("self.bib");
         let bib_content = r"

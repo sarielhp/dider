@@ -88,6 +88,7 @@ fn imports_very_long_title_lines() {
 
 #[test]
 fn key_collision_is_case_insensitive() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let existing = crate::parser::parse_bib(
         "@inproceedings{HK-SCKMK-05, title = {Something Else Entirely}, year = 2005}\n",
     )
@@ -140,6 +141,7 @@ async fn import_through_a_symlinked_target_appends_to_the_real_file() {
 
 #[test]
 fn plan_skips_duplicates_and_suffixes_key_collisions() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let existing = crate::parser::parse_bib(
         "@article{hk-sckmk-05, title = {Something Else Entirely}, year = 2005}\n\
          @article{old, title = {T}, doi = {10.1145/3386247}}\n",

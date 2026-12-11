@@ -3,6 +3,7 @@ use crate::models::BibEntry;
 
 #[test]
 fn test_consensus_fixes_enrich_author_names() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let mut entry = BibEntry::new("knuth", "article");
     entry.set_field("author", "Donald Knuth");
     let candidate = Candidate {
@@ -114,6 +115,7 @@ fn test_do_candidates_agree() {
 
 #[test]
 fn test_apply_consensus_fixes_never_overwrites_existing_venue() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let mut entry = BibEntry::new("k", "article");
     entry
         .fields
@@ -219,6 +221,7 @@ fn test_consensus_candidate_score_prefers_similarity_then_doi() {
 
 #[test]
 fn test_apply_consensus_fixes() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let mut entry = BibEntry::new("b-1853", "article");
     entry
         .fields

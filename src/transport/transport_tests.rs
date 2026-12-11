@@ -31,6 +31,7 @@ fn test_request_policy_defaults_and_helpers() {
 
 #[test]
 fn test_circuit_breaker_threshold_and_cooldown() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let mut cb = CircuitBreaker::new(Upstream::Dblp);
     assert_eq!(cb.state, CircuitState::Closed);
     assert_eq!(cb.failure_threshold, 3);
@@ -73,6 +74,7 @@ fn test_circuit_breaker_threshold_and_cooldown() {
 
 #[test]
 fn test_gemini_upstream_trips_after_2_failures() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let registry = CircuitBreakerRegistry::new();
     let t0 = 2000u64;
 
@@ -98,6 +100,7 @@ fn test_gemini_upstream_trips_after_2_failures() {
 
 #[test]
 fn test_request_policy_cache_methods() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let policy = RequestPolicy::new().with_no_cache(false);
     assert!(policy.should_read_cache());
     assert!(policy.should_write_cache());
@@ -160,6 +163,7 @@ fn test_semanticscholar_upstream_threshold_and_cooldown() {
 
 #[test]
 fn test_circuit_breaker_registry_trip() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let registry = CircuitBreakerRegistry::new();
     let t0 = 5000u64;
     assert!(!registry.is_open_at(Upstream::OpenAlex, t0));

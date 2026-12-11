@@ -172,6 +172,7 @@ fn test_title_alternative_ignores_case_and_markup() {
 /// keeps `@string` definitions, and a rerun adds nothing.
 #[test]
 fn test_alternatives_survive_format_round_trip_with_both_parsers() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let mut entry = knuth_entry();
     entry.set_macro_field("journal", "CJ");
     entry

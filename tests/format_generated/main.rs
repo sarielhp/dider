@@ -38,7 +38,7 @@ mod regressions;
 mod scan;
 
 use docgen::generate_document;
-use props::check_document;
+use props::{NOCFG_MUTEX, NocfgGuard, check_document};
 
 const DOCUMENT_COUNT: u64 = 300;
 const SEED_BASE: u64 = 0x5EED_2026_1223_0001;
@@ -51,7 +51,10 @@ fn seed_for(index: u64) -> u64 {
 fn generated_parse_format_invariants() {
     // The formatter loads an external shortcuts registry from config;
     // disable config so the check is hermetic (as in the corpus test).
-    dider::config::set_nocfg(true);
+    // Hold the binary-local mutex for the whole body and restore the
+    // nocfg flag via the guard on drop (including on panic).
+    let _lock = NOCFG_MUTEX.lock().unwrap_or_else(|e| e.into_inner());
+    let _nocfg = NocfgGuard::set(true);
     let mut failures: Vec<String> = Vec::new();
     for index in 0..DOCUMENT_COUNT {
         let seed = seed_for(index);

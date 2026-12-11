@@ -583,12 +583,30 @@ fn check_corpus_file(root: &Path, path: &Path, failures: &mut Vec<String>) {
     }
 }
 
+/// Restores the global nocfg flag on drop (including on panic). This
+/// binary has a single test, so no mutex is needed to serialize it.
+struct NocfgGuard(bool);
+
+impl NocfgGuard {
+    fn set(value: bool) -> Self {
+        let previous = dider::config::is_nocfg();
+        dider::config::set_nocfg(value);
+        Self(previous)
+    }
+}
+
+impl Drop for NocfgGuard {
+    fn drop(&mut self) {
+        dider::config::set_nocfg(self.0);
+    }
+}
+
 #[test]
 fn corpus_parse_format_invariants() {
     // The formatter loads an external shortcuts registry from config;
     // disable config so the corpus check is hermetic and independent of
     // the developer's `shortcuts_bib` (the `--nocfg` test setup).
-    dider::config::set_nocfg(true);
+    let _nocfg = NocfgGuard::set(true);
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let files = corpus_files(root);
     let mut failures: Vec<String> = Vec::new();

@@ -11,6 +11,7 @@ fn online() -> RequestPolicy {
 
 #[tokio::test]
 async fn test_cached_get_hit_bypasses_network() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let cache = crate::http_cache::HttpCache::in_memory().unwrap();
     let url = "https://api.crossref.org/works/10.1000/cached";
     cache.set(url, "crossref", 200, b"cached data").unwrap();
@@ -36,6 +37,7 @@ async fn test_cached_get_hit_bypasses_network() {
 
 #[tokio::test]
 async fn test_cached_get_offline_policy_returns_cached_or_none() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let cache = crate::http_cache::HttpCache::in_memory().unwrap();
     let url_hit = "https://dblp/hit";
     let url_miss = "https://dblp/miss";

@@ -49,6 +49,7 @@ fn test_evaluate_doi_match_mismatch_and_canonical() {
 
 #[tokio::test]
 async fn test_resolve_by_search_rejects_formula_or_empty_title_immediately() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let client = reqwest::Client::new();
 
     // 1. Math formula title
@@ -80,6 +81,7 @@ async fn test_resolve_by_search_rejects_formula_or_empty_title_immediately() {
 #[tokio::test]
 #[ignore = "network"]
 async fn test_resolve_by_search_dblp_book_network() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let Ok(client) = Fetcher::build_resilient_client() else {
         return;
     };

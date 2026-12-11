@@ -185,6 +185,7 @@ async fn test_rate_pacer_does_not_panic() {
 #[tokio::test]
 #[ignore = "network"]
 async fn test_zbmath_live_network() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let client = reqwest::Client::new();
     let res = ZbMathResolver::resolve_by_id(&client, "0101.16301")
         .await

@@ -56,6 +56,7 @@ fn test_parse_wikipedia_no_match() {
 #[tokio::test]
 #[ignore = "network"]
 async fn test_wikipedia_live_bienayme() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let client = reqwest::Client::new();
     let cands = WikipediaResolver::resolve_by_query(
         &client,

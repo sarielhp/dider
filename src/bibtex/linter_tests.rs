@@ -383,6 +383,7 @@ fn has(list: &[String], needle: &str) -> bool {
 
 #[test]
 fn test_xdata_parent_supplies_booktitle_and_year() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let r = lint_text(
         "@xdata{pd, booktitle={Proceedings of Testing}, year={2021}}\n\
              @inproceedings{paper, author={A}, title={Beta Methods}, xdata={pd}}\n",
@@ -395,6 +396,7 @@ fn test_xdata_parent_supplies_booktitle_and_year() {
 
 #[test]
 fn test_xdata_missing_target_warns_even_when_child_is_complete() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let r = lint_text(
         "@inproceedings{paper, author={A}, title={T}, booktitle={BT}, year={2020}, xdata={nowhere}}\n",
     );
@@ -418,6 +420,7 @@ fn test_xdata_missing_target_warns_even_when_child_is_complete() {
 
 #[test]
 fn test_xdata_multiple_parents_and_case_and_spaces() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     // booktitle from the first parent, year from the second.
     let r = lint_text(
         "@xdata{a1, booktitle={BT}}\n@xdata{b1, year={2021}}\n\
@@ -442,6 +445,7 @@ fn test_xdata_multiple_parents_and_case_and_spaces() {
 
 #[test]
 fn test_set_and_xdata_entries_skip_required_field_checks() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let r = lint_text(
         "@set{theset, entryset={a, b}}\n\
              @article{a, author={A}, title={T}, journal={JOT}, year={2020}}\n\
@@ -453,6 +457,7 @@ fn test_set_and_xdata_entries_skip_required_field_checks() {
 
 #[test]
 fn test_conference_is_inproceedings_for_required_booktitle() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let r = lint_text("@conference{p, author={A}, title={T}, year={2020}}\n");
     assert!(has(&r.errors, "[p] Missing booktitle"), "{:?}", r.errors);
     let r = lint_text("@CONFERENCE{p2, author={A}, title={T}, booktitle={BT}, year={2020}}\n");
@@ -461,6 +466,7 @@ fn test_conference_is_inproceedings_for_required_booktitle() {
 
 #[test]
 fn test_nonascii_keys_fold_case_for_duplicates() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let r = lint_text(
         "@article{M\u{DC}LLER20, author={A}, title={T}, journal={JOT}, year={2020}}\n\
              @article{m\u{FC}ller20, author={B}, title={U}, journal={JOT}, year={2021}}\n",
@@ -482,6 +488,7 @@ fn test_nonascii_keys_fold_case_for_duplicates() {
 
 #[test]
 fn test_braced_empty_values_do_not_satisfy_required_fields() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     // `journal = {{}}` stores "{}" -- an empty form, not a journal name.
     let mut e = BibEntry::new("k", "article");
     e.set_field("author", "A");
@@ -526,6 +533,7 @@ fn test_braced_empty_values_do_not_satisfy_required_fields() {
 
 #[test]
 fn test_macro_doi_is_not_malformed_and_empty_doi_not_double_reported() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let r = lint_text(
         "@string{MYDOI = {10.1000/182}}\n\
              @article{k, author={A}, title={T}, journal={JOT}, year={2020}, doi=MYDOI}\n",
@@ -556,6 +564,7 @@ fn test_macro_doi_is_not_malformed_and_empty_doi_not_double_reported() {
 
 #[test]
 fn test_undefined_macro_inside_string_definition_warns() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let r = lint_text(
         "@string{USEME = UNDEFINEDMACRO # {x}}\n\
              @article{k, author={A}, title={T}, journal={JOT}, year={2020}}\n",
@@ -619,6 +628,7 @@ fn test_undefined_macro_inside_string_definition_warns() {
 
 #[test]
 fn test_undefined_macro_in_preamble_warns() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let r = lint_text(
         "@preamble{UNDEFINEDMACRO # {x}}\n\
              @article{k, author={A}, title={T}, journal={JOT}, year={2020}}\n",
@@ -647,6 +657,7 @@ fn test_undefined_macro_in_preamble_warns() {
 
 #[test]
 fn test_concatenated_macro_fields_clean_and_undefined() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let r = lint_text(
         "@string{SOCG = {Proc. Annu. Sympos. Comput. Geom. }}\n\
              @inproceedings{k, author={A}, title={T}, booktitle={Proc. } # SOCG, year={2020}}\n",
@@ -673,6 +684,7 @@ fn test_concatenated_macro_fields_clean_and_undefined() {
 
 #[test]
 fn test_braces_and_quotes_inside_values() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     // Braces balanced inside a quoted value, and a quote inside braces
     // (which does not end the quoted value): both clean.
     let r = lint_text(
@@ -693,6 +705,7 @@ fn test_braces_and_quotes_inside_values() {
 
 #[test]
 fn test_braced_accents_clean_unbraced_warn() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let r = lint_text(
         "@article{k, author={Kurt G{\\\"o}del}, title={On Gr{\\\"o}bner Bases}, journal={JOT}, year={2020}}\n",
     );
@@ -762,6 +775,7 @@ fn test_escaped_braces_are_counted_like_bibtex() {
 
 #[test]
 fn test_entry_type_case_and_biblatex_types() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     // Any case works, for the clean and the broken direction.
     let r = lint_text("@ARTICLE{k, author={A}, title={T}, year={2020}}\n");
     assert!(has(&r.errors, "[k] Missing journal"), "{:?}", r.errors);
@@ -790,6 +804,7 @@ fn test_entry_type_case_and_biblatex_types() {
 
 #[test]
 fn test_string_preamble_comment_blocks_are_not_entries() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let r = lint_text(
         "@string{JOT = {Journal of Tests}}\n\
              @preamble{\"\\newcommand{\\SortNoop}{}\"}\n\
@@ -804,6 +819,7 @@ fn test_string_preamble_comment_blocks_are_not_entries() {
 
 #[test]
 fn test_string_cycle_and_self_reference() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let r = lint_text(
         "@string{A = B # {x}}\n@string{B = A # {y}}\n\
              @article{k, author={A}, title={T}, journal={JOT}, year={2020}}\n",
@@ -820,6 +836,7 @@ fn test_string_cycle_and_self_reference() {
 
 #[test]
 fn test_stray_at_and_percent_comments() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     // A % comment line inside an entry: BibTeX has no comments there.
     let r = lint_text(
         "@article{k,\n  % a note\n  author={A}, title={T}, journal={JOT}, year={2020}}\n",
@@ -856,6 +873,7 @@ fn test_stray_at_and_percent_comments() {
 
 #[test]
 fn test_duplicate_fields_same_warns_different_errors() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let r =
         lint_text("@article{k, author={A}, title={T}, title={T}, journal={JOT}, year={2020}}\n");
     assert!(r.errors.is_empty(), "{:?}", r.errors);
@@ -913,6 +931,7 @@ fn test_duplicate_fields_same_warns_different_errors() {
 
 #[test]
 fn test_crlf_files_clean_and_broken() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let r = lint_text(
         "@article{k,\r\n  author = {A},\r\n  title = {T},\r\n  journal = {JOT},\r\n  year = {2020}\r\n}\r\n",
     );
@@ -944,6 +963,7 @@ fn test_crlf_files_clean_and_broken() {
 
 #[test]
 fn test_line_numbers_after_multiline_values_and_crlf() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     // Parenthesized entry after a three-line title value: line 8.
     let lf = "@article{k1,\n author={A},\n title={Line one\n line two\n line three},\n journal={JOT},\n year={2020}}\n@article(k2,\n author={A}, title={T}, journal={JOT}, year={2020})\n";
     assert!(
@@ -978,6 +998,7 @@ fn test_line_numbers_after_multiline_values_and_crlf() {
 
 #[test]
 fn test_bom_and_empty_files() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let r = lint_text("\u{FEFF}@article{k, author={A}, title={T}, journal={JOT}, year={2020}}\n");
     assert!(r.errors.is_empty(), "{:?}", r.errors);
     assert!(r.warnings.is_empty(), "{:?}", r.warnings);
@@ -991,6 +1012,7 @@ fn test_bom_and_empty_files() {
 
 #[test]
 fn test_empty_fields_in_all_forms() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let r = lint_text(
         "@article{k, author={A}, title={T}, journal={JOT}, year={2020}, note={}, volume=\"\", pages={  }, doi={}}\n",
     );
@@ -1050,6 +1072,7 @@ fn test_lint_scales_to_20000_crossref_entries() {
 #[test]
 #[ignore]
 fn design_question_unknown_entry_type_warns() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let r = lint_text("@frobnicate{k, author={A}, title={T}, year={2020}}\n");
     assert!(has(&r.warnings, "unknown entry type"), "{:?}", r.warnings);
 }
@@ -1061,6 +1084,7 @@ fn design_question_unknown_entry_type_warns() {
 #[test]
 #[ignore]
 fn design_question_incollection_requires_booktitle() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let r = lint_text("@incollection{k, author={A}, title={T}, year={2020}, publisher={P}}\n");
     assert!(has(&r.errors, "[k] Missing booktitle"), "{:?}", r.errors);
 }
@@ -1072,6 +1096,7 @@ fn design_question_incollection_requires_booktitle() {
 #[test]
 #[ignore]
 fn design_question_unbraced_comment_block() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let r = lint_text(
         "@comment a note to end of line\n\
              @article{k, author={A}, title={T}, journal={JOT}, year={2020}}\n",
@@ -1086,6 +1111,7 @@ fn design_question_unbraced_comment_block() {
 #[test]
 #[ignore]
 fn design_question_same_title_different_dois_suspected() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let r = lint_text(
         "@article{k1, author={A}, title={Same Title Here}, journal={JOT}, year={2020}, doi={10.1000/111}}\n\
              @article{k2, author={A}, title={Same Title Here}, journal={JOT}, year={2020}, doi={10.1000/222}}\n",
@@ -1099,6 +1125,7 @@ fn design_question_same_title_different_dois_suspected() {
 #[test]
 #[ignore]
 fn design_question_macro_pages_single_hyphen() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let r = lint_text(
         "@string{PG = {10-20}}\n\
              @article{k, author={A}, title={T}, journal={JOT}, year={2020}, pages=PG}\n",
@@ -1118,6 +1145,7 @@ fn design_question_macro_pages_single_hyphen() {
 #[test]
 #[ignore]
 fn design_question_single_word_braced_string_value_is_literal() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let r = lint_text(
         "@string{A = {B}}\n@string{B = {x}}\n\
              @article{k, author={A}, title={T}, journal={JOT}, year={2020}}\n",

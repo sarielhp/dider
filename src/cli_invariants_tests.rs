@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 
 #[test]
 fn test_no_hidden_commands_or_arguments() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     fn check_cmd(cmd: &clap::Command, path: &str) {
         let name = if path.is_empty() {
             cmd.get_name().to_string()
@@ -46,6 +47,7 @@ fn test_no_hidden_commands_or_arguments() {
 
 #[test]
 fn test_removed_aliases_and_abbreviations_are_rejected() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     for args in [
         vec!["dider", "b", "stats"],
         vec!["dider", "bib", "stats"],
@@ -66,6 +68,7 @@ fn test_removed_aliases_and_abbreviations_are_rejected() {
 
 #[test]
 fn test_canonical_root_pillars_only() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let cmd = Cli::command();
     let actual: BTreeSet<&str> = cmd.get_subcommands().map(|s| s.get_name()).collect();
     let expected: BTreeSet<&str> = ["audit", "bibfile", "config", "enrich", "latex", "undo"]
@@ -80,6 +83,7 @@ fn test_canonical_root_pillars_only() {
 
 #[test]
 fn test_config_short_help_line_count() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let mut cmd = Cli::command();
     cmd.build();
     let config_cmd = cmd.find_subcommand_mut("config").expect("config cmd");
@@ -93,6 +97,7 @@ fn test_config_short_help_line_count() {
 
 #[test]
 fn test_latex_subcommands_short_help_and_examples() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let mut cmd = Cli::command();
     cmd.build();
     let latex = cmd.find_subcommand_mut("latex").expect("latex cmd");
@@ -126,6 +131,7 @@ fn test_latex_subcommands_short_help_and_examples() {
 
 #[test]
 fn test_about_and_help_lengths_within_limits() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     fn check_cmd(cmd: &clap::Command) {
         if let Some(about) = cmd.get_about() {
             let len = about.to_string().len();
@@ -167,6 +173,7 @@ fn parse_cli(args: &[&str]) -> Result<Cli, clap::Error> {
 
 #[test]
 fn test_canonical_in_place_flags() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let in_place_cases = [
         vec![
             "dider",
@@ -214,6 +221,7 @@ fn test_canonical_in_place_flags() {
 
 #[test]
 fn test_canonical_output_flags() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let output_cases = [
         vec![
             "dider", "enrich", "metadata", "refs.bib", "--output", "out.bib",
@@ -243,6 +251,7 @@ fn test_canonical_output_flags() {
 
 #[test]
 fn test_latex_preflight_interface_is_minimal() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let mut cmd = Cli::command();
     cmd.build();
     let preflight = cmd
@@ -270,6 +279,7 @@ fn test_latex_preflight_interface_is_minimal() {
 
 #[test]
 fn test_canonical_bibfile_flags() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let bibfile_cases = [
         vec!["dider", "bibfile", "add", "10.1234/test", "-f", "out.bib"],
         vec![
@@ -346,6 +356,7 @@ fn test_canonical_bibfile_flags() {
 
 #[test]
 fn test_canonical_bibfile_pdf_flags() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let pdf_cases = [
         vec!["dider", "bibfile", "pdf", "paper.pdf"],
         vec!["dider", "bibfile", "pdf", "paper.pdf", "-o", "out.bib"],
@@ -380,6 +391,7 @@ fn test_canonical_bibfile_pdf_flags() {
 
 #[test]
 fn test_canonical_bibfile_refs_flags() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let refs_cases = [
         vec!["dider", "bibfile", "refs", "paper.pdf"],
         vec!["dider", "bibfile", "refs", "paper.pdf", "-o", "out.bib"],
@@ -426,6 +438,7 @@ fn test_canonical_bibfile_refs_flags() {
 
 #[test]
 fn test_canonical_bibfile_import_export_flags() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     for args in [
         vec!["dider", "bibfile", "import", "refs.ris"],
         vec!["dider", "bibfile", "import", "refs.json", "-f", "out.bib"],
@@ -492,6 +505,7 @@ fn split_doc_command(line: &str) -> Vec<String> {
 
 #[test]
 fn test_documented_commands_parse() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let docs = [
         ("README.md", include_str!("../README.md")),
         ("docs/guide.md", include_str!("../docs/guide.md")),
@@ -536,6 +550,7 @@ fn is_meta_invocation(args: &[String]) -> bool {
 
 #[test]
 fn test_short_flags_have_one_meaning_across_the_tree() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     fn collect(cmd: &clap::Command, path: &str, map: &mut Vec<(char, String, String)>) {
         for arg in cmd.get_arguments() {
             if let (Some(s), Some(l)) = (arg.get_short(), arg.get_long()) {
@@ -566,6 +581,7 @@ fn test_short_flags_have_one_meaning_across_the_tree() {
 
 #[test]
 fn test_json_flag_only_on_reporting_commands() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     for args in [
         vec!["dider", "audit", "refs.bib", "--json"],
         vec!["dider", "audit", "refs.bib", "--dry-run", "--json"],
@@ -592,6 +608,7 @@ fn test_json_flag_only_on_reporting_commands() {
 
 #[test]
 fn test_removed_duplicate_commands_do_not_parse() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     for args in [
         vec!["dider", "config", "set-main", "x.bib"],
         vec!["dider", "config", "reset-main"],
@@ -615,6 +632,7 @@ fn test_removed_duplicate_commands_do_not_parse() {
 
 #[tokio::test]
 async fn test_undo_command_parses_and_dispatches() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let bib = dir.path().join("refs.bib");
     std::fs::write(&bib, "rewritten\n").unwrap();
@@ -639,6 +657,7 @@ async fn test_undo_command_parses_and_dispatches() {
 
 #[test]
 fn test_every_command_appears_in_readme_command_table() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     fn check(cmd: &clap::Command, table: &str, path: &str) {
         for sub in cmd.get_subcommands() {
             let name = sub.get_name();

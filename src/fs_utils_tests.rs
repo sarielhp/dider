@@ -136,6 +136,7 @@ fn test_resolved_write_target_symlinks() {
 
 #[test]
 fn test_prepare_output_target_creates_missing_parent() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let temp_dir = tempfile::tempdir().unwrap();
     let target = temp_dir.path().join("new/sub/out.bib");
 
@@ -158,6 +159,7 @@ fn test_prepare_output_target_creates_missing_parent() {
 
 #[test]
 fn test_prepare_output_target_bare_filename() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let name = "prepare_output_target_bare_test.bib";
     let _ = std::fs::remove_file(name);
 
@@ -178,6 +180,7 @@ fn test_prepare_output_target_bare_filename() {
 #[test]
 #[cfg(unix)]
 fn test_prepare_output_target_resolves_existing_symlink() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let temp_dir = tempfile::tempdir().unwrap();
     let real_file = temp_dir.path().join("real.bib");
     std::fs::write(&real_file, b"test").unwrap();

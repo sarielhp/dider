@@ -289,6 +289,7 @@ mod tests {
 
     #[test]
     fn test_format_file_missing_is_error() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let err = run_format_file("/nonexistent/nope.bib", false, Some(false), None)
             .unwrap_err()
             .to_string();
@@ -300,6 +301,7 @@ mod tests {
 
     #[test]
     fn test_format_file_in_place_embeds_former_key_comments() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let bib_path = temp_dir.path().join("test.bib");
         let initial_content = "@article{oldkey,\n  title = {Literate Programming},\n  author = {Donald E. Knuth},\n  year = {1984}\n}\n";
@@ -340,6 +342,7 @@ mod tests {
 
     #[test]
     fn test_format_file_cli_in_place_conflicts() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         use clap::Parser;
 
         #[derive(Parser, Debug)]
@@ -357,6 +360,7 @@ mod tests {
 
     #[test]
     fn test_format_file_default_stdout_preserves_file() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let bib_path = temp_dir.path().join("test.bib");
         let initial_content = "@article{oldkey,\n  title = {Unformatted},\n  year = {1984}\n}\n";
@@ -398,6 +402,7 @@ mod tests {
 
     #[test]
     fn test_format_file_output_backup_respects_no_backup() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let src = temp_dir.path().join("refs.bib");
         std::fs::write(&src, "@article{k,\n  title = {T},\n  year = {1984}\n}\n").unwrap();
@@ -474,6 +479,7 @@ mod tests {
 
     #[test]
     fn test_format_file_cli_rewrite_keys_flags_conflict() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         use clap::Parser;
         #[derive(Parser, Debug)]
         struct Wrapper {
@@ -495,6 +501,7 @@ mod tests {
 
     #[test]
     fn test_format_file_cli_dry_run_conflicts_with_output() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         use clap::Parser;
         #[derive(clap::Parser, Debug)]
         struct Wrapper {

@@ -228,6 +228,7 @@ fn offline_client() -> Client {
 
 #[tokio::test]
 async fn test_fetch_work_message_reads_recorded_fixture_from_cache() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let cache = crate::http_cache::HttpCache::in_memory().unwrap();
     let doi = "10.1016/s0140-6736(97)11096-0";
     let url = works_url(doi).unwrap();
@@ -262,6 +263,7 @@ async fn test_fetch_work_message_reads_recorded_fixture_from_cache() {
 
 #[tokio::test]
 async fn test_crossref_works_memo_serves_seeded_answers() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let works = CrossrefWorks::new();
     works
         .seed(
@@ -290,6 +292,7 @@ async fn test_crossref_works_memo_serves_seeded_answers() {
 
 #[tokio::test]
 async fn test_remembered_search_item_serves_later_lookup_without_request() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let works = CrossrefWorks::new();
     let item = message(RETRACTED_IN_PLACE);
     works.remember(&item).await;

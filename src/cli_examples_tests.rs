@@ -3,6 +3,7 @@ use super::*;
 
 #[test]
 fn test_examples_flag_contexts() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let cli = parse_cli(&["dider", "-E"]).expect("dider -E");
     assert!(cli.examples);
 
@@ -84,6 +85,7 @@ fn test_examples_dispatch_all_subcommands() {
 
 #[test]
 fn test_all_clap_paths_listed_in_example_coverage() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     use clap::CommandFactory;
     use std::collections::BTreeSet;
 
@@ -112,6 +114,7 @@ fn test_all_clap_paths_listed_in_example_coverage() {
 
 #[test]
 fn test_examples_flag_symmetry_and_non_hijacking() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     use clap::CommandFactory;
 
     let root_help = Cli::command().render_help().to_string();

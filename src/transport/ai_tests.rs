@@ -155,6 +155,7 @@ fn test_assert_google_endpoint() {
 
 #[tokio::test]
 async fn test_gemini_resolver_rejects_untrusted_endpoint() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let client = Client::new();
     let entry = BibEntry::new("test", "article");
     let result = GeminiResolver::resolve_with_endpoint(

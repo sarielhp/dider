@@ -220,6 +220,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "network"]
     async fn test_openlibrary_live_network() {
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
         let client = Client::new();
         let cands = OpenLibraryResolver::resolve_by_query(
             &client,

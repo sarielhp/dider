@@ -8,6 +8,7 @@ use crate::config::TEST_ENV_MUTEX as TEST_MUTEX;
 
 #[test]
 fn test_effective_cited_keys_expands_nocite_star() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let source = crate::parser::parse_bib(THREE_ENTRY_BIB).unwrap();
     let explicit = crate::latex_parser::CitedKeys {
         keys: vec!["c".to_string(), "x".to_string()],
@@ -220,6 +221,7 @@ fn test_aux_keys_found_for_bare_relative_path() {
 
 #[test]
 fn test_prune_guard_covers_global_main_bib() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let temp_dir = tempfile::tempdir().unwrap();
     let local = temp_dir.path().join("local.bib");
     let global = temp_dir.path().join("global.bib");

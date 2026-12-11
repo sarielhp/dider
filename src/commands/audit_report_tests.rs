@@ -7,6 +7,7 @@ use crate::resolvers::crossref_updates::{UpdateKind, UpdateNotice, UpdateRelatio
 
 #[test]
 fn test_audit_dry_run_conflicts_with_output() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     use clap::Parser;
 
     #[derive(Parser, Debug)]
@@ -303,6 +304,7 @@ fn test_audit_summary_hallucination_with_serious_notice_stays_high() {
 
 #[test]
 fn test_audit_json_flag_parses() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     use clap::Parser;
     #[derive(Parser)]
     struct W {

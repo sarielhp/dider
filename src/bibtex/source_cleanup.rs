@@ -596,6 +596,7 @@ mod tests {
 
     #[test]
     fn hoists_comments_inside_entries() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let src = "@article{k,\n  % first note\n  title = {T}, % trailing\n  year = 2020\n}\n";
         let (out, rep) = clean_source(src);
         assert_eq!(rep.comments_hoisted, 2);
@@ -619,6 +620,7 @@ mod tests {
 
     #[test]
     fn drops_repeated_fields_and_keeps_conflicting_value_as_comment() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let src =
             "@article{k,\n  title = {T},\n  year = 2020,\n  title = {T},\n  year = {2021}\n}\n";
         let (out, rep) = clean_source(src);
@@ -662,6 +664,7 @@ mod tests {
 
     #[test]
     fn rewraps_value_missing_outer_braces() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         // The legacy formatter stripped the outer braces of values that
         // start and end with a brace but are not one braced group; the
         // internal comma after {{Mobile Networking}} is part of the title.
@@ -684,6 +687,7 @@ mod tests {
 
     #[test]
     fn rewraps_unwrapped_last_field_without_comma() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let src = "@inproceedings{k,\n  year = 2015,\n  shorttitle = {{FIT IoT}}-{{LAB}}\n}\n";
         let (out, rep) = clean_source(src);
         assert_eq!(

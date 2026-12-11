@@ -185,6 +185,7 @@ mod tests {
 
     #[test]
     fn test_check_citations_missing_file_fails() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let result = run(
             "nonexistent_manuscript.tex",
             Some("dummy.bib".to_string()),
@@ -201,6 +202,7 @@ mod tests {
 
     #[test]
     fn test_missing_keys_keeps_order_of_cited_keys() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let bib = crate::parser::parse_bib("@misc{b, title={B}}\n").unwrap();
         let keys = vec!["c".to_string(), "b".to_string(), "a".to_string()];
         assert_eq!(missing_keys(&keys, &bib), vec!["c", "a"]);
@@ -236,6 +238,7 @@ mod tests {
 
     #[test]
     fn test_check_citations_report_serializes_missing_keys() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
         let tex = dir.path().join("doc.tex");
         let bib = dir.path().join("refs.bib");
@@ -289,6 +292,7 @@ mod tests {
 
     #[test]
     fn test_two_declared_bibliographies_are_loaded_together() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let (_dir, tex) = write_two_bib_paper();
 
         let (paths, explicit) = resolve_bib_files(&tex, None).unwrap();
@@ -302,6 +306,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_explicit_bib_wins_over_declared_bibliography() {
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
         let dir = tempfile::tempdir().unwrap();
         let tex = dir.path().join("paper.tex");
         let refs = dir.path().join("refs.bib");
@@ -350,6 +355,7 @@ mod tests {
 
     #[test]
     fn test_json_bib_file_joins_two_declared_files() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let (_dir, tex) = write_two_bib_paper();
         let (paths, _explicit) = resolve_bib_files(&tex, None).unwrap();
         let check = check_citations(&tex, &paths).unwrap();

@@ -70,6 +70,7 @@ fn test_preprocess_args_rewriting() {
 
 #[test]
 fn test_cli_canonical_flags() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let enrich_inplace = ["dider", "enrich", "metadata", "refs.bib", "--in-place"];
     assert!(parse_cli(&enrich_inplace).is_ok());
 
@@ -108,6 +109,7 @@ fn test_cli_canonical_flags() {
 
 #[test]
 fn test_auto_enrich_and_provenance_cli_flags() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let cli = parse_cli(&["dider", "bibfile", "add", "10.1234/test", "--no-enrich"])
         .expect("b a --no-enrich");
     match cli.command {
@@ -186,6 +188,7 @@ fn test_auto_enrich_and_provenance_cli_flags() {
 
 #[test]
 fn test_cli_cache_override_flags() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let cli = parse_cli(&["dider", "--cache", "config", "show"]).expect("--cache parse");
     assert!(cli.cache);
     assert!(!cli.no_cache);
@@ -233,6 +236,7 @@ fn test_preprocess_args_permutes_file_flag_only_for_supported_subcommands() {
 
 #[test]
 fn test_merge_conflicts_with_target_and_file_flag() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let both = [
         "dider",
         "bibfile",
@@ -257,6 +261,7 @@ fn test_merge_conflicts_with_target_and_file_flag() {
 
 #[test]
 fn test_extract_rejects_f_flag_for_output() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let with_f = ["dider", "bibfile", "extract", "doc.tex", "-f", "out.bib"];
     assert!(
         parse_cli(&with_f).is_err(),
@@ -285,6 +290,7 @@ fn test_extract_rejects_f_flag_for_output() {
 
 #[test]
 fn test_nocfg_flag_and_preprocess_args() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let stats_cli = parse_cli(&["dider", "--nocfg", "bibfile", "stats"]).expect("nocfg stats");
     assert!(stats_cli.nocfg);
 
@@ -320,6 +326,7 @@ fn test_nocfg_flag_and_preprocess_args() {
 
 #[test]
 fn test_cache_flags_conflict_and_refresh_combines() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     // --cache and --no-cache are contradictory: clap rejects the pair.
     assert!(parse_cli(&["dider", "--cache", "--no-cache", "config", "show"]).is_err());
     // --refresh-cache is orthogonal: it may combine with either cache flag

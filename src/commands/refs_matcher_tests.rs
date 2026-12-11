@@ -9,6 +9,7 @@ use crate::resolvers::Candidate;
 
 #[tokio::test]
 async fn test_resolve_candidate_entry_dblp_no_doi_produces_verified_canonical() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let client = reqwest::Client::new();
     let cand = Candidate {
         source: "dblp".to_string(),
@@ -47,6 +48,7 @@ async fn test_resolve_candidate_entry_dblp_no_doi_produces_verified_canonical() 
 #[tokio::test]
 #[ignore = "network"]
 async fn test_network_resolve_candidate_entry_dblp_url() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let cand = Candidate {
         source: "dblp".to_string(),
         title: Some("The Design and Analysis of Computer Algorithms".to_string()),

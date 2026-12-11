@@ -4,6 +4,7 @@ use crate::parser::BibParser;
 
 #[test]
 fn test_parse_biblatex_test_1() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let content = std::fs::read_to_string("data/test_1.bib")
         .or_else(|_| std::fs::read_to_string("../../data/test_1.bib"))
         .unwrap();
@@ -17,6 +18,7 @@ fn test_parse_biblatex_test_1() {
 
 #[test]
 fn test_parse_nom_test_1() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let content = std::fs::read_to_string("data/test_1.bib")
         .or_else(|_| std::fs::read_to_string("../../data/test_1.bib"))
         .unwrap();
@@ -61,6 +63,7 @@ fn test_parser_retains_duplicate_keys() {
 
 #[test]
 fn test_parse_and_format_macros_comments_and_preambles() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let bib_content = r#"% notes for maintainers
 @preamble{"\makeatletter"}
 
@@ -104,6 +107,7 @@ fn test_parse_fast_path_without_macros() {
 
 #[test]
 fn test_biblatex_adapter_unknown_entry_type() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let bib_content = r"
 @standard{rfc9000,
   title = {QUIC: A UDP-Based Multiplexed and Secure Transport},
@@ -121,6 +125,7 @@ fn test_biblatex_adapter_unknown_entry_type() {
 
 #[test]
 fn test_biblatex_adapter_preserves_comments() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let bib_content = r"% file header comment
 @comment{section comment}
 
@@ -145,6 +150,7 @@ fn test_biblatex_adapter_preserves_comments() {
 
 #[test]
 fn test_undefined_macro_reference_is_not_turned_into_literal() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let bib = r#"
 @article{a1,
   author = {A. Author},
@@ -441,6 +447,7 @@ fn format_with_both_engines(src: &str) -> (BibDatabase, String) {
 
 #[test]
 fn test_biblatex_accepts_undefined_and_mixed_case_macro_references() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let src = "@string{dcg = {Discrete Comput. Geom.}}\n@article{k9, author={A}, title={T}, journal = Dcg, note = UNDEFNOTE, year=2001}\n";
     let (db, out) = format_with_both_engines(src);
     assert_eq!(db.macros.len(), 1, "placeholders must never be emitted");

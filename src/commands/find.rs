@@ -182,12 +182,14 @@ mod tests {
 
     #[test]
     fn test_find_without_query_is_error() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let err = run(&[], Some("x.bib")).unwrap_err().to_string();
         assert!(err.contains("Usage: dider bibfile find"), "{err}");
     }
 
     #[test]
     fn test_find_missing_file_is_error() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let query = vec!["x".to_string()];
         let err = run(&query, Some("/nonexistent/nope.bib"))
             .unwrap_err()

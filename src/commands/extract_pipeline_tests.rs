@@ -242,6 +242,7 @@ async fn test_extract_auto_enrich_and_no_enrich() {
 
 #[test]
 fn test_extract_rollback_restores_target_and_leaves_backup_alone() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let temp_dir = tempfile::tempdir().unwrap();
     let target_bib = temp_dir.path().join("out.bib");
     let bak_path = temp_dir.path().join("out.bib.bak");

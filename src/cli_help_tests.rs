@@ -3,6 +3,7 @@ use super::*;
 
 #[test]
 fn test_fix_keys_diagnostic_message() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let content =
         std::fs::read_to_string("src/commands/fix_keys_one.rs").expect("read fix_keys_one.rs");
     assert!(
@@ -17,6 +18,7 @@ fn test_fix_keys_diagnostic_message() {
 
 #[test]
 fn test_diagnostic_messages_cite_canonical_commands() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let download_content = std::fs::read_to_string("src/commands/download.rs").unwrap();
     assert!(download_content.contains("dider enrich download"));
 
@@ -47,6 +49,7 @@ fn test_diagnostic_messages_cite_canonical_commands() {
 
 #[test]
 fn test_subcommand_short_help_does_not_contain_global_parser() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     use clap::CommandFactory;
 
     let mut cmd = Cli::command();
@@ -73,6 +76,7 @@ fn test_subcommand_short_help_does_not_contain_global_parser() {
 
 #[test]
 fn test_all_subcommand_short_help_line_counts_le_21() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     use clap::CommandFactory;
 
     fn check_help_lines(cmd: &mut clap::Command, path: &str) {
@@ -98,6 +102,7 @@ fn test_all_subcommand_short_help_line_counts_le_21() {
 
 #[test]
 fn test_extended_help_flag() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     for args in [
         vec!["dider", "-H"],
         vec!["dider", "bibfile", "-H"],

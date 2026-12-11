@@ -65,6 +65,7 @@ fn test_filter_and_score_candidates() {
 
 #[test]
 fn test_append_to_output_and_duplicate_handling() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let temp_dir = tempfile::tempdir().unwrap();
     let target_bib = temp_dir.path().join("sub/references.bib");
     let target_str = target_bib.to_string_lossy().to_string();
@@ -93,6 +94,7 @@ fn test_append_to_output_and_duplicate_handling() {
 
 #[test]
 fn test_output_appends_other_versions_despite_shared_title() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let temp = tempfile::tempdir().unwrap();
     let out = temp.path().join("refs.bib");
     let original = "@string{focs = {Proc. FOCS}}\n@article{Doe-Graphs-2020-arxiv,\n  title = {Graphs Are Fun},\n  journal = {CoRR},\n  eprint = {2001.00001},\n  archiveprefix = {arXiv}\n}\n";
@@ -136,6 +138,7 @@ fn test_output_appends_other_versions_despite_shared_title() {
 
 #[test]
 fn test_append_to_output_directory_fails_without_writing() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let temp = tempfile::tempdir().unwrap();
     let out_dir = temp.path().join("outdir.bib");
     std::fs::create_dir(&out_dir).unwrap();
@@ -152,6 +155,7 @@ fn test_append_to_output_directory_fails_without_writing() {
 
 #[tokio::test]
 async fn test_pdf_run_rejects_non_pdf_input() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let fake = temp.path().join("landing.pdf");
     std::fs::write(&fake, b"<html>not a pdf</html>").unwrap();
@@ -172,6 +176,7 @@ async fn test_pdf_run_rejects_non_pdf_input() {
 
 #[tokio::test]
 async fn test_pdf_run_missing_file_fails() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let res = run(
         "nonexistent_path/missing.pdf",
         None,
@@ -191,6 +196,7 @@ async fn test_pdf_run_missing_file_fails() {
 
 #[tokio::test]
 async fn test_build_entry_from_candidate_fields() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let cand = Candidate {
         title: Some("Deep Residual Learning".to_string()),
         authors: vec!["Kaiming He".to_string(), "Xiangyu Zhang".to_string()],
@@ -252,6 +258,7 @@ fn test_candidate_version_classification_and_suffixes() {
 
 #[test]
 fn test_output_versions_batch_deduplication() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let temp = tempfile::tempdir().unwrap();
     let out_file = temp.path().join("versions.bib");
     let out_path = out_file.to_str().unwrap();

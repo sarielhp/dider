@@ -90,6 +90,7 @@ fn test_overwrite_and_append_to_directory_fail_without_writing() {
 
 #[tokio::test]
 async fn test_format_single_resolved_citation_dblp_verified_no_doi_key() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let cand = Candidate {
         source: "dblp".to_string(),
         title: Some("The Design and Analysis of Computer Algorithms".to_string()),
@@ -143,6 +144,7 @@ async fn test_format_single_resolved_citation_dblp_verified_no_doi_key() {
 
 #[tokio::test]
 async fn test_techreport_matching_published_doi_receives_canonical_upgrade() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let raw = "A. C. Yao, A lower bound to finding convex hulls, Tech. Rep. STAN-CS-79-733, Stanford University, 1979.";
     let parsed = pdf_refs_parser::parse_reference(raw);
     assert!(parsed.is_informal);
@@ -228,6 +230,7 @@ async fn test_techreport_matching_published_doi_receives_canonical_upgrade() {
 
 #[tokio::test]
 async fn test_unverified_entries_use_dider_note_and_no_keywords() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let raw = "[1] Smith, J. (2022). Quantum Graph Automata. Nature Physics.";
     let parsed = pdf_refs_parser::parse_reference(raw);
     let entry = parsed.synthesize_entry();
@@ -318,6 +321,7 @@ fn test_promote_requires_actual_enrichment_not_just_a_doi() {
 
 #[tokio::test]
 async fn test_format_single_resolved_citation_offline_is_not_promoted() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let raw = "[1] Smith, J. (2022). Quantum Graph Automata.";
     let parsed = pdf_refs_parser::parse_reference(raw);
     let mut entry = parsed.synthesize_entry();
@@ -355,6 +359,7 @@ async fn test_format_single_resolved_citation_offline_is_not_promoted() {
 
 #[tokio::test]
 async fn test_write_resolved_entries_offline_does_not_fabricate_verification() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let raw = "[1] Jaeschke, G. (1981). Reciprocal Hashing.";
     let parsed = pdf_refs_parser::parse_reference(raw);
     let mut entry = parsed.synthesize_entry();

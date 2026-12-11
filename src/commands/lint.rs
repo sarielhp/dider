@@ -153,6 +153,7 @@ mod tests {
 
     #[test]
     fn test_lint_empty_file_arg_is_error() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let err = run(&lint_args("", false)).unwrap_err().to_string();
         assert!(
             err.contains("Usage: dider bibfile lint <file.bib>"),
@@ -162,6 +163,7 @@ mod tests {
 
     #[test]
     fn test_lint_missing_file_is_error() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let err = run(&lint_args("/nonexistent/nope.bib", false))
             .unwrap_err()
             .to_string();
@@ -173,6 +175,7 @@ mod tests {
 
     #[test]
     fn test_lint_warnings_only_is_ok() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         // Warnings alone exit 0, in text and JSON mode (documented).
         let dir = tempfile::tempdir().unwrap();
         let bib = dir.path().join("warn.bib");
@@ -189,6 +192,7 @@ mod tests {
 
     #[test]
     fn test_lint_parse_error_keeps_original_message() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         // An unparseable file fails in both modes; --json additionally
         // prints the JSON document (stdout itself is not capturable here,
         // but the original parse error, not a lint count, is reported).
@@ -208,6 +212,7 @@ mod tests {
 
     #[test]
     fn test_lint_errors_found_is_error() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
         let bib = dir.path().join("bad.bib");
         std::fs::write(&bib, "@misc{x, title={T}, title={U}}\n").unwrap();

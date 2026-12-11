@@ -179,6 +179,7 @@ fn unreachable_client() -> Arc<Client> {
 
 #[tokio::test]
 async fn test_enricher_moves_dead_doi_to_doi_wrong_on_definitive_404() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let dead = "10.99999/unresolvable_nonexistent_doi_xyz";
     let mut entry = chebyshev_entry(dead);
     let doi_cache = Arc::new(DoiCache::new());
@@ -204,6 +205,7 @@ async fn test_enricher_moves_dead_doi_to_doi_wrong_on_definitive_404() {
 
 #[tokio::test]
 async fn test_enricher_keeps_doi_when_doi_org_unreachable() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let doi = "10.1000/network-down-but-valid";
     let mut entry = chebyshev_entry(doi);
     let doi_cache = Arc::new(DoiCache::new());
@@ -225,6 +227,7 @@ async fn test_enricher_keeps_doi_when_doi_org_unreachable() {
 
 #[tokio::test]
 async fn test_enricher_demotes_malformed_doi_and_counts_it() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let mut entry = chebyshev_entry("not a doi at all");
     let doi_cache = Arc::new(DoiCache::new());
     let stats = Arc::new(Mutex::new(EnrichmentSummary::default()));
@@ -287,6 +290,7 @@ async fn enrich_forced(
 /// nothing. No network: the DOI cache is seeded and no sources are queried.
 #[tokio::test]
 async fn test_enricher_records_conflicting_pages_as_alternative_idempotently() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let doi = "10.1093/comjnl/27.2.97";
     let doi_cache = DoiCache::new();
     doi_cache
@@ -316,6 +320,7 @@ async fn test_enricher_records_conflicting_pages_as_alternative_idempotently() {
 /// `doi_wrong`); what the record says differently is recorded instead.
 #[tokio::test]
 async fn test_enricher_keeps_nearly_matching_doi_and_records_its_title() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let doi = "10.1093/comjnl/27.2.97";
     // The record's authors may differ too: it is what the DOI names.
     for author in ["Donald E. Knuth", "Alan Turing"] {
@@ -347,6 +352,7 @@ async fn test_enricher_keeps_nearly_matching_doi_and_records_its_title() {
 /// definitive 404 rejects the candidate.
 #[tokio::test]
 async fn test_verify_best_distinguishes_unreachable_from_rejected() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let entry = knuth_cited();
     let prepared = Matcher::prepare_entry(&entry);
     let cand = Candidate {

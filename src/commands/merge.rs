@@ -117,6 +117,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_merge_empty_source_is_error() {
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
         let err = run("", None, None, true, false, false)
             .await
             .unwrap_err()
@@ -187,6 +188,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_merge_auto_enrich_and_no_enrich() {
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
         let mut source_bib = BibDatabase::new();
         let mut entry = BibEntry::new("NewMergeEntry", "article");
         entry
@@ -235,6 +237,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_merge_read_error_context() {
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
         let temp_dir = tempfile::tempdir().unwrap();
         let target_dir = temp_dir.path().join("dir_as_target.bib");
         std::fs::create_dir(&target_dir).unwrap();
@@ -260,6 +263,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_merge_command_fills_verified_duplicate_and_dider_fields_are_last() {
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
         let temp_dir = tempfile::tempdir().unwrap();
         let target_file = temp_dir.path().join("target.bib");
         let source_file = temp_dir.path().join("source.bib");
@@ -313,6 +317,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_merge_skips_unverified_by_default() {
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
         let temp_dir = tempfile::tempdir().unwrap();
         let target_file = temp_dir.path().join("target.bib");
         let source_file = temp_dir.path().join("source.bib");
@@ -343,6 +348,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_merge_verified_only_mode() {
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
         let temp_dir = tempfile::tempdir().unwrap();
         let target_file = temp_dir.path().join("target.bib");
         let source_file = temp_dir.path().join("source.bib");
@@ -373,6 +379,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_merge_twice_does_not_duplicate_comments() {
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
         let temp_dir = tempfile::tempdir().unwrap();
         let target_file = temp_dir.path().join("target.bib");
         let source_file = temp_dir.path().join("source.bib");
@@ -408,6 +415,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_merge_missing_source_or_target_fails_without_creating() {
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
         let temp_dir = tempfile::tempdir().unwrap();
         let target_file = temp_dir.path().join("target.bib");
         let target_content = "@article{real, title = {Real}}\n";
@@ -456,6 +464,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_merge_source_into_itself_does_not_duplicate() {
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
         let temp_dir = tempfile::tempdir().unwrap();
         let file = temp_dir.path().join("self.bib");
         std::fs::write(
@@ -482,6 +491,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_merge_keeps_repeated_source_comment_lines() {
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
         let temp_dir = tempfile::tempdir().unwrap();
         let target_file = temp_dir.path().join("tgt.bib");
         let source_file = temp_dir.path().join("src.bib");

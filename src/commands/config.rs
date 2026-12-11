@@ -446,6 +446,7 @@ mod tests {
 
     #[test]
     fn test_handle_set_unknown_key_is_error() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let err = handle_set("bogus-key", "value", false)
             .unwrap_err()
             .to_string();
@@ -509,11 +510,9 @@ mod tests {
         let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let _env_guard = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", temp_dir.path());
-        let orig_dir = std::env::current_dir().unwrap();
-        std::env::set_current_dir(temp_dir.path()).unwrap();
+        let _cwd = CwdGuard::enter(temp_dir.path());
 
         let result = handle_set("gemini_api_key", "AIzaSyABCDEF123456XYZ", true);
-        let _ = std::env::set_current_dir(orig_dir);
         assert!(result.is_ok());
 
         let local_path = temp_dir

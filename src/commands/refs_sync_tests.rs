@@ -148,6 +148,7 @@ async fn test_sync_to_main_bib_offline_writes_entries_without_enrichment_stamp()
 
 #[tokio::test]
 async fn test_sync_single_entry_incremental_index() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let mut db = BibDatabase::new();
     let mut index = crate::merger::MergeIndex::build(&db);
     let mut used_keys = HashSet::new();

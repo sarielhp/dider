@@ -179,6 +179,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_importer_empty_source_returns_none() {
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
         let shortcuts = ShortcutRegistry::default();
         let result = Importer::import("   ", &shortcuts).await;
         assert!(result.is_ok());
@@ -187,6 +188,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_importer_import_entry_empty_returns_none() {
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
         let result = Importer::import_entry("   ").await;
         assert!(result.is_ok());
         assert!(result.unwrap().is_none());
@@ -230,6 +232,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_importer_search_crossref_status_differentiation() {
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
         use tokio::io::AsyncWriteExt;
 
         // 1. Test 429 Too Many Requests produces error

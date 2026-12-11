@@ -2,6 +2,7 @@ use super::*;
 
 #[tokio::test]
 async fn test_enrich_metadata_missing_file_is_error() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let err = run_metadata_pipeline(MetadataPipelineArgs {
         file: "/nonexistent/nope.bib",
         destination: OutputMode::Stdout,
@@ -24,6 +25,7 @@ async fn test_enrich_metadata_missing_file_is_error() {
 
 #[tokio::test]
 async fn test_build_companion_entry_synthetic_fallback() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let cand = crate::resolvers::Candidate {
         source: "crossref".to_string(),
         title: Some("Synthetic Companion".to_string()),
@@ -48,6 +50,7 @@ async fn test_build_companion_entry_synthetic_fallback() {
 
 #[tokio::test]
 async fn test_build_companion_entry_fallback_on_unresolvable_url() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let cand = crate::resolvers::Candidate {
         source: "dblp".to_string(),
         title: Some("DBLP Fallback".to_string()),
@@ -67,6 +70,7 @@ async fn test_build_companion_entry_fallback_on_unresolvable_url() {
 
 #[test]
 fn test_enrich_metadata_and_versions_cli_in_place_conflicts() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     use clap::Parser;
 
     #[derive(Parser, Debug)]
@@ -139,6 +143,7 @@ fn test_parse_tiers_trims_tokens_and_rejects_unknown() {
 
 #[tokio::test]
 async fn test_metadata_dry_run_creates_no_files() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let temp = tempfile::tempdir().unwrap();
     let bib_path = temp.path().join("stamped.bib");
     let content = "@article{stamped,\n  title = {Already Stamped},\n  dider_en = {2026-01-01}\n}\n";
@@ -172,6 +177,7 @@ async fn test_metadata_dry_run_creates_no_files() {
 
 #[test]
 fn test_save_or_print_versions_preserves_concurrent_writes() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let temp = tempfile::tempdir().unwrap();
     let bib_path = temp.path().join("test.bib");
     std::fs::write(&bib_path, "@article{initial, title={Initial}}\n").unwrap();
@@ -218,6 +224,7 @@ fn companion(key: &str, fields: &[(&str, &str)]) -> crate::models::BibEntry {
 
 #[test]
 fn test_versions_output_file_appends_and_preserves_target() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("in.bib");
     std::fs::write(&input, "@article{src, title={Src}}\n").unwrap();
@@ -257,6 +264,7 @@ fn test_versions_output_file_appends_and_preserves_target() {
 
 #[test]
 fn test_versions_output_file_creates_missing_target() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("in.bib");
     std::fs::write(&input, "").unwrap();
@@ -278,6 +286,7 @@ fn test_versions_output_file_creates_missing_target() {
 
 #[test]
 fn test_versions_output_creates_missing_parent_directory() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("in.bib");
     std::fs::write(&input, "").unwrap();
@@ -299,6 +308,7 @@ fn test_versions_output_creates_missing_parent_directory() {
 
 #[test]
 fn test_versions_output_to_existing_directory_fails_without_writing() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let temp = tempfile::tempdir().unwrap();
     let input = temp.path().join("in.bib");
     std::fs::write(&input, "").unwrap();
@@ -399,6 +409,7 @@ fn test_arxiv_base_id_strips_version_and_prefix() {
 
 #[test]
 fn test_versions_no_backup_requires_in_place() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     use clap::Parser;
     #[derive(Parser, Debug)]
     struct Wrapper {

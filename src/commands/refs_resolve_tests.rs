@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 #[tokio::test]
 async fn test_source_bib_lookup_reuses_existing_key() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let mut source_db = BibDatabase::new();
     let mut existing_entry = BibEntry::new("my_custom_snoeyink_key_91", "article");
     existing_entry.fields.insert(
@@ -71,6 +72,7 @@ fn test_format_title_snippet_multibyte_utf8() {
 
 #[tokio::test]
 async fn test_resolve_pass2_unverified_joinset_ordering() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let pending = vec![
         (1, pdf_refs_parser::parse_reference("[1] Paper One, 2021.")),
         (2, pdf_refs_parser::parse_reference("[2] Paper Two, 2022.")),

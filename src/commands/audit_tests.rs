@@ -32,6 +32,7 @@ fn test_hallucination_banner_preserves_keys() {
 #[tokio::test]
 #[ignore = "network"]
 async fn test_audit_p_cc_14() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let mut entry = BibEntry::new("p-cc-14", "article");
     entry.fields.insert(
         "title".to_string(),
@@ -92,6 +93,7 @@ fn fake_entry_with_doi(key: &str) -> BibEntry {
 
 #[tokio::test]
 async fn test_audit_unreachable_doi_is_unverified_and_keeps_doi() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let entry = fake_entry_with_doi("offline2026");
     let sources = vec!["dblp".to_string()];
     let started = std::time::Instant::now();
@@ -114,6 +116,7 @@ async fn test_audit_unreachable_doi_is_unverified_and_keeps_doi() {
 
 #[tokio::test]
 async fn test_audit_manual_entry_unreachable_doi_stays_manual() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let mut entry = fake_entry_with_doi("manual-offline");
     entry
         .fields
@@ -191,6 +194,7 @@ fn json_test_args() -> AuditArgs {
 
 #[tokio::test]
 async fn test_audit_missing_file_is_error() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let missing = std::path::Path::new("/nonexistent/nope.bib");
     let err = run(audit_args(missing, None))
         .await
@@ -240,6 +244,7 @@ async fn test_audit_output_to_existing_directory_fails_without_writing() {
 
 #[tokio::test]
 async fn test_audit_hallucinated_doi_moved_to_doi_wrong() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let entry = fake_entry_with_doi("fake2026");
     let client = unreachable_client();
     let sources = vec!["dblp".to_string()];
@@ -268,6 +273,7 @@ async fn test_audit_hallucinated_doi_moved_to_doi_wrong() {
 
 #[tokio::test]
 async fn test_audit_deletes_doi_url_when_doi_is_hallucinated() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let mut entry = fake_entry_with_doi("fake2026_url");
     entry.fields.insert(
         "url".to_string(),
@@ -296,6 +302,7 @@ async fn test_audit_deletes_doi_url_when_doi_is_hallucinated() {
 
 #[tokio::test]
 async fn test_audit_preserves_non_doi_url_when_doi_is_hallucinated() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let mut entry = fake_entry_with_doi("fake2026_non_doi_url");
     entry.fields.insert(
         "url".to_string(),
@@ -316,6 +323,7 @@ async fn test_audit_preserves_non_doi_url_when_doi_is_hallucinated() {
 
 #[tokio::test]
 async fn test_audit_deletes_doi_url_when_url_alone_has_wrong_doi() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let mut entry = BibEntry::new("fake2026_url_alone", "article");
     entry.fields.insert(
         "title".to_string(),
@@ -432,6 +440,7 @@ fn test_cleanup_audit_entry_fields_variations() {
 
 #[test]
 fn test_clean_content_for_reset() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let content = r"
 % =============================================================================
 % 1. VERIFIED ENTRIES (Ready for production use) (1)
@@ -610,6 +619,7 @@ fn test_audit_keeps_user_comments_resembling_generated_lines() {
 
 #[test]
 fn test_reset_drops_exact_legacy_audit_output_only() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let legacy = "% =============================================================================\n\
 % 4. SUSPECT / PROVEN HALLUCINATIONS (Action required) (1)\n\
 % =============================================================================\n\
@@ -631,6 +641,7 @@ fn test_reset_drops_exact_legacy_audit_output_only() {
 
 #[tokio::test]
 async fn test_audit_single_entry_respects_manual_verification() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let mut entry = BibEntry::new("cleaning-lady-note", "misc");
     entry
         .fields
@@ -652,6 +663,7 @@ async fn test_audit_single_entry_respects_manual_verification() {
 
 #[tokio::test]
 async fn test_audit_single_entry_rejects_fabricated_doi_even_if_manual() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let mut entry = BibEntry::new("fake-doi-manual", "misc");
     entry
         .fields
@@ -671,6 +683,7 @@ async fn test_audit_single_entry_rejects_fabricated_doi_even_if_manual() {
 
 #[tokio::test]
 async fn test_enrich_verified_entries_leaves_stamped_entry_byte_identical() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let mut stamped = BibEntry::new("stamped2020", "article");
     stamped
         .fields

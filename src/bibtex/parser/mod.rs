@@ -145,6 +145,7 @@ mod tests {
 
     #[test]
     fn test_load_bib_file() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let dir = tempfile::tempdir().unwrap();
         let valid_path = dir.path().join("valid.bib");
         std::fs::write(

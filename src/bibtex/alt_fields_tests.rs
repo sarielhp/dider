@@ -196,6 +196,7 @@ fn test_lint_reports_alternatives_as_info_only() {
 
 #[test]
 fn test_formatter_places_alternatives_after_their_base_field() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let entry = entry_with(&[
         ("title", "T"),
         ("title_alt", "U"),

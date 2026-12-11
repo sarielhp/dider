@@ -11,6 +11,10 @@ use std::path::Path;
 
 #[tokio::test]
 async fn test_refs_missing_file_bails() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    // `run` flips the global offline flag for its duration; restore the
+    // policy captured here on drop (including on panic).
+    let _policy_guard = crate::transport::TestGlobalPolicyGuard::set_offline(false);
     let temp_dir = tempfile::tempdir().unwrap();
     let log_file = temp_dir.path().join("missing_log.jsonl");
     let log_str = log_file.to_string_lossy().to_string();
@@ -68,6 +72,8 @@ Test document.
 #[tokio::test]
 #[ignore = "tier3"]
 async fn test_refs_run_offline_and_audit_live_pdf() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let _policy_guard = crate::transport::TestGlobalPolicyGuard::set_offline(false);
     let temp_dir = tempfile::tempdir().unwrap();
     if generate_test_pdf(temp_dir.path()) {
         let pdf_path = temp_dir.path().join("paper.pdf");

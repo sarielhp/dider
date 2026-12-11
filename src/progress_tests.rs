@@ -29,6 +29,7 @@ fn test_format_elapsed_minutes() {
 
 #[test]
 fn test_spinner_lifecycle_in_tests() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let mut spinner = Spinner::new("Testing spinner");
     spinner.set_message("Updating message");
     let handle = spinner.handle();
@@ -39,6 +40,7 @@ fn test_spinner_lifecycle_in_tests() {
 
 #[test]
 fn test_spinner_warn_and_error() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let mut spinner = Spinner::new("Warn test");
     spinner.warn("Warning occurred");
 
@@ -48,6 +50,7 @@ fn test_spinner_warn_and_error() {
 
 #[test]
 fn test_spinner_drop_safety() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     {
         let _spinner = Spinner::new("Drop test");
         // implicitly dropped
@@ -56,6 +59,7 @@ fn test_spinner_drop_safety() {
 
 #[test]
 fn test_spinner_println() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let spinner = Spinner::new("Print test");
     spinner.println("Informational line");
 }

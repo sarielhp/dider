@@ -84,6 +84,7 @@ mod tests {
 
     #[test]
     fn test_format_keys_empty_and_missing_file_are_errors() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let err = run("", false, None).unwrap_err().to_string();
         assert!(err.contains("Usage: dider bibfile format keys"), "{err}");
         let err = run("/nonexistent/nope.bib", false, None)
@@ -97,6 +98,7 @@ mod tests {
 
     #[test]
     fn test_format_keys_does_not_create_fix_bibliography() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let sub_dir = temp_dir.path().join("nested_bib");
         std::fs::create_dir_all(&sub_dir).unwrap();
@@ -120,6 +122,7 @@ mod tests {
 
     #[test]
     fn test_format_keys_writes_former_key_comment_in_bib() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let bib_path = temp_dir.path().join("entries.bib");
         let initial_content = "@article{knuth1984,\n  title = {Literate Programming},\n  author = {Donald E. Knuth},\n  year = {1984}\n}\n";
@@ -142,6 +145,7 @@ mod tests {
 
     #[test]
     fn test_format_keys_without_in_place_preserves_file() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let bib_path = temp_dir.path().join("entries.bib");
         let initial_content = "@article{knuth1984,\n  title = {Literate Programming},\n  author = {Donald E. Knuth},\n  year = {1984}\n}\n";
@@ -153,6 +157,7 @@ mod tests {
 
     #[test]
     fn test_format_keys_empty_file_in_place_stays_empty_without_backup() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let bib_path = temp_dir.path().join("empty.bib");
         std::fs::write(&bib_path, "").unwrap();

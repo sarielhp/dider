@@ -273,6 +273,7 @@ mod tests {
 
     #[test]
     fn test_fetcher_build_resilient_client_timeouts() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let client = Fetcher::build_resilient_client();
         assert!(client.is_ok());
     }
@@ -401,6 +402,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_fetch_doi_cached_serves_seeded_cache_without_network() {
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
         let cache = crate::http_cache::HttpCache::in_memory().unwrap();
         let url = doi_url("10.1000/182").unwrap();
         let body = "@article{seeded, title={Seeded From Cache}, author={Cache, A.}}";
@@ -422,6 +424,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_fetch_doi_offline_policy_errors_without_connecting() {
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
         let cache = crate::http_cache::HttpCache::in_memory().unwrap();
         let started = std::time::Instant::now();
         let res = Fetcher::fetch_doi_cached(

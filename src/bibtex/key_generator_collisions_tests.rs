@@ -4,6 +4,7 @@ use super::*;
 
 #[test]
 fn test_rewrite_updates_reference_fields_after_assigning_all_keys() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let mut child = BibEntry::new("child", "inproceedings");
     child.set_field("author", "Bob Jones");
     child.set_field("title", "Interesting Results");
@@ -205,6 +206,7 @@ fn test_rewrite_database_filters_self_former_keys() {
 /// lost, and every renamed entry records its previous key.
 #[test]
 fn test_rewrite_round_trip_property_over_former_key_shapes_and_collisions() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     use std::fmt::Write as _;
     let shapes = [
         "% former-key: {old}\n",

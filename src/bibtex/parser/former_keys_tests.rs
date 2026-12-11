@@ -29,6 +29,7 @@ fn format_with_both_engines(src: &str) -> (BibDatabase, String) {
 
 #[test]
 fn test_former_key_comments_never_become_comments() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let bib =
         "% former-key: old\n@article{new,\n  author = {A},\n  title = {T},\n  year = 2000\n}\n";
     let db = NomAdapter::parse(bib).unwrap();
@@ -58,6 +59,7 @@ fn test_former_key_comments_never_become_comments() {
 
 #[test]
 fn test_duplicate_keys_do_not_share_former_key_comments() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let src = "% former-key: first-old\n@article{dup, title = {First}, year = 2000}\n\n@article{dup, title = {Second}, year = 2001}\n";
     let db = NomAdapter::parse(src).unwrap();
     assert_eq!(db.entries.len(), 2);
@@ -73,6 +75,7 @@ fn test_duplicate_keys_do_not_share_former_key_comments() {
 
 #[test]
 fn test_former_keys_ignore_entry_headers_inside_comment_bodies() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let src = "@comment{\n@article{k1,\n  title = {Old draft}\n}\n}\n\n% former-key: oldk1\n@article{k1, author={A. One}, title={Real}, year=2001}\n";
     let (db, out) = format_with_both_engines(src);
     assert_eq!(db.entries[0].former_keys, vec!["oldk1"]);
@@ -98,6 +101,7 @@ fn test_former_keys_ignore_entry_headers_inside_comment_bodies() {
 
 #[test]
 fn test_orphan_former_key_line_survives_as_comment() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let src = "% former-key: lostkey\n@string{X = {x}}\n\n@article{k1,\n  author = {A. One},\n  title = {Real},\n  year = 2001\n}\n";
     let (db, out) = format_with_both_engines(src);
     assert!(db.entries[0].former_keys.is_empty());

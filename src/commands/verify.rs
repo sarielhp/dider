@@ -136,6 +136,7 @@ mod tests {
 
     #[test]
     fn test_verify_marks_entry_manual() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let target_bib = temp_dir.path().join("target.bib");
 
@@ -160,6 +161,7 @@ mod tests {
 
     #[test]
     fn test_verify_unknown_key_is_error_but_known_keys_are_stamped() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let target_bib = temp_dir.path().join("target.bib");
         std::fs::write(
@@ -181,6 +183,7 @@ mod tests {
     /// fields (biburl, timestamp, ...) from every entry in the file.
     #[test]
     fn test_verify_preserves_unrelated_content_and_backs_up() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let target_bib = temp_dir.path().join("target.bib");
         let original = "@comment{keep me}\n\
@@ -217,6 +220,7 @@ mod tests {
 
     #[test]
     fn test_verify_is_idempotent_and_dedupes_keys() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let target_bib = temp_dir.path().join("target.bib");
         std::fs::write(
@@ -243,6 +247,7 @@ mod tests {
 
     #[test]
     fn test_verify_rejects_unbalanced_brace_note_without_writing() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         for note in ["see } brace", "see { brace", "a } @article{x,", "{ok}}"] {
             let temp_dir = tempfile::tempdir().unwrap();
             let target_bib = temp_dir.path().join("target.bib");
@@ -266,6 +271,7 @@ mod tests {
 
     #[test]
     fn test_verify_accepts_balanced_and_escaped_brace_notes() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         for (note, needle) in [
             ("see {Appendix} A", "dider_note   = {see {Appendix} A}"),
             (
@@ -295,12 +301,14 @@ mod tests {
 
     #[test]
     fn test_verify_without_keys_is_error() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let err = run(&[], Some("x.bib"), None).unwrap_err().to_string();
         assert!(err.contains("Usage: dider bibfile verify"), "{err}");
     }
 
     #[test]
     fn test_verify_missing_file_is_error() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let err = run(&["k".to_string()], Some("/nonexistent/nope.bib"), None)
             .unwrap_err()
             .to_string();
@@ -312,6 +320,7 @@ mod tests {
 
     #[test]
     fn test_verify_unknown_key_in_empty_file_writes_nothing() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let target_bib = temp_dir.path().join("empty.bib");
         std::fs::write(&target_bib, "").unwrap();
@@ -324,6 +333,7 @@ mod tests {
     #[test]
     #[ignore = "design question: citation-key lookup is exact-case in BibDatabase::get_mut (used by every command), while BibTeX cite keys are case-insensitive; deciding whether verify/add/extract should match keys case-insensitively is a cross-command design choice"]
     fn test_verify_key_lookup_is_case_insensitive() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp_dir = tempfile::tempdir().unwrap();
         let target_bib = temp_dir.path().join("target.bib");
         std::fs::write(

@@ -436,6 +436,7 @@ async fn test_carried_notices_are_idempotent_under_both_parsers() {
 
 #[tokio::test]
 async fn test_retracted_title_marker_is_not_a_semantic_mismatch() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let cache = DoiCache::new();
     let mut resolved = BibEntry::new("x", "article");
     resolved.fields.insert(

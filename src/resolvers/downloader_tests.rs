@@ -3,6 +3,7 @@ use std::fmt::Write as _;
 
 #[tokio::test]
 async fn test_download_zero_threads_aborts() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let temp_dir = tempfile::tempdir().unwrap();
     let bib = BibDatabase::new();
     let result = Downloader::download(bib, temp_dir.path().to_str().unwrap(), 0, 5, false).await;
@@ -17,6 +18,7 @@ async fn test_download_zero_threads_aborts() {
 
 #[tokio::test]
 async fn test_download_purifies_traversal_keys() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let temp_dir = tempfile::tempdir().unwrap();
     let mut bib = BibDatabase::new();
     let mut entry = crate::models::BibEntry::new("../../outside_key", "article");
@@ -41,6 +43,7 @@ async fn test_download_purifies_traversal_keys() {
 
 #[tokio::test]
 async fn test_download_fails_when_entry_download_fails() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let temp_dir = tempfile::tempdir().unwrap();
     let mut bib = BibDatabase::new();
     let mut entry = crate::models::BibEntry::new("missing_pdf", "article");
@@ -57,6 +60,7 @@ async fn test_download_fails_when_entry_download_fails() {
 
 #[tokio::test]
 async fn test_download_rejects_destination_collisions() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let temp_dir = tempfile::tempdir().unwrap();
     let mut bib = BibDatabase::new();
     // Two keys that purify to the same stem "foo_bar"
@@ -209,6 +213,7 @@ async fn test_stream_response_buffered_write_success() {
 
 #[tokio::test]
 async fn test_downloader_bounded_concurrency_queue() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let temp_dir = tempfile::tempdir().unwrap();
     let canonical = temp_dir.path().canonicalize().unwrap();
     let mut bib = BibDatabase::new();
@@ -406,6 +411,7 @@ fn test_validate_url_scheme_and_ip_synchronous() {
 
 #[tokio::test]
 async fn test_downloader_detects_case_insensitive_collision() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let temp_dir = tempfile::tempdir().unwrap();
     let mut bib = BibDatabase::new();
     let mut e1 = crate::models::BibEntry::new("Smith2020", "article");

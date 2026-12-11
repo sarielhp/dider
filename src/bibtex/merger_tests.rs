@@ -404,6 +404,7 @@ fn test_merger_fills_existing_entry_from_verified_imported_entry() {
 
 #[test]
 fn test_merger_copies_macro_refs_and_records_provenance() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let mut target_bib = BibDatabase::new();
     let mut target_entry = BibEntry::new("k-lp-84", "article");
     target_entry.set_field("title", "Literate Programming");
