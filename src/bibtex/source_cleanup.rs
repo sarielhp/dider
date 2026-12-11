@@ -88,6 +88,42 @@ fn clean(src: &str, fix_stray: bool) -> (String, SourceReport) {
     while let Some(rel) = src[pos..].find('@') {
         let at = pos + rel;
         out.push_str(&src[pos..at]);
+        // An `@` after a `%` on its line is inside a comment, exactly as
+        // the parser's `next_item_start` treats it. An item-shaped `@`
+        // there (`%@preamble{...}`, `% @book{...}`) is a commented-out
+        // (or exemplified) item: copy it verbatim, never edit it into
+        // a live entry, and never rewrite the `@`. A stray `@` there
+        // (`me@example.com`) is read as text, as below. The line
+        // segment is limited to the free text since `pos`, so a `%`
+        // inside a preceding entry on the same line does not comment
+        // out the next real entry.
+        let seg_start = src[pos..at].rfind('\n').map_or(pos, |r| pos + r + 1);
+        if src[seg_start..at].contains('%') {
+            match classify_item(src, at) {
+                Item::Entry { body } => match scan_entry(src, body) {
+                    Some(scan) => {
+                        out.push_str(&src[at..scan.end]);
+                        pos = scan.end;
+                    }
+                    None => return finish(src, at, out, report),
+                },
+                Item::Block { end } => {
+                    out.push_str(&src[at..end]);
+                    pos = end;
+                }
+                Item::Stray => {
+                    if fix_stray {
+                        out.push_str("(at)");
+                        report.stray_at_signs += 1;
+                    } else {
+                        out.push('@');
+                    }
+                    pos = at + 1;
+                }
+                Item::Unterminated => return finish(src, at, out, report),
+            }
+            continue;
+        }
         match classify_item(src, at) {
             Item::Entry { body } => match scan_entry(src, body) {
                 Some(scan) => {
@@ -517,6 +553,45 @@ fn normalized_value(value: &str) -> String {
     }
 }
 
+/// `text` with every stray `@` written as `(at)`; item-shaped `@`s and
+/// everything inside them are copied verbatim (see the `%`-comment rule
+/// in [`clean`]).
+fn replace_stray_ats(text: &str, report: &mut SourceReport) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut pos = 0;
+    while let Some(rel) = text[pos..].find('@') {
+        let at = pos + rel;
+        out.push_str(&text[pos..at]);
+        match classify_item(text, at) {
+            Item::Entry { body } => match scan_entry(text, body) {
+                Some(scan) => {
+                    out.push_str(&text[at..scan.end]);
+                    pos = scan.end;
+                }
+                None => {
+                    out.push_str(&text[at..]);
+                    pos = text.len();
+                }
+            },
+            Item::Block { end } => {
+                out.push_str(&text[at..end]);
+                pos = end;
+            }
+            Item::Stray => {
+                out.push_str("(at)");
+                report.stray_at_signs += 1;
+                pos = at + 1;
+            }
+            Item::Unterminated => {
+                out.push_str(&text[at..]);
+                pos = text.len();
+            }
+        }
+    }
+    out.push_str(&text[pos..]);
+    out
+}
+
 /// Writes the entry starting at `at`, with its comments and repeated fields
 /// moved to `%` lines directly before it (no blank line in between, so the
 /// parser keeps them with the entry), and values missing their outer
@@ -564,6 +639,16 @@ fn write_entry(
                 }
             }
         }
+    }
+    // A hoisted comment is written above the entry; a stray `@` in it
+    // would only be read as text on the next pass, so write `(at)` now
+    // and a second pass is a no-op. This covers the generated
+    // repeated-field lines too, whose values may hold `@`. An
+    // item-shaped `@` stays: it is a commented example, kept verbatim
+    // by the pass that scans free text.
+    for line in &mut hoisted {
+        let fixed = replace_stray_ats(line, report);
+        *line = fixed;
     }
     if edits.is_empty() {
         out.push_str(&src[at..scan.end]);

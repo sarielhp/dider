@@ -10,10 +10,17 @@ fn fold_key(s: &str) -> String {
     s.to_lowercase()
 }
 
-/// The empty forms `fix` drops: blank text, an empty brace group stored for
-/// `{{}}`, or two quote characters stored for a quoted empty value.
+/// The empty forms `fix` drops: blank text, brace groups stored for
+/// `{{}}` / `{{ }}`, quoted empties, and combinations such as `{}{}` or
+/// `" "` — anything whose characters are only braces, quotes, whitespace
+/// (including a zero-width space or BOM left before conversion) or an
+/// escaped space has no content.
 pub fn is_empty_value(value: &str) -> bool {
-    matches!(value.trim(), "" | "{}" | "\"\"")
+    value.chars().all(|c| {
+        c.is_whitespace()
+            || matches!(c, '{' | '}' | '"' | '\\')
+            || matches!(c, '\u{200B}' | '\u{FEFF}')
+    })
 }
 
 /// Reorders `@string` definitions so each comes after every macro its value
@@ -284,6 +291,34 @@ fn top_level_words(s: &str, sep: impl Fn(char) -> bool) -> Vec<(usize, usize)> {
     spans
 }
 
+/// Dash characters that can separate the parts of a compound surname: the
+/// ASCII hyphen plus the Unicode dashes and minus a copy-pasted name may
+/// carry (conversion to LaTeX normally happens first, turning them into
+/// `-`, `--` or `---`, which the run collapse in [`braced_surname`] then
+/// treats as one separator).
+fn is_surname_dash(c: char) -> bool {
+    matches!(
+        c,
+        '-' | '\u{2010}'
+            | '\u{2011}'
+            | '\u{2012}'
+            | '\u{2013}'
+            | '\u{2014}'
+            | '\u{2015}'
+            | '\u{2212}'
+    )
+}
+
+/// Initials such as `J.-P.` are a first name (or a lone initials token),
+/// never a compound surname to brace.
+fn is_initials_word(core: &str) -> bool {
+    core.contains(is_surname_dash)
+        && core.split(is_surname_dash).all(|part| {
+            let part = part.strip_suffix('.').unwrap_or(part);
+            part.chars().count() == 1 && part.chars().next().is_some_and(char::is_alphabetic)
+        })
+}
+
 /// `Har{-}Peled` (dblp's form) for a hyphenated surname written `Har-Peled`,
 /// `{Har-Peled}` or `{Har{-}Peled}`; `None` when `word` has no hyphen or is
 /// already in that form. Bracing only the hyphen keeps accents at the top
@@ -301,24 +336,34 @@ fn braced_surname(word: &str) -> Option<String> {
     // reads the name as a "von" particle.
     let starts_upper =
         core.chars().next().is_some_and(char::is_uppercase) || core.starts_with("{\\");
-    if !starts_upper || !(core.contains('-')) {
+    if !starts_upper || !core.contains(is_surname_dash) || is_initials_word(core) {
         return None;
     }
     let mut out = String::with_capacity(core.len() + 4);
     let mut depth = 0usize;
-    for c in core.chars() {
+    let mut chars = core.chars().peekable();
+    while let Some(c) = chars.next() {
         match c {
             '{' => depth += 1,
             '}' => depth = depth.saturating_sub(1),
             _ => {}
         }
-        if c == '-' && depth == 0 {
+        if is_surname_dash(c) && depth == 0 {
             out.push_str("{-}");
+            // A run of dashes (`--` from an en dash, `---` from an em dash)
+            // is one separator, not two or three hyphens.
+            while chars.peek().is_some_and(|&n| is_surname_dash(n)) {
+                chars.next();
+            }
         } else {
             out.push(c);
         }
     }
-    let ends_ok = !core.starts_with('-') && !core.ends_with('-');
+    let ends_ok = core.chars().next().is_some_and(|c| !is_surname_dash(c))
+        && core
+            .chars()
+            .next_back()
+            .is_some_and(|c| !is_surname_dash(c));
     (ends_ok && out != word).then_some(out)
 }
 
@@ -369,7 +414,9 @@ fn surname_spans(name: &str) -> Vec<(usize, usize)> {
 /// First names keep their hyphen (`Jean-Pierre` abbreviates to `J.-P.`).
 /// Returns the new value and the surnames changed.
 pub fn brace_surnames(value: &str) -> (String, Vec<String>) {
-    let words = top_level_words(value, char::is_whitespace);
+    // BibTeX also separates names by `and` joined with ties (`~and~`), so
+    // ties separate words here exactly as they do in `surname_spans`.
+    let words = top_level_words(value, |c| c.is_whitespace() || c == '~');
     let mut names: Vec<(usize, usize)> = Vec::new();
     let mut start: Option<usize> = None;
     let mut end = 0;
@@ -666,3 +713,7 @@ mod tests {
         assert_eq!(db.entries[0].fields.len(), 1);
     }
 }
+
+#[cfg(test)]
+#[path = "cleanup_bug_hunt_tests.rs"]
+mod bug_hunt_tests;

@@ -420,6 +420,39 @@ fn mixed_content_cycles_are_stable() {
 }
 
 #[test]
+fn figure_dash_and_horizontal_bar_convert() {
+    // U+2012 FIGURE DASH is the digit-width dash used in numeric ranges
+    // (`3‒4` in a number/volume field); U+2015 HORIZONTAL BAR is an
+    // em-dash form. Both were previously left as raw Unicode.
+    for (input, expected) in [
+        ("3‒4", "3--4"),
+        ("12–13", "12--13"),
+        ("a‒b", "a--b"),
+        ("a―b", "a---b"),
+        ("word―word", "word---word"),
+    ] {
+        assert_eq!(cv(input), expected, "{input:?}");
+        assert_eq!(cv(expected), expected, "idempotent {expected:?}");
+    }
+    // The already-mapped dash characters keep their forms in numbers:
+    // en dash is a range dash, the Unicode hyphens are plain hyphens.
+    assert_eq!(cv("12–13"), "12--13");
+    assert_eq!(cv("12‐13"), "12-13");
+    assert_eq!(cv("12‑13"), "12-13");
+    assert_eq!(cv("12—13"), "12---13");
+}
+
+#[test]
+#[ignore = "design question: U+2212 MINUS SIGN is a math symbol \
+     everywhere (in math it must stay the ASCII minus, outside math it \
+     becomes `$-$`, e.g. in a title). In a numeric-range field such as \
+     volume (`12−13`) a range dash may be wanted instead; decide \
+     whether numeric fields get their own dash handling"]
+fn design_question_minus_sign_in_numeric_range() {
+    assert_eq!(cv("12−13"), "12--13");
+}
+
+#[test]
 #[ignore = "design question: the tie accent \\t{aa} (U+0361 between the letters) \
      is in neither table; adding it touches the accent-command guards that \
      keep longer commands like \\text... untouched"]

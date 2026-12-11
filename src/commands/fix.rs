@@ -6,8 +6,16 @@ use regex::Regex;
 use std::path::Path;
 use std::sync::LazyLock;
 
-static PAGES_SINGLE_HYPHEN_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(\d+)\s*-\s*(\d+)").unwrap());
+/// A DOI resolver/scheme prefix at the start of the value or right after
+/// a separator (`'`, `';'` or whitespace, as in a field holding two DOIs).
+/// Case-insensitive; the matched prefix is dropped, never the suffix,
+/// whose case is preserved.
+static DOI_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)(^|[\s;,])(?:https?://(?:www\.)?(?:dx\.)?doi\.org/|(?:www\.)?(?:dx\.)?doi\.org/|doi:)[ \t]*",
+    )
+    .unwrap()
+});
 
 #[derive(Args, Debug, Clone)]
 pub struct FixArgs {
@@ -139,7 +147,11 @@ pub(crate) fn repair_entry(
     shortcuts: &crate::shortcut_registry::ShortcutRegistry,
     report: &mut FixReport,
 ) {
-    if let Some(pages) = entry.fields.get_mut("pages") {
+    // A macro reference (`doi = MYDOI`, `pages = P1-10`) is not a literal:
+    // normalizing it would corrupt the macro name, so it is left alone.
+    if !entry.is_macro_reference("pages")
+        && let Some(pages) = entry.fields.get_mut("pages")
+    {
         let (fixed_pages, changed) = normalize_pages_field(pages);
         if changed {
             *pages = fixed_pages;
@@ -147,7 +159,9 @@ pub(crate) fn repair_entry(
         }
     }
 
-    if let Some(doi) = entry.fields.get_mut("doi") {
+    if !entry.is_macro_reference("doi")
+        && let Some(doi) = entry.fields.get_mut("doi")
+    {
         let (fixed_doi, changed) = normalize_doi_field(doi);
         if changed {
             *doi = fixed_doi;
@@ -155,7 +169,9 @@ pub(crate) fn repair_entry(
         }
     }
 
-    if let Some(url) = entry.fields.get_mut("url") {
+    if !entry.is_macro_reference("url")
+        && let Some(url) = entry.fields.get_mut("url")
+    {
         let (fixed_url, changed) = normalize_url_field(url);
         if changed {
             *url = fixed_url;
@@ -175,46 +191,229 @@ pub(crate) fn repair_entry(
 
     if strip_junk {
         const JUNK: &[&str] = &["keyent", "timestamp", "bibsource", "biburl"];
-        for k in JUNK {
-            if entry.fields.remove(*k).is_some() {
-                report.junk_fields_removed += 1;
-            }
+        let junk_keys: Vec<String> = entry
+            .fields
+            .keys()
+            .filter(|k| JUNK.iter().any(|j| k.eq_ignore_ascii_case(j)))
+            .cloned()
+            .collect();
+        for k in junk_keys {
+            entry.fields.remove(&k);
+            entry.macro_refs.remove(&k);
+            report.junk_fields_removed += 1;
         }
     }
 }
 
+/// Dash characters that can separate two pages: the ASCII hyphen plus
+/// the Unicode dashes and minus sign a copied page range may carry.
+fn is_page_dash(c: char) -> bool {
+    matches!(
+        c,
+        '-' | '\u{2010}'
+            | '\u{2011}'
+            | '\u{2012}'
+            | '\u{2013}'
+            | '\u{2014}'
+            | '\u{2015}'
+            | '\u{2212}'
+    )
+}
+
+fn prev_page_token(chars: &[char], before: usize) -> Option<char> {
+    chars[..before]
+        .iter()
+        .rev()
+        .find(|c| !c.is_whitespace())
+        .copied()
+}
+
+fn next_page_token(chars: &[char], from: usize) -> Option<char> {
+    chars[from..].iter().find(|c| !c.is_whitespace()).copied()
+}
+
+/// Upgrades a page-range dash to `--`: a run of dash characters (one
+/// hyphen, `--`, `---`, or a Unicode dash) flanked by page tokens on
+/// both sides becomes `--` with no surrounding spaces, so `1-10`,
+/// `A1-A10`, `xi-xx`, `1–10` and `15:1-15:20` all normalize, while a
+/// lone page (`e123`), an already-correct range and a dangling dash
+/// (`123-`, no end page to be a range) are left alone.
 pub(crate) fn normalize_pages_field(val: &str) -> (String, bool) {
-    let s = val.replace(['\u{2013}', '\u{2014}'], "--");
-    let changed_unicode = s != val;
-
-    let fixed = PAGES_SINGLE_HYPHEN_RE
-        .replace_all(&s, |caps: &regex::Captures| {
-            format!("{}--{}", &caps[1], &caps[2])
-        })
-        .to_string();
-
-    let changed = changed_unicode || (fixed != s);
-    (fixed, changed)
+    let chars: Vec<char> = val.chars().collect();
+    let mut out = String::with_capacity(val.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if !is_page_dash(chars[i]) {
+            out.push(chars[i]);
+            i += 1;
+            continue;
+        }
+        let mut j = i;
+        while j < chars.len() && is_page_dash(chars[j]) {
+            j += 1;
+        }
+        let left = prev_page_token(&chars, i);
+        let right = next_page_token(&chars, j);
+        let converts = left.is_some_and(|c| c.is_alphanumeric() || c == '}')
+            && right.is_some_and(|c| c.is_alphanumeric() || c == '{');
+        if !converts {
+            out.extend(&chars[i..j]);
+            i = j;
+            continue;
+        }
+        while out.ends_with([' ', '\t', '\n', '\r']) {
+            out.pop();
+        }
+        out.push_str("--");
+        i = j;
+        while i < chars.len() && chars[i].is_whitespace() {
+            i += 1;
+        }
+    }
+    let changed = out != val;
+    (out, changed)
 }
 
 pub(crate) fn normalize_doi_field(val: &str) -> (String, bool) {
     let trimmed = val.trim();
-    let stripped = trimmed
-        .strip_prefix("https://doi.org/")
-        .or_else(|| trimmed.strip_prefix("http://dx.doi.org/"))
-        .or_else(|| trimmed.strip_prefix("http://doi.org/"))
-        .or_else(|| trimmed.strip_prefix("doi:"))
+    // A DOI copied as `<10.1000/...>` (or inside such brackets as a URL)
+    // loses the pair of brackets; `<`/`>` inside the suffix are data.
+    let unwrapped = trimmed
+        .strip_prefix('<')
+        .and_then(|s| s.strip_suffix('>'))
         .unwrap_or(trimmed);
-
-    let unescaped = stripped.replace(r"\_", "_");
+    let stripped = DOI_PREFIX_RE.replace_all(unwrapped, "$1");
+    // A trailing `.` is sentence punctuation after the DOI, never part
+    // of it (the same rule `Matcher::clean_doi_suffix` applies when
+    // matching); a `.` inside the suffix is data and stays.
+    let trimmed = stripped.trim_end_matches('.');
+    let unescaped = trimmed.replace(r"\_", "_");
     let changed = unescaped != val;
-    (unescaped, changed)
+    (unescaped.to_string(), changed)
 }
 
+/// Byte index just past the `}` closing the brace group opened at
+/// `chars[open]` (`'{'`), honouring backslash escapes.
+fn url_brace_end(chars: &[char], open: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut i = open;
+    while i < chars.len() {
+        match chars[i] {
+            '\\' => i += 1,
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// If a `\url{...}` or `\href{...}{...}` starts at `chars[i]` (a
+/// backslash), the index just past the span. Its arguments are already
+/// literal LaTeX, so URL unescaping must never reach inside them.
+fn verbatim_url_span_end(chars: &[char], i: usize) -> Option<usize> {
+    let mut j = i + 1;
+    while chars.get(j).is_some_and(|c| c.is_ascii_alphabetic()) {
+        j += 1;
+    }
+    let name: String = chars[i + 1..j].iter().collect();
+    if name != "url" && name != "href" {
+        return None;
+    }
+    while chars.get(j).is_some_and(|c| c.is_whitespace()) {
+        j += 1;
+    }
+    if chars.get(j) != Some(&'{') {
+        return None;
+    }
+    let mut end = url_brace_end(chars, j)?;
+    if name == "href" {
+        let mut k = end;
+        while chars.get(k).is_some_and(|c| c.is_whitespace()) {
+            k += 1;
+        }
+        if chars.get(k) == Some(&'{') {
+            end = url_brace_end(chars, k)?;
+        }
+    }
+    Some(end)
+}
+
+/// The character a backslash escape at `chars[i]` unescapes to in a bare
+/// URL, and how many chars it consumes. `\%`, `\_`, `\&`, `\#` lose the
+/// backslash; a tilde accent with an empty (or space-only) argument
+/// (`\~{}`, `\~{ }`, `\~{\ }`) is the escaped form of a bare `~`, as is
+/// a bare `\~` not followed by a letter. `\~n` is an accent over a
+/// letter, not a tilde, and stays.
+fn url_unescape_at(chars: &[char], i: usize) -> Option<(char, usize)> {
+    match chars.get(i + 1) {
+        Some(c @ ('%' | '_' | '&' | '#')) => Some((*c, 2)),
+        Some('~') => {
+            let rest = &chars[i + 2..];
+            if rest.starts_with(&['{', '}']) {
+                Some(('~', 4))
+            } else if rest.starts_with(&['{', ' ', '}']) {
+                Some(('~', 5))
+            } else if rest.starts_with(&['{', '\\', ' ', '}']) {
+                Some(('~', 6))
+            } else if rest.first().is_some_and(|c| c.is_alphabetic())
+                || (rest.first() == Some(&'{') && rest.get(1).is_some_and(|c| c.is_alphabetic()))
+            {
+                // `\~n` / `\~{n}`: a tilde accent over a letter, not a
+                // bare tilde.
+                None
+            } else {
+                Some(('~', 2))
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Unescapes `\%`, `\_`, `\&`, `\#` and the `\~{}` tilde forms in a bare
+/// URL (the escapes are for BibTeX/LaTeX text mode; a URL wants the
+/// literal characters), including the braced spellings `{\&}`. A plain
+/// `~` is already bare and stays. Nothing inside a `\url{...}` (or
+/// `\href{...}{...}`) argument is touched.
 pub(crate) fn normalize_url_field(val: &str) -> (String, bool) {
-    let unescaped = val.replace(r"\%", "%");
-    let changed = unescaped != val;
-    (unescaped, changed)
+    let chars: Vec<char> = val.chars().collect();
+    let mut out = String::with_capacity(val.len());
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '\\'
+            && let Some(end) = verbatim_url_span_end(&chars, i)
+        {
+            out.extend(&chars[i..end]);
+            i = end;
+            continue;
+        }
+        if chars[i] == '{'
+            && matches!(chars.get(i + 2), Some('%' | '_' | '&' | '#'))
+            && chars.get(i + 1) == Some(&'\\')
+            && chars.get(i + 3) == Some(&'}')
+        {
+            out.push(chars[i + 2]);
+            i += 4;
+            continue;
+        }
+        if chars[i] == '\\'
+            && let Some((c, consumed)) = url_unescape_at(&chars, i)
+        {
+            out.push(c);
+            i += consumed;
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    let changed = out != val;
+    (out, changed)
 }
 
 fn emit_result(
@@ -757,3 +956,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "fix_bug_hunt_tests.rs"]
+mod bug_hunt_tests;

@@ -229,6 +229,95 @@ fn crlf_comment_hoisting_is_idempotent() {
 }
 
 #[test]
+fn at_in_percent_comment_never_starts_an_entry() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
+    // A commented example entry stays a comment, verbatim: it must not
+    // become a live entry (with its repeated field dropped) after
+    // cleanup, and its `@` is not a stray to rewrite.
+    let src = "% see @book{fake, title={T}, title={U}}\n@book{real, title={R}}\n";
+    let (out, rep) = clean_source(src);
+    assert_eq!(rep.stray_at_signs, 0);
+    assert_eq!(out, src);
+    let db = crate::parser::parse_bib(&out).unwrap();
+    assert_eq!(db.entries.len(), 1);
+    assert_eq!(db.entries[0].key, "real");
+    let (twice, rep2) = clean_source(&out);
+    assert_eq!(twice, out);
+    assert_eq!(rep2.total_changes(), 0);
+
+    // The same holds for commented-out definitions (`%@preamble{...}`,
+    // `% @string{...}`), while a real one after them is untouched. A
+    // stray `@` in a comment line still becomes `(at)`.
+    let src = "%@preamble{\"x\"}\n%  @string{MATOUSEK = \"J.\"}\n% me@example.org\n@string{Y={b}}\n@book{real, title={R}}\n";
+    let (out, rep) = clean_source(src);
+    assert_eq!(rep.stray_at_signs, 1);
+    assert!(
+        out.starts_with(
+            "%@preamble{\"x\"}\n%  @string{MATOUSEK = \"J.\"}\n% me(at)example.org\n@string{Y={b}}"
+        ),
+        "{out}"
+    );
+    let db = crate::parser::parse_bib(&out).unwrap();
+    assert_eq!(db.macros, vec![("Y".to_string(), "b".to_string())]);
+    assert_eq!(db.entries[0].key, "real");
+
+    // `clean_entries` (the parse pre-pass) leaves the comment alone.
+    let (kept, rep) = clean_entries(src);
+    assert_eq!(kept, src);
+    assert_eq!(rep.total_changes(), 0);
+}
+
+#[test]
+fn at_in_hoisted_comment_is_replaced_on_the_first_pass() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
+    let src = "@article{k,\n % mail me@example.com\n title={T}}\n";
+    let (out, rep) = clean_source(src);
+    assert_eq!(rep.comments_hoisted, 1);
+    assert_eq!(rep.stray_at_signs, 1);
+    assert!(
+        out.starts_with("% mail me(at)example.com\n@article{k,"),
+        "{out}"
+    );
+    let (twice, rep2) = clean_source(&out);
+    assert_eq!(twice, out, "second pass must be a no-op");
+    assert_eq!(rep2.total_changes(), 0);
+
+    // A generated repeated-field comment whose value holds `@` is
+    // likewise written with `(at)` at once.
+    let src = "@book{k, note={a@b}, note={c@d}, title={T}}\n";
+    let (out, rep) = clean_source(src);
+    assert_eq!(
+        rep.duplicate_fields_conflicting,
+        vec![("k".into(), "note".into())]
+    );
+    assert!(
+        out.contains("% dider: dropped repeated field note = {c(at)d}"),
+        "{out}"
+    );
+    let (twice, rep2) = clean_source(&out);
+    assert_eq!(twice, out);
+    assert_eq!(rep2.total_changes(), 0);
+}
+
+#[test]
+fn at_signs_in_values_are_never_stray() {
+    for src in [
+        "@book{b, url={https://x/@user}, title={T}}\n",
+        "@book{b, url={mailto:me@example.com}, title={T}}\n",
+        "@book{b, howpublished={\\url{https://x/@user}}, title={T}}\n",
+        "@book{b, note={mail me@example.com}, title={T}}\n",
+        "@book{b, title={a@b}, year=2020}\n",
+        // A `%` inside a value on the same line does not comment out
+        // the next real entry.
+        "@book{a, note={50% off}} @book{b, title={T}}\n",
+        // A real entry on the line after a `%` comment is a real entry.
+        "% a comment\n@book{b, title={T}}\n",
+    ] {
+        unchanged(src);
+    }
+}
+
+#[test]
 #[ignore = "design question: the braceless line form `@comment ...` is valid \
      BibTeX, but the parser scanner only treats `@comment{...}` as a comment \
      item; decide whether to support the line form end to end"]

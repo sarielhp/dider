@@ -621,7 +621,16 @@ fn core_value(name: &str, value: &str) -> String {
 fn normalize_pages(value: &str) -> String {
     let mut cleaned = String::new();
     for c in value.chars().filter(|c| !c.is_whitespace()) {
-        let c = if matches!(c, '–' | '—' | '-') {
+        let c = if matches!(
+            c,
+            '-' | '\u{2010}'
+                | '\u{2011}'
+                | '\u{2012}'
+                | '\u{2013}'
+                | '\u{2014}'
+                | '\u{2015}'
+                | '\u{2212}'
+        ) {
             '-'
         } else {
             c

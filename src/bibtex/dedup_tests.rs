@@ -802,3 +802,18 @@ fn punctuation_only_titles_never_merge_by_title() {
     assert_eq!(keys(&db), vec!["a", "b"]);
     assert!(report.is_empty(), "{report:?}");
 }
+
+#[test]
+fn pages_dash_variants_compare_equal() {
+    // Copy-pasted page ranges (figure dash, minus, Unicode hyphens,
+    // letter and roman ranges) are the same range as the `--` form when
+    // duplicates are compared core-field by core-field.
+    for variant in [
+        "1-10", "1--10", "1---10", "1–10", "1—10", "1‐10", "1‑10", "1‒10", "1−10", "1―10", "1 - 10",
+    ] {
+        assert_eq!(normalize_pages(variant), "1-10", "{variant:?}");
+    }
+    assert_eq!(normalize_pages("A1-A10"), normalize_pages("A1--A10"));
+    assert_eq!(normalize_pages("xi-xx"), normalize_pages("xi--xx"));
+    assert_eq!(normalize_pages("e123"), "e123");
+}
