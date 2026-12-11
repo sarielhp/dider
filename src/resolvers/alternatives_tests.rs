@@ -118,6 +118,34 @@ fn test_preprint_and_published_versions_do_not_conflict() {
 }
 
 #[test]
+fn test_conference_sibling_of_journal_entry_is_another_version() {
+    let mut entry = knuth_entry();
+    let mut conference = cand("dblp");
+    conference.entry_type = Some("inproceedings".to_string());
+    conference.booktitle = Some("Proc. Symposium".to_string());
+    conference.doi = Some("10.1000/conf".to_string());
+    conference.year = Some("1983".to_string());
+    assert!(record_alternatives(&mut entry, &[(conference.clone(), 0.97)], 0.82).is_empty());
+
+    conference.source = OWN_DOI_SOURCE.to_string();
+    assert_eq!(
+        record_alternatives(&mut entry, &[(conference, 0.97)], 0.82),
+        vec!["doi_alt", "year_alt"],
+        "the entry's own DOI record is always compared"
+    );
+}
+
+#[test]
+fn test_year_and_title_need_a_base_value() {
+    let mut entry = knuth_entry();
+    entry.fields.remove("year");
+    let mut other = cand("crossref");
+    other.year = Some("1983".to_string());
+    assert!(record_alternatives(&mut entry, &[(other, 0.95)], 0.82).is_empty());
+    assert!(!entry.fields.contains_key("year_alt"));
+}
+
+#[test]
 fn test_macro_reference_fields_are_never_compared() {
     let mut entry = knuth_entry();
     entry.set_macro_field("volume", "VOLMACRO");

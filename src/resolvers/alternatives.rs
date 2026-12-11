@@ -4,10 +4,11 @@
 //!
 //! A candidate is considered when its match score reaches the acceptance
 //! threshold minus [`PLAUSIBLE_MARGIN`]; below the threshold it must also
-//! share an author surname with the entry. Preprint records (arXiv) only
-//! inform preprint entries and vice versa: a preprint and its published
-//! version are different records, not a conflict (`enrich versions` finds
-//! those). Values are never written over the entry's own fields.
+//! share an author surname with the entry. Other versions of the work are
+//! skipped: a preprint, conference paper, journal article or book record
+//! only informs an entry of the same kind (`enrich versions` finds the
+//! others). The record of the entry's own DOI is exempt from both checks.
+//! Values are never written over the entry's own fields.
 
 use crate::alt_fields::{self, AltBook};
 use crate::models::BibEntry;
@@ -22,6 +23,16 @@ pub const PLAUSIBLE_MARGIN: f64 = 0.10;
 /// are left out: sources spell the same venue in many ways, so a different
 /// string is no evidence of a conflict.
 pub const RECORDED_FIELDS: &[&str] = &["doi", "title", "year", "volume", "pages"];
+
+/// Source label of the record the entry's own DOI resolves to. That record
+/// is always considered (within the plausible band): it says what the DOI
+/// actually names, whatever its authors or publication type.
+pub const OWN_DOI_SOURCE: &str = "doi2bib";
+
+/// Fields recorded only when the entry already has a value: enrichment
+/// never fills them, so an alternative without a base would just be the
+/// accepted value in the wrong field.
+const NEEDS_BASE: &[&str] = &["title", "year"];
 
 /// The lowest score a candidate may have to be recorded as an alternative.
 pub fn plausible_floor(min_score: f64) -> f64 {
@@ -72,6 +83,18 @@ pub(crate) fn is_preprint_candidate(cand: &Candidate) -> bool {
         || mentions_arxiv(cand.journal.as_ref())
 }
 
+/// A preprint, conference paper, journal article and book of the same work
+/// are different versions (`enrich versions` finds them), not conflicts.
+pub(crate) fn is_other_version(entry: &BibEntry, cand: &Candidate) -> bool {
+    use crate::resolvers::CandidateType::Other;
+    if is_preprint_candidate(cand) != is_preprint_entry(entry) {
+        return true;
+    }
+    let own = Candidate::from_bib_entry(entry, "entry").candidate_type();
+    let theirs = cand.candidate_type();
+    own != Other && theirs != Other && own != theirs
+}
+
 fn authors_disagree(entry: &BibEntry, cand: &Candidate) -> bool {
     crate::resolvers::consensus::check_author_mismatch(
         entry.fields.get("author").map(String::as_str),
@@ -87,13 +110,13 @@ fn plausible_candidates<'a>(
     min_score: f64,
 ) -> Vec<&'a Candidate> {
     let floor = plausible_floor(min_score);
-    let preprint = is_preprint_entry(entry);
     let mut kept: Vec<&(Candidate, f64)> = considered
         .iter()
         .filter(|(cand, score)| {
             *score >= floor
-                && is_preprint_candidate(cand) == preprint
-                && (*score >= min_score || !authors_disagree(entry, cand))
+                && (cand.source == OWN_DOI_SOURCE
+                    || (!is_other_version(entry, cand)
+                        && (*score >= min_score || !authors_disagree(entry, cand))))
         })
         .collect();
     kept.sort_by(|(a, sa), (b, sb)| {
@@ -121,7 +144,9 @@ pub fn record_alternatives(
     let mut book = existing;
     for cand in candidates {
         for &field in RECORDED_FIELDS {
-            if entry.is_macro_reference(field) {
+            if entry.is_macro_reference(field)
+                || (NEEDS_BASE.contains(&field) && !entry.fields.contains_key(field))
+            {
                 continue;
             }
             let Some(value) = candidate_value(cand, field) else {

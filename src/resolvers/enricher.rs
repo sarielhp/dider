@@ -470,7 +470,8 @@ impl Enricher {
 
         match doi_cache.lookup(client, &clean_doi).await {
             DoiLookup::Found(canonical) => {
-                let cand = Candidate::from_bib_entry(&canonical, "doi2bib");
+                let cand =
+                    Candidate::from_bib_entry(&canonical, super::alternatives::OWN_DOI_SOURCE);
                 let prepared = Matcher::prepare_entry(entry);
                 let score = Matcher::score_prepared(&prepared, &cand);
                 if score >= min_score {
@@ -816,19 +817,24 @@ impl Enricher {
             ranking.offer(verified, score, min_score);
         }
 
-        let (chosen, score) = match ranking.best {
+        let verified = match ranking.best {
             Some((cand, score)) => {
                 Self::verify_best(client, doi_cache, entry, &prepared, cand, score, min_score).await
             }
-            None => (None, 0.0),
+            None => Some((None, 0.0)),
         };
-        (chosen, score, ranking.considered)
+        match verified {
+            Some((chosen, score)) => (chosen, score, ranking.considered),
+            // doi.org unreachable: record no alternatives either.
+            None => (None, 0.0, Vec::new()),
+        }
     }
 
     /// Verifies the best candidate's DOI against doi.org and fills gaps from
     /// the record it resolves to. A DOI that fails verification rejects the
     /// candidate; it stays among the considered ones and may be recorded as
-    /// an alternative.
+    /// an alternative. `None` means doi.org could not be reached: nothing is
+    /// decided, so a later run can retry.
     async fn verify_best(
         client: &Client,
         doi_cache: &DoiCache,
@@ -837,14 +843,24 @@ impl Enricher {
         mut cand: Candidate,
         score: f64,
         min_score: f64,
-    ) -> (Option<Candidate>, f64) {
+    ) -> Option<(Option<Candidate>, f64)> {
         let Some(d) = cand.doi.clone() else {
-            return (Some(cand), score);
+            return Some((Some(cand), score));
         };
         let clean_d = Matcher::clean_doi(&d);
         if clean_d.is_empty() || !crate::matcher::DOI_OK.is_match(&clean_d) {
             cand.doi = None;
-            return (Some(cand), score);
+            return Some((Some(cand), score));
+        }
+        if matches!(
+            doi_cache.lookup(client, &clean_d).await,
+            DoiLookup::Unreachable
+        ) {
+            eprintln!(
+                "  [WARN] Could not verify discovered DOI {} for entry '{}' (doi.org unreachable); leaving the entry unchanged.",
+                clean_d, entry.key
+            );
+            return None;
         }
         let verified = Self::verify_discovered_doi(
             client,
@@ -860,7 +876,7 @@ impl Enricher {
                 "  [REJECT] Discovered DOI {} failed verification against entry '{}'; rejecting candidate to prevent contamination.",
                 clean_d, entry.key
             );
-            return (None, 0.0);
+            return Some((None, 0.0));
         };
         cand.doi = Some(clean_d);
         if cand.journal.is_none() {
@@ -878,7 +894,7 @@ impl Enricher {
         ) {
             cand.authors = vec![authors];
         }
-        (Some(cand), verified_score.max(score))
+        Some((Some(cand), verified_score.max(score)))
     }
 
     fn consider_best(

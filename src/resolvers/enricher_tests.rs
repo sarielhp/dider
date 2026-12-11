@@ -712,29 +712,69 @@ async fn test_enricher_records_conflicting_pages_as_alternative_idempotently() {
 #[tokio::test]
 async fn test_enricher_keeps_nearly_matching_doi_and_records_its_title() {
     let doi = "10.1093/comjnl/27.2.97";
-    let record = knuth_record("97--111", "Literate Programming");
-    let mut entry = knuth_cited();
-    entry.set_field("title", "Literate Programming Revisited in Practice");
-    let score = Matcher::score(&entry, &Candidate::from_bib_entry(&record, "doi2bib"));
-    let doi_cache = DoiCache::new();
-    doi_cache.seed(doi, Some(record)).await;
+    // The record's authors may differ too: it is what the DOI names.
+    for author in ["Donald E. Knuth", "Alan Turing"] {
+        let mut record = knuth_record("97--111", "Literate Programming");
+        record.set_field("author", author);
+        let mut entry = knuth_cited();
+        entry.set_field("title", "Literate Programming Revisited in Practice");
+        let score = Matcher::score(&entry, &Candidate::from_bib_entry(&record, "doi2bib"));
+        let doi_cache = DoiCache::new();
+        doi_cache.seed(doi, Some(record)).await;
 
-    let (changes, _, _) = Enricher::resolve_and_apply(
-        &unreachable_client(),
-        &doi_cache,
-        &mut entry,
-        &[],
-        false,
-        score + 0.05,
-        false,
-        false,
-        false,
+        let (changes, _, _) = Enricher::resolve_and_apply(
+            &unreachable_client(),
+            &doi_cache,
+            &mut entry,
+            &[],
+            false,
+            score + 0.05,
+            false,
+            false,
+            false,
+        )
+        .await;
+        assert_eq!(entry.fields["doi"], doi, "{author}");
+        assert!(!entry.fields.contains_key("doi_wrong"), "{author}");
+        assert_eq!(
+            entry.fields["title_alt"], "Literate Programming",
+            "{author}"
+        );
+        assert!(changes.contains(&"title_alt".to_string()), "{author}");
+    }
+}
+
+/// When doi.org cannot be reached to verify the best candidate, nothing is
+/// decided (so no alternatives are recorded and a later run retries); a
+/// definitive 404 rejects the candidate.
+#[tokio::test]
+async fn test_verify_best_distinguishes_unreachable_from_rejected() {
+    let entry = knuth_cited();
+    let prepared = Matcher::prepare_entry(&entry);
+    let cand = Candidate {
+        source: "crossref".to_string(),
+        title: Some("Literate Programming".to_string()),
+        doi: Some("10.1000/elsewhere".to_string()),
+        ..Default::default()
+    };
+    let client = unreachable_client();
+    let offline = DoiCache::new();
+    let unreachable = Enricher::verify_best(
+        &client,
+        &offline,
+        &entry,
+        &prepared,
+        cand.clone(),
+        0.9,
+        0.82,
     )
     .await;
-    assert_eq!(entry.fields["doi"], doi);
-    assert!(!entry.fields.contains_key("doi_wrong"));
-    assert_eq!(entry.fields["title_alt"], "Literate Programming");
-    assert!(changes.contains(&"title_alt".to_string()));
+    assert!(unreachable.is_none());
+
+    let dead = DoiCache::new();
+    dead.seed("10.1000/elsewhere", None).await;
+    let rejected = Enricher::verify_best(&client, &dead, &entry, &prepared, cand, 0.9, 0.82).await;
+    assert!(matches!(rejected, Some((None, _))));
 }
 
 #[test]

@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- `enrich metadata` records unresolved alternatives instead of silently choosing or dropping them: when sources disagree with the entry or with each other, or a candidate scores within 0.10 below `--min-score`, the differing `doi`, `title`, `year`, `volume` or `pages` values are written to `<field>_alt` (`_alt2`, `_alt3`) with a `%% dider-enrich: <field>_alt from <sources>` comment. Reruns merge without duplicates.
+- `enrich metadata` records unresolved alternatives instead of silently choosing or dropping them: when sources disagree with the entry or with each other, or a candidate of the same kind (preprint, conference, journal, book) scores within 0.10 below `--min-score`, the differing `doi`, `title`, `year`, `volume` or `pages` values are written to `<field>_alt` (`_alt2`, `_alt3`) with a `%% dider-enrich: <field>_alt from <sources>` comment. Reruns merge without duplicates.
 - `bibfile lint` lists entries with `*_alt` fields as `[INFO]` lines (not errors).
 
 ### Changed
