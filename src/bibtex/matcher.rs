@@ -228,12 +228,15 @@ impl Matcher {
         let normalized_title = entry
             .fields
             .get("title")
-            .map(|t| Self::normalize_text(&Self::strip_latex(t)));
+            .map(|t| Self::fold_text(&Self::normalize_text(&Self::strip_latex(t))));
         let lastnames = entry
             .fields
             .get("author")
             .map(|a| Self::extract_lastnames(a))
-            .unwrap_or_default();
+            .unwrap_or_default()
+            .iter()
+            .map(|n| Self::fold_text(n))
+            .collect();
         let parsed_year = entry
             .fields
             .get("year")
@@ -313,7 +316,7 @@ impl Matcher {
             return 0.0;
         };
 
-        let norm_c = Self::normalize_text(&Self::strip_latex(c_title));
+        let norm_c = Self::fold_text(&Self::normalize_text(&Self::strip_latex(c_title)));
 
         if norm_e.is_empty() || norm_c.is_empty() {
             return 0.0;
@@ -330,6 +333,7 @@ impl Matcher {
             .authors
             .iter()
             .flat_map(|a| Self::extract_lastnames(a))
+            .map(|n| Self::fold_text(&n))
             .collect()
     }
 
@@ -675,6 +679,12 @@ impl Matcher {
         let no_letter_accents = LETTER_ACCENT_RE.replace_all(&no_symbol_accents, "$1");
         let no_commands = COMMAND_RE.replace_all(&no_letter_accents, "$1");
         no_commands.replace(['{', '}'], "")
+    }
+
+    /// Folds accented letters (`Krivošija`, `Fréchet`) so that spellings
+    /// with and without diacritics compare equal.
+    fn fold_text(s: &str) -> String {
+        s.chars().map(Self::fold_diacritic_to_ascii).collect()
     }
 
     pub fn fold_diacritic_to_ascii(c: char) -> char {

@@ -411,3 +411,46 @@ fn test_repair_glued_and_in_authors() {
     let lasts = Matcher::extract_lastnames("PREPARATAAND S.J. HONG");
     assert_eq!(lasts, vec!["preparata", "hong"]);
 }
+
+#[test]
+fn accents_do_not_lower_author_or_title_agreement() {
+    // Real case: Crossref spells Krivošija, the bib Krivosija; the published
+    // SODA record lost to an unaccented arXiv copy before folding.
+    let mut e = BibEntry::new("inproceedings", "dks-ctsfd-16");
+    for (k, v) in [
+        (
+            "author",
+            "Anne Driemel and Amer Krivosija and Christian Sohler",
+        ),
+        (
+            "title",
+            "Clustering time series under the {Fr{\\'{e}}chet} distance",
+        ),
+        ("year", "2016"),
+        ("booktitle", "SODA_2016"),
+        ("pages", "766--785"),
+        ("publisher", "SIAM"),
+    ] {
+        e.fields.insert(k.into(), v.into());
+    }
+    let c = Candidate {
+        source: "crossref".into(),
+        title: Some("Clustering time series under the Fréchet distance".into()),
+        authors: vec![
+            "Anne Driemel".into(),
+            "Amer Krivošija".into(),
+            "Christian Sohler".into(),
+        ],
+        year: Some("2016".into()),
+        pages: Some("766-785".into()),
+        booktitle: Some(
+            "Proceedings of the Twenty-Seventh Annual ACM-SIAM Symposium on Discrete Algorithms"
+                .into(),
+        ),
+        publisher: Some("Society for Industrial and Applied Mathematics".into()),
+        entry_type: Some("inproceedings".into()),
+        doi: Some("10.1137/1.9781611974331.ch55".into()),
+        ..Default::default()
+    };
+    assert_eq!(Matcher::score(&e, &c), 1.0);
+}
