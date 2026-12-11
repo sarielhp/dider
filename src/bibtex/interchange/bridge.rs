@@ -116,7 +116,7 @@ impl<'a> ExportContext<'a> {
         p.to_string()
     }
 
-    /// The text of a macro's stored value (see `parser::macro_value`).
+    /// The text of a macro's stored value (see `parser::raw::macro_value`).
     /// A delimited value keeps its inner whitespace, as in BibTeX, so
     /// `@string{pre = {Proc. }}` concatenates as `Proc. ...`.
     fn macro_text(&self, value: &str, depth: usize) -> String {
