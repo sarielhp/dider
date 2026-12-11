@@ -4,6 +4,18 @@
 use crate::models::{BibDatabase, BibEntry, macro_identifiers_in};
 use std::collections::{HashMap, HashSet};
 
+/// Case folding for citation keys: BibTeX ignores case, and dider keys may
+/// be non-ASCII (`MÜLLER20` collides with `müller20`).
+fn fold_key(s: &str) -> String {
+    s.to_lowercase()
+}
+
+/// The empty forms `fix` drops: blank text, an empty brace group stored for
+/// `{{}}`, or two quote characters stored for a quoted empty value.
+pub fn is_empty_value(value: &str) -> bool {
+    matches!(value.trim(), "" | "{}" | "\"\"")
+}
+
 /// Reorders `@string` definitions so each comes after every macro its value
 /// uses (BibTeX reads them top to bottom). The order is otherwise kept.
 /// Returns the names left in place because their dependencies form a cycle.
@@ -74,14 +86,10 @@ pub fn order_crossrefs(db: &mut BibDatabase) -> Vec<String> {
     let mut last_referrer: HashMap<String, usize> = HashMap::new();
     for (i, e) in db.entries.iter().enumerate() {
         if let Some(target) = e.fields.get("crossref") {
-            last_referrer.insert(target.trim().to_ascii_lowercase(), i);
+            last_referrer.insert(fold_key(target.trim()), i);
         }
     }
-    let late = |i: usize, key: &str| {
-        last_referrer
-            .get(&key.to_ascii_lowercase())
-            .is_some_and(|&r| r > i)
-    };
+    let late = |i: usize, key: &str| last_referrer.get(&fold_key(key)).is_some_and(|&r| r > i);
     let (moved, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut db.entries)
         .into_iter()
         .enumerate()
@@ -101,7 +109,7 @@ pub fn short_venues(db: &BibDatabase) -> Vec<(String, String, String)> {
                 continue;
             };
             let letters = value.chars().filter(|c| c.is_alphabetic()).count();
-            if letters <= 1 && !value.trim().is_empty() && !entry.is_macro_reference(field) {
+            if letters <= 1 && !is_empty_value(value) && !entry.is_macro_reference(field) {
                 found.push((
                     entry.key.clone(),
                     field.to_string(),
@@ -115,70 +123,140 @@ pub fn short_venues(db: &BibDatabase) -> Vec<(String, String, String)> {
 
 /// `(entry, target)` for each `crossref` naming an entry not in the file.
 pub fn missing_crossrefs(db: &BibDatabase) -> Vec<(String, String)> {
-    let keys: HashSet<String> = db
-        .entries
-        .iter()
-        .map(|e| e.key.to_ascii_lowercase())
-        .collect();
+    let keys: HashSet<String> = db.entries.iter().map(|e| fold_key(&e.key)).collect();
     db.entries
         .iter()
         .filter_map(|e| {
             let target = e.fields.get("crossref")?.trim();
-            (!keys.contains(&target.to_ascii_lowercase()))
-                .then(|| (e.key.clone(), target.to_string()))
+            (!keys.contains(&fold_key(target))).then(|| (e.key.clone(), target.to_string()))
         })
         .collect()
+}
+
+/// `(entry, target)` for each `xdata` target (an entry may list several,
+/// comma-separated) naming an entry not in the file.
+pub fn missing_xdata_targets(db: &BibDatabase) -> Vec<(String, String)> {
+    let keys: HashSet<String> = db.entries.iter().map(|e| fold_key(&e.key)).collect();
+    let mut found = Vec::new();
+    for e in &db.entries {
+        let Some(value) = e.fields.get("xdata") else {
+            continue;
+        };
+        for part in value.split(',') {
+            let target = part.trim();
+            if !target.is_empty() && !keys.contains(&fold_key(target)) {
+                found.push((e.key.clone(), target.to_string()));
+            }
+        }
+    }
+    found
+}
+
+/// The first entry whose key folds to `target` (BibTeX ignores case).
+fn find_by_folded_key<'a>(db: &'a BibDatabase, target: &str) -> Option<&'a BibEntry> {
+    let folded = fold_key(target.trim());
+    db.entries.iter().find(|e| fold_key(&e.key) == folded)
 }
 
 /// The entry named by `entry`'s `crossref` field, when it is in `db`
 /// (BibTeX ignores case in keys). One level only: BibTeX does not chain
 /// crossrefs, so the parent's own fields are what count.
 pub fn crossref_parent<'a>(db: &'a BibDatabase, entry: &BibEntry) -> Option<&'a BibEntry> {
-    let target = entry.fields.get("crossref")?.trim();
-    db.entries
-        .iter()
-        .find(|e| e.key.eq_ignore_ascii_case(target))
+    find_by_folded_key(db, entry.fields.get("crossref")?)
 }
 
 fn field_present(entry: &BibEntry, name: &str) -> bool {
-    entry.fields.get(name).is_some_and(|v| !v.trim().is_empty())
+    entry.fields.get(name).is_some_and(|v| !is_empty_value(v))
+}
+
+/// Every entry `entry` inherits fields from: its `crossref` parent, then
+/// each entry named by `xdata` (biblatex inherits from both) that is in the
+/// file. Absent targets contribute nothing.
+fn collect_parents<'a>(
+    entry: &BibEntry,
+    find: impl Fn(&str) -> Option<&'a BibEntry>,
+) -> Vec<&'a BibEntry> {
+    let mut parents: Vec<&BibEntry> = Vec::new();
+    let mut add = |target: &str| {
+        if let Some(parent) = find(target)
+            && !parents.iter().any(|p| std::ptr::eq(*p, parent))
+        {
+            parents.push(parent);
+        }
+    };
+    if let Some(target) = entry.fields.get("crossref") {
+        add(target);
+    }
+    if let Some(targets) = entry.fields.get("xdata") {
+        for part in targets.split(',') {
+            add(part);
+        }
+    }
+    parents
+}
+
+/// The inheritance parents of `entry`, found by scanning `db`.
+pub fn inheritance_parents<'a>(db: &'a BibDatabase, entry: &BibEntry) -> Vec<&'a BibEntry> {
+    collect_parents(entry, |target| find_by_folded_key(db, target))
+}
+
+/// First entry per folded key: O(1) parent lookups for whole-file passes,
+/// instead of a linear scan per entry and field.
+pub fn parent_index(db: &BibDatabase) -> HashMap<String, &BibEntry> {
+    let mut index = HashMap::new();
+    for entry in &db.entries {
+        index.entry(fold_key(&entry.key)).or_insert(entry);
+    }
+    index
+}
+
+/// The inheritance parents of `entry`, found through [`parent_index`].
+pub fn inheritance_parents_from<'a>(
+    index: &HashMap<String, &'a BibEntry>,
+    entry: &BibEntry,
+) -> Vec<&'a BibEntry> {
+    collect_parents(entry, |target| index.get(&fold_key(target.trim())).copied())
 }
 
 /// Whether `entry` has a non-empty `name`, counting fields inherited from
-/// its `crossref` parent the way BibTeX does (see
-/// `interchange::bridge`): same-name fields (year, date, editor, publisher,
-/// booktitle, ...), plus the parent's `title` providing a citing entry's
-/// `booktitle`. The parent's `title` never supplies the child's own
-/// `title`. A missing parent inherits nothing.
-pub fn has_field_or_inherited(db: &BibDatabase, entry: &BibEntry, name: &str) -> bool {
+/// `parents` the way BibTeX does (see `interchange::bridge`): same-name
+/// fields (year, date, editor, publisher, booktitle, ...), plus a parent's
+/// `title` providing a citing entry's `booktitle`. The parent's `title`
+/// never supplies the child's own `title`.
+pub fn has_field_or_inherited_from(entry: &BibEntry, parents: &[&BibEntry], name: &str) -> bool {
     if field_present(entry, name) {
         return true;
     }
     if name == "title" {
         return false;
     }
-    let Some(parent) = crossref_parent(db, entry) else {
-        return false;
-    };
-    (name == "booktitle" && field_present(parent, "title")) || field_present(parent, name)
+    parents.iter().any(|parent| {
+        (name == "booktitle" && field_present(parent, "title")) || field_present(parent, name)
+    })
+}
+
+/// Whether `entry` has a non-empty `name`, counting fields inherited from
+/// its `crossref`/`xdata` parents in `db`. A missing parent inherits nothing.
+pub fn has_field_or_inherited(db: &BibDatabase, entry: &BibEntry, name: &str) -> bool {
+    has_field_or_inherited_from(entry, &inheritance_parents(db, entry), name)
 }
 
 /// Groups of keys BibTeX would treat as the same key (it ignores case), in
 /// file order; each group has at least two entries.
 pub fn key_collisions(db: &BibDatabase) -> Vec<Vec<String>> {
-    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    let mut groups: Vec<Vec<String>> = Vec::new();
+    let mut group_of: HashMap<String, usize> = HashMap::new();
     for e in &db.entries {
-        let lower = e.key.to_ascii_lowercase();
-        match groups.iter_mut().find(|(k, _)| *k == lower) {
-            Some((_, keys)) => keys.push(e.key.clone()),
-            None => groups.push((lower, vec![e.key.clone()])),
+        let folded = fold_key(&e.key);
+        match group_of.get(&folded) {
+            Some(&i) => groups[i].push(e.key.clone()),
+            None => {
+                group_of.insert(folded, groups.len());
+                groups.push(vec![e.key.clone()]);
+            }
         }
     }
-    groups
-        .into_iter()
-        .map(|(_, keys)| keys)
-        .filter(|keys| keys.len() > 1)
-        .collect()
+    groups.into_iter().filter(|keys| keys.len() > 1).collect()
 }
 
 /// Byte spans of the words of `s` at brace depth 0, words being separated by
@@ -352,8 +430,7 @@ pub fn drop_empty_fields(db: &mut BibDatabase) -> usize {
     let mut removed = 0;
     for e in &mut db.entries {
         let before = e.fields.len();
-        e.fields
-            .retain(|_, v| !matches!(v.trim(), "" | "{}" | "\"\""));
+        e.fields.retain(|_, v| !is_empty_value(v));
         removed += before - e.fields.len();
     }
     removed

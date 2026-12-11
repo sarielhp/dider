@@ -50,6 +50,9 @@ pub struct LintResult {
 pub struct Linter<'a> {
     bib: &'a BibDatabase,
     shortcuts: Option<&'a ShortcutRegistry>,
+    /// First entry per case-folded key, so inheritance-parent lookups are
+    /// O(1) instead of a linear scan per entry and field.
+    parent_index: std::collections::HashMap<String, &'a BibEntry>,
     errors: Vec<String>,
     warnings: Vec<String>,
     infos: Vec<String>,
@@ -60,6 +63,7 @@ impl<'a> Linter<'a> {
         let mut linter = Self {
             bib,
             shortcuts,
+            parent_index: crate::cleanup::parent_index(bib),
             errors: Vec::new(),
             warnings: Vec::new(),
             infos: Vec::new(),
@@ -148,6 +152,10 @@ impl<'a> Linter<'a> {
             self.warnings
                 .push(format!("[{key}] crossref '{target}' is not in this file"));
         }
+        for (key, target) in cleanup::missing_xdata_targets(self.bib) {
+            self.warnings
+                .push(format!("[{key}] xdata '{target}' is not in this file"));
+        }
         for key in cleanup::order_crossrefs(&mut copy) {
             self.errors.push(format!(
                 "[{key}] crossref target must come after the entries citing it"
@@ -177,7 +185,7 @@ impl<'a> Linter<'a> {
             let mut empty: Vec<&String> = entry
                 .fields
                 .iter()
-                .filter(|(_, v)| matches!(v.trim(), "" | "{}" | "\"\""))
+                .filter(|(_, v)| cleanup::is_empty_value(v))
                 .map(|(k, _)| k)
                 .collect();
             empty.sort();
@@ -188,12 +196,18 @@ impl<'a> Linter<'a> {
     }
 
     fn check_required_fields(&mut self, entry: &BibEntry) {
-        // Fields inherited from a `crossref` parent in this file count as
-        // present: BibTeX/biber fill them in from the parent.
-        let bib = self.bib;
-        let has = |name: &str| crate::cleanup::has_field_or_inherited(bib, entry, name);
+        let entry_type = entry.entry_type.to_ascii_lowercase();
+        // `@xdata` blocks only carry fields for other entries to inherit,
+        // and `@set` only names a set of entries: neither is a cited work.
+        if matches!(entry_type.as_str(), "xdata" | "set") {
+            return;
+        }
+        // Fields inherited from a `crossref`/`xdata` parent in this file
+        // count as present: BibTeX/biber fill them in from the parent.
+        let parents = crate::cleanup::inheritance_parents_from(&self.parent_index, entry);
+        let has = |name: &str| crate::cleanup::has_field_or_inherited_from(entry, &parents, name);
         let has_year = has("year") || has("date");
-        match entry.entry_type.to_ascii_lowercase().as_str() {
+        match entry_type.as_str() {
             "article" => {
                 if !has("journal") && !has("journaltitle") {
                     self.add_error(entry, "Missing journal");
@@ -202,7 +216,8 @@ impl<'a> Linter<'a> {
                     self.add_error(entry, "Missing year");
                 }
             }
-            "inproceedings" => {
+            // `@conference` is biblatex's alias of `@inproceedings`.
+            "inproceedings" | "conference" => {
                 if !has("booktitle") {
                     self.add_error(entry, "Missing booktitle");
                 }
@@ -228,6 +243,7 @@ impl<'a> Linter<'a> {
     /// builtin months, nor the loaded shortcuts registry define will make
     /// BibTeX emit an empty string. Only fields parsed as genuine references
     /// count: a literal `journal = {Algorithmica}` is text, not a macro.
+    /// References inside `@string` concatenations and `@preamble`s count too.
     fn check_undefined_macros(&mut self) {
         let defined: HashSet<String> = self
             .bib
@@ -251,6 +267,32 @@ impl<'a> Linter<'a> {
                         entry,
                         &format!("Undefined @string macro '{}' in field '{}'", ident, field),
                     );
+                }
+            }
+        }
+        // The same holds inside `@string` values and `@preamble`
+        // concatenations: `fix` resolves those references too. Only
+        // concatenations are scanned in `@string` values: a lone stored
+        // word may be a braced literal (`{x}`) whose braces the parser
+        // stripped, indistinguishable from a bare reference.
+        for (name, value) in &self.bib.macros {
+            if !value.contains('#') {
+                continue;
+            }
+            let mut seen = HashSet::new();
+            for ident in crate::models::macro_identifiers_in(value) {
+                if seen.insert(ident.clone()) && !self.is_macro_defined(&ident, &defined) {
+                    self.warnings
+                        .push(format!("@string '{name}' uses undefined macro '{ident}'"));
+                }
+            }
+        }
+        for preamble in &self.bib.preambles {
+            let mut seen = HashSet::new();
+            for ident in crate::models::macro_identifiers_in(preamble) {
+                if seen.insert(ident.clone()) && !self.is_macro_defined(&ident, &defined) {
+                    self.warnings
+                        .push(format!("@preamble uses undefined macro '{ident}'"));
                 }
             }
         }
@@ -305,20 +347,27 @@ impl<'a> Linter<'a> {
     }
 
     /// Counts `$` characters that open or close math; an escaped `\$` is a
-    /// literal dollar sign.
+    /// literal dollar sign. A backslash escapes only the next character, so
+    /// in `\\$x$` the first `$` still opens math.
     fn math_delimiter_count(val: &str) -> usize {
         let mut count = 0;
-        let mut prev = '\0';
+        let mut escaped = false;
         for c in val.chars() {
-            if c == '$' && prev != '\\' {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '$' {
                 count += 1;
             }
-            prev = c;
         }
         count
     }
 
     fn check_pages(&mut self, entry: &BibEntry) {
+        if entry.is_macro_reference("pages") {
+            return;
+        }
         if let Some(val) = entry.fields.get("pages") {
             let pages = val.as_str();
             if PAGES_RE.is_match(pages) {
@@ -334,9 +383,14 @@ impl<'a> Linter<'a> {
     }
 
     fn check_doi_url(&mut self, entry: &BibEntry) {
+        // A macro value is not literal text to validate; an empty DOI is
+        // already reported as an empty field.
+        if entry.is_macro_reference("doi") {
+            return;
+        }
         if let Some(val) = entry.fields.get("doi") {
             let doi = val.as_str();
-            if !DOI_RE.is_match(doi) {
+            if !crate::cleanup::is_empty_value(doi) && !DOI_RE.is_match(doi) {
                 self.add_warning(entry, &format!("Malformed DOI: {}", doi));
             }
         }
@@ -416,368 +470,5 @@ impl<'a> Linter<'a> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn lint_single(entry: BibEntry, shortcuts: Option<&ShortcutRegistry>) -> LintResult {
-        let mut db = BibDatabase::new();
-        db.insert(entry);
-        Linter::lint(&db, shortcuts)
-    }
-
-    #[test]
-    fn test_linter_pages_and_doi_regexes() {
-        let mut entry = BibEntry::new("test_key", "misc");
-        entry.set_field("author", "A");
-        entry.set_field("title", "T");
-        entry.set_field("year", "2000");
-        entry.set_field("pages", "10 - 20");
-        entry.set_field("doi", "10.1000/182");
-
-        let result = lint_single(entry, None);
-        assert_eq!(result.errors.len(), 0);
-        assert_eq!(result.warnings.len(), 1, "{:?}", result.warnings);
-        assert!(result.warnings[0].contains("Single hyphen in pages"));
-    }
-
-    #[test]
-    fn test_escaped_dollar_is_not_a_math_delimiter() {
-        let mut entry = BibEntry::new("k", "misc");
-        entry.set_field("author", "A");
-        entry.set_field("title", r"A \$5 Bargain");
-        entry.set_field("year", "2000");
-        let result = lint_single(entry, None);
-        assert!(result.errors.is_empty(), "{:?}", result.errors);
-
-        let mut bad = BibEntry::new("k2", "misc");
-        bad.set_field("author", "A");
-        bad.set_field("title", "Unclosed $math");
-        bad.set_field("year", "2000");
-        let result = lint_single(bad, None);
-        assert!(result.errors.iter().any(|e| e.contains("Unbalanced math")));
-    }
-
-    #[test]
-    fn test_sici_doi_is_accepted_and_junk_doi_is_flagged() {
-        let mut entry = BibEntry::new("k", "article");
-        entry.set_field("author", "A");
-        entry.set_field("title", "T");
-        entry.set_field("journal", "Journal of Tests");
-        entry.set_field("year", "1998");
-        entry.set_field(
-            "doi",
-            "10.1002/(SICI)1097-0258(19980430)17:8<857::AID-SIM777>3.0.CO;2-E",
-        );
-        let result = lint_single(entry, None);
-        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
-
-        let mut bad = BibEntry::new("k2", "article");
-        bad.set_field("author", "A");
-        bad.set_field("title", "T");
-        bad.set_field("journal", "Journal of Tests");
-        bad.set_field("year", "1998");
-        bad.set_field("doi", "10.1000/has space");
-        let result = lint_single(bad, None);
-        assert!(result.warnings.iter().any(|w| w.contains("Malformed DOI")));
-    }
-
-    #[test]
-    fn test_undefined_macro_and_missing_author_title_are_reported() {
-        let mut db = BibDatabase::new();
-        let mut entry = BibEntry::new("k", "article");
-        entry.set_macro_field("journal", "NOWHERE");
-        entry.set_field("month", "jul");
-        entry.set_field("year", "2000");
-        db.insert(entry);
-        let result = Linter::lint(&db, None);
-        assert!(
-            result
-                .warnings
-                .iter()
-                .any(|w| w.contains("Undefined @string macro 'NOWHERE'") && w.contains("[k]")),
-            "{:?}",
-            result.warnings
-        );
-        assert!(result.warnings.iter().any(|w| w == "[k] Missing author"));
-        assert!(result.warnings.iter().any(|w| w == "[k] Missing title"));
-        assert!(!result.warnings.iter().any(|w| w.contains("'jul'")));
-
-        // Defined locally or via the shortcuts registry: no warning.
-        db.macros
-            .push(("nowhere".to_string(), "Nowhere J.".to_string()));
-        let result = Linter::lint(&db, None);
-        assert!(!result.warnings.iter().any(|w| w.contains("Undefined")));
-
-        let mut db2 = BibDatabase::new();
-        let mut e2 = BibEntry::new("k2", "article");
-        e2.set_macro_field("journal", "IPL");
-        e2.set_field("author", "A");
-        e2.set_field("title", "T");
-        e2.set_field("year", "2000");
-        db2.insert(e2);
-        let mut shortcuts = ShortcutRegistry::default();
-        shortcuts.parse_content(r#"@string{IPL = "Inform. Process. Lett."}"#);
-        let result = Linter::lint(&db2, Some(&shortcuts));
-        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
-        let result = Linter::lint(&db2, None);
-        assert!(result.warnings.iter().any(|w| w.contains("'IPL'")));
-    }
-
-    #[test]
-    fn test_venue_literal_with_known_shortcut_is_reported() {
-        let mut shortcuts = ShortcutRegistry::default();
-        shortcuts.parse_content(r#"@string{DCG = "Discrete & Computational Geometry"}"#);
-        let mut entry = BibEntry::new("k", "article");
-        entry.set_field("author", "A");
-        entry.set_field("title", "T");
-        entry.set_field("year", "2000");
-        entry.set_field("journal", "Discrete & Computational Geometry");
-        let result = lint_single(entry.clone(), Some(&shortcuts));
-        assert!(
-            result
-                .warnings
-                .iter()
-                .any(|w| w.contains("should use the @string macro DCG")),
-            "{:?}",
-            result.warnings
-        );
-        entry.set_macro_field("journal", "DCG");
-        let result = lint_single(entry, Some(&shortcuts));
-        assert!(result.warnings.is_empty(), "{:?}", result.warnings);
-    }
-
-    #[test]
-    fn test_padded_macro_redefinition_is_reported_as_conflicting() {
-        // Padding is significant (macros are concatenated and BibTeX uses
-        // the last definition), so these are real conflicts.
-        let mut db = BibDatabase::new();
-        // Parser-stored padded forms, plus braced/quoted manual forms.
-        db.macros
-            .push(("SOCG".into(), "Proc. Annu. Sympos. Comput. Geom. ".into()));
-        db.macros
-            .push(("socg".into(), "{Proc. Annu. Sympos. Comput. Geom.}".into()));
-        db.macros.push(("X".into(), " Foo ".into()));
-        db.macros.push(("X".into(), "\"Foo\"".into()));
-        // Delimiter-only differences still canonicalize and are no conflict.
-        db.macros
-            .push(("DCG".into(), "{Discrete Comput. Geom.}".into()));
-        db.macros
-            .push(("DCG".into(), "\"Discrete Comput. Geom.\"".into()));
-        let mut entry = BibEntry::new("k", "article");
-        entry.set_field("author", "A");
-        entry.set_field("title", "T");
-        entry.set_field("journal", "Some Journal");
-        entry.set_field("year", "2000");
-        db.insert(entry);
-
-        let result = Linter::lint(&db, None);
-        for name in ["SOCG", "X"] {
-            assert!(
-                result.warnings.iter().any(|w| {
-                    w.contains(&format!(
-                        "@string '{name}' is defined more than once with different values"
-                    ))
-                }),
-                "{:?}",
-                result.warnings
-            );
-        }
-        assert!(
-            !result
-                .warnings
-                .iter()
-                .any(|w| w.contains("@string 'DCG' is defined more than once")),
-            "{:?}",
-            result.warnings
-        );
-    }
-
-    #[test]
-    fn test_cleanup_findings_match_what_fix_would_do() {
-        let mut db = BibDatabase::new();
-        db.macros.push(("SOCG91".into(), "\"7th \" # SOCG".into()));
-        db.macros
-            .push(("SOCG".into(), "{Sympos. Comput. Geom.}".into()));
-        let mut proc_entry = BibEntry::new("proc", "proceedings");
-        proc_entry.set_field("title", "P");
-        db.insert(proc_entry);
-        for key in ["a", "A"] {
-            let mut e = BibEntry::new(key, "inproceedings");
-            e.set_field("author", "Ann Smith");
-            e.set_field("title", "Foo");
-            e.set_field("year", "2020");
-            e.set_field("crossref", "proc");
-            e.set_field("note", "");
-            db.insert(e);
-        }
-        let result = Linter::lint(&db, None);
-        let has = |list: &[String], text: &str| list.iter().any(|m| m.contains(text));
-        assert!(
-            has(&result.errors, "case is ignored): a, A"),
-            "{:?}",
-            result.errors
-        );
-        assert!(has(&result.errors, "defined after them: SOCG91"));
-        assert!(has(
-            &result.errors,
-            "[proc] crossref target must come after"
-        ));
-        assert!(has(
-            &result.warnings,
-            "[A] duplicate of [a] (identical entry)"
-        ));
-        assert!(has(&result.warnings, "[a] Empty field 'note'"));
-
-        let mut e = BibEntry::new("u", "article");
-        e.set_field("author", "Paul Erdős");
-        e.set_field("title", "Gr{\\\"o}bner \\v{C}ech 张");
-        db.insert(e);
-        let result = Linter::lint(&db, None);
-        assert!(
-            has(
-                &result.warnings,
-                "[u] Unicode, or accents or math not in braces, in author, title"
-            ),
-            "{:?}",
-            result.warnings
-        );
-        assert!(has(&result.warnings, "[u] title: no LaTeX form for '张'"));
-
-        let mut e = BibEntry::new("m", "article");
-        e.set_field("title", "On $a$$b$");
-        db.insert(e);
-        let result = Linter::lint(&db, None);
-        assert!(has(&result.warnings, "[m] title: '$$' starts display math"));
-        let mut e = BibEntry::new("hp", "article");
-        e.set_field("author", "Sariel Har-Peled");
-        db.insert(e);
-        let result = Linter::lint(&db, None);
-        assert!(has(
-            &result.warnings,
-            "[hp] hyphenated surname should be braced as Har{-}Peled"
-        ));
-
-        let mut e = BibEntry::new("t", "article");
-        e.set_field("title", "The PTAS for {Voronoi} Cells and Voronoi Diagrams");
-        db.insert(e);
-        let result = Linter::lint(&db, None);
-        assert!(
-            has(
-                &result.warnings,
-                "[t] title: 'bibfile fix' would brace PTAS, Voronoi so styles"
-            ),
-            "{:?}",
-            result.warnings
-        );
-    }
-
-    #[test]
-    fn test_crossref_parent_supplies_booktitle_and_year() {
-        let mut db = BibDatabase::new();
-        let mut entry = BibEntry::new("paper", "inproceedings");
-        entry.set_field("author", "Ann Author");
-        entry.set_field("title", "Beta Methods");
-        entry.set_field("crossref", "Proc");
-        db.insert(entry);
-        // No title of its own: the parent's title becomes its booktitle,
-        // never its title, so the missing-title warning remains.
-        let mut untitled = BibEntry::new("untitled", "inproceedings");
-        untitled.set_field("author", "Ann Author");
-        untitled.set_field("crossref", "proc");
-        db.insert(untitled);
-        let mut proc_entry = BibEntry::new("proc", "proceedings");
-        proc_entry.set_field("title", "Proceedings of the Conference");
-        proc_entry.set_field("editor", "Carl Editor");
-        proc_entry.set_field("year", "2020");
-        proc_entry.set_field("publisher", "Pub");
-        db.insert(proc_entry);
-
-        let result = Linter::lint(&db, None);
-        assert!(result.errors.is_empty(), "{:?}", result.errors);
-        assert!(
-            !result
-                .warnings
-                .iter()
-                .any(|w| w.contains("is not in this file")),
-            "{:?}",
-            result.warnings
-        );
-        assert!(
-            result
-                .warnings
-                .iter()
-                .any(|w| w == "[untitled] Missing title"),
-            "{:?}",
-            result.warnings
-        );
-    }
-
-    #[test]
-    fn test_missing_crossref_target_keeps_missing_field_errors() {
-        let mut db = BibDatabase::new();
-        let mut entry = BibEntry::new("paper", "inproceedings");
-        entry.set_field("author", "Ann Author");
-        entry.set_field("title", "Beta Methods");
-        entry.set_field("crossref", "nowhere");
-        db.insert(entry);
-
-        let result = Linter::lint(&db, None);
-        assert!(
-            result
-                .errors
-                .iter()
-                .any(|e| e == "[paper] Missing booktitle"),
-            "{:?}",
-            result.errors
-        );
-        assert!(
-            result.errors.iter().any(|e| e == "[paper] Missing year"),
-            "{:?}",
-            result.errors
-        );
-        assert!(
-            result
-                .warnings
-                .iter()
-                .any(|w| w == "[paper] crossref 'nowhere' is not in this file"),
-            "{:?}",
-            result.warnings
-        );
-    }
-
-    #[test]
-    fn test_crossref_inheritance_stops_at_one_level() {
-        // `grand` supplies title and year, but only to `mid`, which has
-        // neither of its own; BibTeX does not chain, so `paper` still misses
-        // the booktitle and year it would inherit from `mid`.
-        let mut db = BibDatabase::new();
-        let mut entry = BibEntry::new("paper", "inproceedings");
-        entry.set_field("author", "Ann Author");
-        entry.set_field("title", "Beta Methods");
-        entry.set_field("crossref", "mid");
-        db.insert(entry);
-        let mut mid = BibEntry::new("mid", "proceedings");
-        mid.set_field("editor", "Carl Editor");
-        mid.set_field("crossref", "grand");
-        db.insert(mid);
-        let mut grand = BibEntry::new("grand", "proceedings");
-        grand.set_field("title", "Proceedings of the Conference");
-        grand.set_field("year", "2020");
-        db.insert(grand);
-
-        let result = Linter::lint(&db, None);
-        assert!(
-            result
-                .errors
-                .iter()
-                .any(|e| e == "[paper] Missing booktitle"),
-            "{:?}",
-            result.errors
-        );
-        assert!(
-            result.errors.iter().any(|e| e == "[paper] Missing year"),
-            "{:?}",
-            result.errors
-        );
-    }
-}
+#[path = "linter_tests.rs"]
+mod tests;

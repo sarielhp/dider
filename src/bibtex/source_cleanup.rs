@@ -431,7 +431,20 @@ fn piece_end(bytes: &[u8], i: usize) -> Option<usize> {
 }
 
 fn normalized_value(value: &str) -> String {
-    value.split_whitespace().collect::<Vec<_>>().join(" ")
+    // Whitespace runs are formatting, including just inside the delimiters:
+    // `{T }` and `{T}` are the same value repeated, not two different ones.
+    let mut normalized = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    loop {
+        let tightened = normalized
+            .replace("{ ", "{")
+            .replace(" }", "}")
+            .replace("\" ", "\"")
+            .replace(" \"", "\"");
+        if tightened == normalized {
+            return normalized;
+        }
+        normalized = tightened;
+    }
 }
 
 /// Writes the entry starting at `at`, with its comments and repeated fields

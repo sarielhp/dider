@@ -28,7 +28,25 @@ pub fn run(args: &LintArgs) -> anyhow::Result<()> {
 
     let content = std::fs::read_to_string(path)
         .map_err(|e| anyhow::anyhow!("failed to read '{}': {e}", path.display()))?;
-    let results = lint_content(&content, file_path)?;
+    let results = match lint_content(&content, file_path) {
+        Ok(results) => results,
+        // --json promises one JSON document on stdout even when the file
+        // cannot be parsed; the parse error still fails the command.
+        Err(e) if args.json => {
+            let results = crate::linter::LintResult {
+                errors: vec![e.to_string()],
+                warnings: Vec::new(),
+                infos: Vec::new(),
+            };
+            crate::ui::print_json(&LintJson {
+                file: file_path,
+                ok: false,
+                results: &results,
+            })?;
+            return Err(e);
+        }
+        Err(e) => return Err(e),
+    };
     if args.json {
         return report_lint_json(file_path, &results);
     }
@@ -151,6 +169,41 @@ mod tests {
             err.contains("file not found: /nonexistent/nope.bib"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn test_lint_warnings_only_is_ok() {
+        // Warnings alone exit 0, in text and JSON mode (documented).
+        let dir = tempfile::tempdir().unwrap();
+        let bib = dir.path().join("warn.bib");
+        std::fs::write(
+            &bib,
+            "@article{k, author={A}, title={T}, journal={Journal of Tests}, year={2020}, pages={10-20}}\n",
+        )
+        .unwrap();
+        let path = bib.to_str().unwrap();
+        for json in [false, true] {
+            run(&lint_args(path, json)).expect("warnings alone must not fail");
+        }
+    }
+
+    #[test]
+    fn test_lint_parse_error_keeps_original_message() {
+        // An unparseable file fails in both modes; --json additionally
+        // prints the JSON document (stdout itself is not capturable here,
+        // but the original parse error, not a lint count, is reported).
+        let dir = tempfile::tempdir().unwrap();
+        let bib = dir.path().join("paren.bib");
+        std::fs::write(
+            &bib,
+            "@article(k, author={A}, title={T}, journal={JOT}, year={2020})\n",
+        )
+        .unwrap();
+        let path = bib.to_str().unwrap();
+        for json in [false, true] {
+            let err = run(&lint_args(path, json)).unwrap_err().to_string();
+            assert!(err.contains("legacy delimiter"), "json={json}: {err}");
+        }
     }
 
     #[test]
