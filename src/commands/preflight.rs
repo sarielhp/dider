@@ -65,9 +65,22 @@ pub(crate) enum AuditOutcome {
     Skipped(String),
     Done {
         items: Vec<AuditedItem>,
+        /// Verified entries whose declared DOI belongs to another record.
+        wrong_dois: Vec<WrongDoi>,
         notes: Vec<String>,
     },
 }
+
+/// A verified entry whose declared DOI (or DOI link) the registries replace.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct WrongDoi {
+    pub key: String,
+    pub declared: String,
+    pub registered: String,
+}
+
+/// Longest key list printed in one report line before it is shortened.
+const MAX_LISTED_KEYS: usize = 20;
 
 /// Everything one preflight run found.
 #[derive(Debug)]
@@ -95,14 +108,15 @@ pub async fn run(args: PreflightArgs) -> anyhow::Result<()> {
     }
     let explicit_bib = args.bib.is_some();
     let bib_path = check_citations::resolve_bib_path(args.bib)?;
+    let documents = LatexParser::extract_document_files(tex_path)?;
     let output = args.output.map(PathBuf::from);
     if let Some(out) = &output {
-        guard_output(out, tex_path, Path::new(&bib_path))?;
+        guard_output(out, &documents, Path::new(&bib_path))?;
     }
 
     let source = crate::parser::load_bib_file(&bib_path)
         .map_err(|e| anyhow::anyhow!("Failed to parse bib file: {:#}", e))?;
-    let tex_files = LatexParser::extract_document_files(tex_path)?.len();
+    let tex_files = documents.len();
     let cited = LatexParser::extract_keys(tex_path)?;
 
     let citations = check(cited, &source, explicit_bib);
@@ -113,7 +127,8 @@ pub async fn run(args: PreflightArgs) -> anyhow::Result<()> {
     );
     let lint = lint_extracted(&extracted, &lint_name)?;
     let destination = write_output(output.as_deref(), &extracted)?;
-    let audit = match audit_skip_reason(args.no_audit, extracted.entries.len()) {
+    let policy = crate::transport::current_policy();
+    let audit = match audit_skip_reason(args.no_audit, &policy, extracted.entries.len()) {
         Some(reason) => AuditOutcome::Skipped(reason),
         None => run_registry_audit(&extracted).await,
     };
@@ -177,16 +192,21 @@ pub(crate) fn lint_extracted(db: &BibDatabase, name: &str) -> anyhow::Result<Lin
     lint::lint_content(&crate::formatter::format_bibliography(db), name)
 }
 
-/// Refuses an `-o` target that would overwrite the document, the
-/// bibliography being read, or a configured protected bibliography.
-pub(crate) fn guard_output(out: &Path, tex: &Path, bib: &Path) -> anyhow::Result<()> {
+/// Refuses an `-o` target that would overwrite one of the document's files
+/// (`documents`: the root `.tex` and every file it inputs), the bibliography
+/// being read, or a configured protected bibliography.
+pub(crate) fn guard_output(out: &Path, documents: &[PathBuf], bib: &Path) -> anyhow::Result<()> {
     if extract::is_target_main_bib(out)? {
         anyhow::bail!(
             "Refusing to overwrite the configured main bibliography: {}",
             out.display()
         );
     }
-    for (input, what) in [(tex, "LaTeX document"), (bib, "source bibliography")] {
+    let inputs = documents
+        .iter()
+        .map(|d| (d.as_path(), "LaTeX file"))
+        .chain([(bib, "source bibliography")]);
+    for (input, what) in inputs {
         if same_file(out, input) {
             anyhow::bail!(
                 "Refusing to overwrite the {what} {} with -o; choose another file",
@@ -222,10 +242,14 @@ fn write_output(out: Option<&Path>, db: &BibDatabase) -> anyhow::Result<String> 
 }
 
 /// Why the registry audit does not run, if it does not.
-pub(crate) fn audit_skip_reason(no_audit: bool, entries: usize) -> Option<String> {
+pub(crate) fn audit_skip_reason(
+    no_audit: bool,
+    policy: &crate::transport::RequestPolicy,
+    entries: usize,
+) -> Option<String> {
     if no_audit {
         Some("skipped (--no-audit)".to_string())
-    } else if !crate::transport::current_policy().can_request_online() {
+    } else if !policy.can_request_online() {
         Some("skipped (network requests disabled)".to_string())
     } else if entries == 0 {
         Some("skipped (no entries to verify)".to_string())
@@ -256,6 +280,40 @@ pub(crate) async fn audit_entries(
             Ok(items) => items,
             Err(e) => return AuditOutcome::Skipped(format!("not completed ({e:#})")),
         };
+    let wrong_dois = entries
+        .iter()
+        .zip(&items)
+        .filter_map(|(declared, item)| wrong_doi(declared, item))
+        .collect();
+    let notes = audit_notes(&items);
+    AuditOutcome::Done {
+        items,
+        wrong_dois,
+        notes,
+    }
+}
+
+/// The DOI correction `dider audit` would make to a verified entry: the
+/// audit moves a declared DOI (or DOI link) that belongs to another record
+/// into `doi_wrong` and puts the registered DOI in `doi`.
+fn wrong_doi(declared: &crate::models::BibEntry, item: &AuditedItem) -> Option<WrongDoi> {
+    if !matches!(item.status, AuditStatus::Verified { .. }) {
+        return None;
+    }
+    let wrong = item.entry.fields.get("doi_wrong")?;
+    let registered = item.entry.fields.get("doi")?;
+    let fresh = declared.fields.get("doi_wrong") != Some(wrong);
+    let differs = !crate::matcher::Matcher::clean_doi(wrong)
+        .eq_ignore_ascii_case(&crate::matcher::Matcher::clean_doi(registered));
+    (fresh && differs).then(|| WrongDoi {
+        key: item.entry.key.clone(),
+        declared: wrong.clone(),
+        registered: registered.clone(),
+    })
+}
+
+/// Notes on a degraded or inconclusive audit.
+fn audit_notes(items: &[AuditedItem]) -> Vec<String> {
     let mut notes = Vec::new();
     if crate::config::is_nocfg() {
         notes.push("--nocfg: AI verification and local DBLP not used".to_string());
@@ -271,7 +329,31 @@ pub(crate) async fn audit_entries(
             "doi.org unreachable for {unreachable} entr(ies) (offline, timeout, or rate limited); re-run online"
         ));
     }
-    AuditOutcome::Done { items, notes }
+    let all_unverified = !items.is_empty()
+        && items
+            .iter()
+            .all(|i| matches!(i.status, AuditStatus::Unverified { .. }));
+    if all_unverified {
+        notes.push(
+            "no entry could be verified: the audit is inconclusive (registries unreachable or offline?)"
+                .to_string(),
+        );
+    }
+    notes
+}
+
+/// `keys` joined with ", ", shortened to [`MAX_LISTED_KEYS`] names.
+fn list_keys<S: AsRef<str>>(keys: &[S]) -> String {
+    let shown: Vec<&str> = keys
+        .iter()
+        .take(MAX_LISTED_KEYS)
+        .map(AsRef::as_ref)
+        .collect();
+    let mut out = shown.join(", ");
+    if keys.len() > MAX_LISTED_KEYS {
+        out.push_str(&format!(", ... ({} more)", keys.len() - MAX_LISTED_KEYS));
+    }
+    out
 }
 
 impl Report {
@@ -287,11 +369,18 @@ impl Report {
         if !self.lint.errors.is_empty() {
             out.push(format!("{} lint error(s)", self.lint.errors.len()));
         }
-        let flagged = self.hallucinations().count();
+        let flagged = self.hallucinations().count() + self.wrong_dois().len();
         if flagged > 0 {
             out.push(format!("{flagged} audit finding(s)"));
         }
         out
+    }
+
+    fn wrong_dois(&self) -> &[WrongDoi] {
+        match &self.audit {
+            AuditOutcome::Done { wrong_dois, .. } => wrong_dois,
+            AuditOutcome::Skipped(_) => &[],
+        }
     }
 
     fn hallucinations(&self) -> impl Iterator<Item = (&str, &HallucinationReason)> {
@@ -338,7 +427,7 @@ impl Report {
             Some(unused) if !unused.is_empty() => out.push_str(&format!(
                 "  [WARN]  {} unused entr(ies): {}\n",
                 unused.len(),
-                unused.join(", ")
+                list_keys(unused)
             )),
             Some(_) => out.push_str("  no unused entries\n"),
             None => out.push_str("  unused entries not reported for main_bib (pass -b)\n"),
@@ -377,14 +466,14 @@ impl Report {
                 out.push_str(&format!("  {reason}\n"));
                 return;
             }
-            AuditOutcome::Done { items, notes } => (items, notes),
+            AuditOutcome::Done { items, notes, .. } => (items, notes),
         };
         let unverified: Vec<&str> = items
             .iter()
             .filter(|i| matches!(i.status, AuditStatus::Unverified { .. }))
             .map(|i| i.entry.key.as_str())
             .collect();
-        let flagged = self.hallucinations().count();
+        let flagged = self.hallucinations().count() + self.wrong_dois().len();
         out.push_str(&format!(
             "  {} verified, {} unverified, {} flagged\n",
             items.len() - unverified.len() - flagged,
@@ -394,10 +483,16 @@ impl Report {
         for (key, reason) in self.hallucinations() {
             out.push_str(&format!("  [ERROR] [{key}] {}\n", describe_finding(reason)));
         }
+        for w in self.wrong_dois() {
+            out.push_str(&format!(
+                "  [ERROR] [{}] DOI {} belongs to another record; the registries give {}\n",
+                w.key, w.declared, w.registered
+            ));
+        }
         if !unverified.is_empty() {
             out.push_str(&format!(
                 "  [WARN]  unverified: {}\n",
-                unverified.join(", ")
+                list_keys(&unverified)
             ));
         }
         for note in notes {

@@ -535,7 +535,7 @@ dider latex preflight paper.tex -b refs.bib -o submit.bib
 dider latex preflight paper.tex -b refs.bib --no-audit
 ```
 
-The report ends with `Result: PASS` or `Result: FAIL (...)`. The exit status is non-zero on FAIL, which happens on missing citations, lint errors, or audit findings (a DOI that does not resolve, or an identifier that resolves to a different work). Unused entries, lint warnings, and unverified entries are reported but do not fail the check.
+The report ends with `Result: PASS` or `Result: FAIL (...)`. The exit status is non-zero on FAIL, which happens on missing citations, lint errors, or audit findings (a DOI that does not resolve, a DOI that belongs to another record, or an identifier that resolves to a different work). Unused entries, lint warnings, and unverified entries are reported but do not fail the check.
 
 `preflight` never modifies the `.tex` files or the bibliography it reads. The extracted `.bib` is written only with `-o`: an existing non-empty file is first backed up to `<file>.bak`, and `-o` naming the document, the bibliography being read, or a configured main bibliography is refused. A document with an embedded `\begin{thebibliography}` must first be converted with `dider latex extract`.
 

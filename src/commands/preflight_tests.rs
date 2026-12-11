@@ -154,7 +154,8 @@ async fn test_preflight_refuses_to_overwrite_inputs() {
     let _lock = TEST_ENV_MUTEX.lock().await;
     let paper = write_paper(None);
     let before = snapshot(&paper);
-    for target in [paper.bib.clone(), paper.tex.clone()] {
+    let input = paper.dir.path().join("sec/intro.tex");
+    for target in [paper.bib.clone(), paper.tex.clone(), input] {
         let err = run(args(&paper, Some(&target)))
             .await
             .unwrap_err()
@@ -327,14 +328,118 @@ fn test_report_sections_and_failure_reasons() {
 
 #[test]
 fn test_audit_skip_reasons() {
+    use crate::transport::RequestPolicy;
+    let online = RequestPolicy::offline().with_offline(false);
     assert_eq!(
-        audit_skip_reason(true, 3).as_deref(),
+        audit_skip_reason(true, &online, 3).as_deref(),
         Some("skipped (--no-audit)")
     );
     assert_eq!(
-        audit_skip_reason(false, 0).as_deref(),
+        audit_skip_reason(false, &RequestPolicy::offline(), 3).as_deref(),
+        Some("skipped (network requests disabled)")
+    );
+    assert_eq!(
+        audit_skip_reason(false, &RequestPolicy::cache_only(), 3).as_deref(),
+        Some("skipped (network requests disabled)")
+    );
+    assert_eq!(
+        audit_skip_reason(false, &online, 0).as_deref(),
         Some("skipped (no entries to verify)")
     );
+    assert_eq!(audit_skip_reason(false, &online, 3), None);
+}
+
+fn verified_item(entry: BibEntry, fixed_doi: Option<&str>) -> AuditedItem {
+    AuditedItem {
+        entry,
+        status: AuditStatus::Verified {
+            source: "crossref".to_string(),
+            resolved_title: "Alpha Results".to_string(),
+            fixed_doi: fixed_doi.map(str::to_string),
+        },
+        banner: None,
+    }
+}
+
+#[test]
+fn test_wrong_doi_of_verified_entry_fails_preflight() {
+    let declared = entry_with_doi("alpha");
+    let mut corrected = declared.clone();
+    corrected
+        .fields
+        .insert("doi_wrong".to_string(), DEAD_DOI.to_string());
+    corrected
+        .fields
+        .insert("doi".to_string(), "10.5555/real.record".to_string());
+    let found = wrong_doi(
+        &declared,
+        &verified_item(corrected, Some("10.5555/real.record")),
+    );
+    assert_eq!(
+        found,
+        Some(WrongDoi {
+            key: "alpha".to_string(),
+            declared: DEAD_DOI.to_string(),
+            registered: "10.5555/real.record".to_string(),
+        })
+    );
+
+    // A doi_wrong recorded by an earlier `dider audit` run is not a new finding.
+    let mut audited_before = declared.clone();
+    audited_before
+        .fields
+        .insert("doi_wrong".to_string(), "10.1/old".to_string());
+    assert_eq!(
+        wrong_doi(
+            &audited_before,
+            &verified_item(audited_before.clone(), None)
+        ),
+        None
+    );
+
+    let report = report_with(AuditOutcome::Done {
+        items: vec![verified_item(declared, None)],
+        wrong_dois: found.into_iter().collect(),
+        notes: Vec::new(),
+    });
+    let text = report.render();
+    assert!(
+        text.contains(&format!(
+            "[ERROR] [alpha] DOI {DEAD_DOI} belongs to another record"
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains("0 verified, 0 unverified, 1 flagged"),
+        "{text}"
+    );
+    assert_eq!(report.failures(), ["1 audit finding(s)"]);
+}
+
+#[tokio::test]
+async fn test_audit_without_any_verification_is_noted_inconclusive() {
+    let mut entry = entry_with_doi("nodoi24");
+    entry.fields.remove("doi");
+    let outcome = audit_entries(
+        &[entry],
+        unreachable_client(),
+        no_registries(),
+        &DoiCache::new(),
+    )
+    .await;
+    let report = report_with(outcome);
+    let text = report.render();
+    assert!(text.contains("Note: no entry could be verified"), "{text}");
+    assert!(text.trim_end().ends_with("Result: PASS"), "{text}");
+}
+
+#[test]
+fn test_long_key_lists_are_shortened() {
+    let keys: Vec<String> = (0..25).map(|i| format!("k{i}")).collect();
+    let listed = list_keys(&keys);
+    assert!(listed.starts_with("k0, k1, "), "{listed}");
+    assert!(listed.ends_with("k19, ... (5 more)"), "{listed}");
+    assert_eq!(list_keys(&keys[..2]), "k0, k1");
 }
 
 #[tokio::test]
