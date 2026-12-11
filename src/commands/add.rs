@@ -116,6 +116,11 @@ fn validate_target_and_load_main(
 
     let main_bib_path_str = Config::get("main_bib").unwrap_or_default();
     if main_bib_path_str.is_empty() {
+        if crate::config::is_nocfg() {
+            anyhow::bail!(
+                "--nocfg ignores main_bib; importing by key needs a source bibliography, so remove --nocfg."
+            );
+        }
         eprintln!("{}", crate::ui::hint("Run 'dider config set main <path>'."));
         anyhow::bail!("main_bib not configured.");
     }
@@ -283,7 +288,9 @@ pub(crate) fn append_target(target_file: Option<&str>) -> String {
 
 /// Explains on stderr why entries are printed instead of written.
 pub(crate) fn warn_stdout_fallback() {
-    if !Config::exists() {
+    if crate::config::is_nocfg() {
+        eprintln!("{}", crate::ui::hint("--nocfg ignores main_bib."));
+    } else if !Config::exists() && Config::find_local_config_file().is_none() {
         eprintln!(
             "{}",
             crate::ui::hint("Configuration file does not exist. Run \"dider config init\".")

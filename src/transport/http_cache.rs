@@ -9,7 +9,7 @@ pub fn resolve_cache_path() -> PathBuf {
     if let Ok(env_path) = std::env::var("DIDER_CACHE_PATH") {
         let trimmed = env_path.trim();
         if !trimmed.is_empty() {
-            return PathBuf::from(trimmed);
+            return PathBuf::from(crate::config::expand_tilde(trimmed));
         }
     }
     // Unit tests must never write into the user's real cache directory.
@@ -444,6 +444,35 @@ mod tests {
             crate::config::TestEnvGuard::set("DIDER_CACHE_PATH", "/tmp/custom_cache.db");
         let resolved = resolve_cache_path();
         assert_eq!(resolved, PathBuf::from("/tmp/custom_cache.db"));
+    }
+
+    #[test]
+    fn test_resolve_cache_path_env_trim_tilde_spaces_unicode_and_empty() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
+        // Surrounding whitespace is trimmed; inner spaces/unicode kept.
+        {
+            let _env = crate::config::TestEnvGuard::set(
+                "DIDER_CACHE_PATH",
+                "  /tmp/my cache ünï/query_cache.db  ",
+            );
+            assert_eq!(
+                resolve_cache_path(),
+                PathBuf::from("/tmp/my cache ünï/query_cache.db")
+            );
+        }
+        // A leading ~/ expands even when the shell did not.
+        {
+            let _env = crate::config::TestEnvGuard::set("DIDER_CACHE_PATH", "~/papers/cache.db");
+            assert_eq!(
+                resolve_cache_path(),
+                dirs::home_dir().unwrap().join("papers/cache.db")
+            );
+        }
+        // Empty/whitespace-only means unset: tests fall back to memory.
+        for value in ["", "   "] {
+            let _env = crate::config::TestEnvGuard::set("DIDER_CACHE_PATH", value);
+            assert_eq!(resolve_cache_path(), PathBuf::from(":memory:"), "{value:?}");
+        }
     }
 
     #[test]

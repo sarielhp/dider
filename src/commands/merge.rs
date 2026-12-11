@@ -89,11 +89,18 @@ fn resolve_merge_target(target: Option<String>, file_flag: Option<&str>) -> anyh
         return Ok(f.to_string());
     }
 
-    if !Config::exists() {
-        anyhow::bail!("Configuration file does not exist. Run \"dider config init\".");
-    }
+    // The effective main_bib first: a project-local config is a valid
+    // source even when no global file exists.
     let p = Config::get("main_bib").unwrap_or_default();
     if p.is_empty() {
+        if crate::config::is_nocfg() {
+            anyhow::bail!(
+                "--nocfg ignores main_bib; pass the target bibliography as an argument or with -f <file>."
+            );
+        }
+        if !Config::exists() && Config::find_local_config_file().is_none() {
+            anyhow::bail!("Configuration file does not exist. Run \"dider config init\".");
+        }
         eprintln!(
             "{}",
             crate::ui::hint("Run \"dider config set main <path>\" or specify target bibliography.")
@@ -115,6 +122,67 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("Usage: dider bibfile merge"), "{err}");
+    }
+
+    /// Restores the process working directory on drop (under `TEST_ENV_MUTEX`).
+    struct CwdGuard(std::path::PathBuf);
+
+    impl CwdGuard {
+        fn enter(dir: &std::path::Path) -> Self {
+            let original = std::env::current_dir().unwrap();
+            std::env::set_current_dir(dir).unwrap();
+            Self(original)
+        }
+    }
+
+    impl Drop for CwdGuard {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.0);
+        }
+    }
+
+    #[test]
+    fn test_resolve_merge_target_nocfg_says_so_and_explicit_wins() {
+        let _lock = crate::config::TEST_ENV_MUTEX.blocking_lock();
+        let global = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", global.path());
+        let _cwd = CwdGuard::enter(work.path());
+        let _nocfg = crate::config::TestNocfgGuard::set(true);
+
+        let err = resolve_merge_target(None, None).unwrap_err().to_string();
+        assert!(err.contains("--nocfg ignores main_bib"), "{err}");
+        assert!(err.contains("-f <file>"), "{err}");
+        assert!(!err.contains("config init"), "{err}");
+        assert_eq!(
+            resolve_merge_target(Some("explicit.bib".to_string()), None).unwrap(),
+            "explicit.bib"
+        );
+        assert_eq!(
+            resolve_merge_target(None, Some("flag.bib")).unwrap(),
+            "flag.bib"
+        );
+    }
+
+    #[test]
+    fn test_resolve_merge_target_uses_local_main_without_global_file() {
+        let _lock = crate::config::TEST_ENV_MUTEX.blocking_lock();
+        let _nocfg = crate::config::TestNocfgGuard::set(false);
+        let global = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", global.path());
+        let _cwd = CwdGuard::enter(project.path());
+        assert!(!Config::exists());
+        std::fs::create_dir_all(project.path().join(".config/dider")).unwrap();
+        std::fs::write(
+            project.path().join(".config/dider/config.json"),
+            "{\"main_bib\":\"refs.bib\"}",
+        )
+        .unwrap();
+        assert_eq!(
+            resolve_merge_target(None, None).unwrap(),
+            project.path().join("refs.bib").to_string_lossy()
+        );
     }
 
     #[tokio::test]

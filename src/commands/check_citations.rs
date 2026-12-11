@@ -154,11 +154,13 @@ pub(crate) fn resolve_bib_path_with(
     if crate::config::is_nocfg() {
         anyhow::bail!("--nocfg ignores main_bib; pass the bibliography with --bib.");
     }
-    if !Config::exists() {
-        anyhow::bail!("Configuration file does not exist. Run \"dider config init\".");
-    }
+    // The configured value first: a project-local main_bib is valid even
+    // when no global configuration file exists.
     let p = configured();
     if p.is_empty() {
+        if !Config::exists() && Config::find_local_config_file().is_none() {
+            anyhow::bail!("Configuration file does not exist. Run \"dider config init\".");
+        }
         eprintln!(
             "{}",
             crate::ui::hint("Run \"dider config set main <path>\" or pass --bib.")
@@ -211,6 +213,25 @@ mod tests {
         let err = resolve_bib_path(None).unwrap_err().to_string();
         assert!(err.contains("--bib"), "{err}");
         assert_eq!(resolve_bib_path(Some("x.bib".into())).unwrap(), "x.bib");
+    }
+
+    #[tokio::test]
+    async fn test_resolve_bib_path_configured_without_global_file() {
+        let _lock = crate::config::TEST_ENV_MUTEX.lock().await;
+        let _nocfg = crate::config::TestNocfgGuard::set(false);
+        let global = tempfile::tempdir().unwrap();
+        let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", global.path());
+        assert!(!Config::exists());
+        // A configured (e.g. project-local) main is used even though no
+        // global configuration file exists.
+        let resolved = resolve_bib_path_with(None, || "/proj/local.bib".to_string()).unwrap();
+        assert_eq!(resolved, "/proj/local.bib");
+        // Nothing configured anywhere: the init guidance, not used under
+        // the wrong heading.
+        let err = resolve_bib_path_with(None, String::new)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("config init"), "{err}");
     }
 
     #[test]

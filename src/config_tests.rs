@@ -73,19 +73,21 @@ fn test_config_default_enable_cache_off_and_serialization() {
 
 #[test]
 fn test_parse_bool_variants() {
-    assert!(parse_bool("true", false));
-    assert!(parse_bool("True", false));
-    assert!(parse_bool("1", false));
-    assert!(parse_bool("on", false));
-    assert!(parse_bool("yes", false));
+    assert!(parse_bool("true", "key").unwrap());
+    assert!(parse_bool("True", "key").unwrap());
+    assert!(parse_bool("1", "key").unwrap());
+    assert!(parse_bool("on", "key").unwrap());
+    assert!(parse_bool("yes", "key").unwrap());
 
-    assert!(!parse_bool("false", true));
-    assert!(!parse_bool("0", true));
-    assert!(!parse_bool("off", true));
-    assert!(!parse_bool("no", true));
+    assert!(!parse_bool("false", "key").unwrap());
+    assert!(!parse_bool("0", "key").unwrap());
+    assert!(!parse_bool("off", "key").unwrap());
+    assert!(!parse_bool("no", "key").unwrap());
 
-    assert!(parse_bool("invalid", true));
-    assert!(!parse_bool("invalid", false));
+    // Anything else is a type error, not a silent default.
+    for bad in ["invalid", "banana", "2", "", "  "] {
+        assert!(parse_bool(bad, "key").is_err(), "{bad:?}");
+    }
 }
 
 #[test]
@@ -397,7 +399,8 @@ key_style = "alpha"
     assert!(!Config::ai_enabled());
 
     let mut cfg = Config::load_global_strictly().unwrap();
-    cfg.apply_local_or_discovered_layer_in(Some(project_dir.path()));
+    cfg.apply_local_or_discovered_layer_in(Some(project_dir.path()))
+        .unwrap();
     assert!(!cfg.enable_ai);
     assert!(!cfg.enable_cache);
     assert!(cfg.shortcuts_bib.is_empty());

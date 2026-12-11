@@ -87,6 +87,11 @@ fn validate_refs_inputs(
     if main {
         let main_bib = Config::get("main_bib").unwrap_or_default();
         if main_bib.is_empty() {
+            if crate::config::is_nocfg() {
+                anyhow::bail!(
+                    "--nocfg ignores main_bib; syncing to it needs the configuration, so remove --nocfg or omit --main."
+                );
+            }
             anyhow::bail!("main_bib is not configured. Run 'dider config set main <path>'");
         }
     }

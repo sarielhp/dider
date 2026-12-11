@@ -266,6 +266,65 @@ async fn test_nocfg_disables_local_dblp_queries_and_status() {
     );
 }
 
+#[test]
+fn test_dblp_db_path_env_trim_tilde_spaces_and_empty() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
+    {
+        let _env = crate::config::TestEnvGuard::set("DIDER_DBLP_DB", "  /tmp/my dblp ünï.db  ");
+        assert_eq!(
+            dblp_db_path(),
+            std::path::PathBuf::from("/tmp/my dblp ünï.db")
+        );
+    }
+    {
+        let _env = crate::config::TestEnvGuard::set("DIDER_DBLP_DB", "~/papers/dblp.db");
+        assert_eq!(
+            dblp_db_path(),
+            dirs::home_dir().unwrap().join("papers/dblp.db")
+        );
+    }
+    // Empty/whitespace-only means unset (the default data-dir location,
+    // certainly never a path made of spaces).
+    for value in ["", "   "] {
+        let _env = crate::config::TestEnvGuard::set("DIDER_DBLP_DB", value);
+        let resolved = dblp_db_path();
+        assert!(!resolved.as_os_str().is_empty(), "{value:?}");
+        assert_eq!(resolved.file_name().unwrap(), "dblp.db", "{value:?}");
+        assert_ne!(resolved, std::path::PathBuf::from(value));
+    }
+}
+
+#[tokio::test]
+async fn test_nocfg_dblp_remove_and_install_refused_file_preserved() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let db_path = temp_dir.path().join("keep.db");
+    let _conn = open_or_create_db(&db_path).unwrap();
+
+    let _lock = crate::config::TEST_ENV_MUTEX.lock().await;
+    let _env = crate::config::TestEnvGuard::set("DIDER_DBLP_DB", &db_path);
+    let _nocfg = crate::config::TestNocfgGuard::set(true);
+
+    let err = crate::dblp_local::handle_cli_action(crate::commands::config::DblpAction::Remove)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("--nocfg"), "{err}");
+    assert!(
+        db_path.exists(),
+        "nocfg remove must not delete the database"
+    );
+
+    // Install refuses before any network access is attempted.
+    let err = crate::dblp_local::handle_cli_action(crate::commands::config::DblpAction::Install {
+        dump: None,
+    })
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("--nocfg"), "{err}");
+    assert!(db_path.exists());
+}
+
 #[tokio::test]
 async fn test_download_dblp_dump_atomic_success() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

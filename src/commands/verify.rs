@@ -11,6 +11,11 @@ pub fn run(keys: &[String], file_opt: Option<&str>, note: Option<&str>) -> anyho
         None => crate::config::Config::get("main_bib").unwrap_or_default(),
     };
     if target_path_str.is_empty() {
+        if crate::config::is_nocfg() {
+            anyhow::bail!(
+                "--nocfg ignores main_bib; specify the bibliography with -f <target.bib>."
+            );
+        }
         eprintln!(
             "{}",
             crate::ui::hint("Run 'dider config set main <path>' or specify -f <target.bib>.")

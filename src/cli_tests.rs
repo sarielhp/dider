@@ -1217,3 +1217,53 @@ fn test_nocfg_flag_and_preprocess_args() {
         })
     ));
 }
+
+#[test]
+fn test_cache_flags_conflict_and_refresh_combines() {
+    // --cache and --no-cache are contradictory: clap rejects the pair.
+    assert!(parse_cli(&["dider", "--cache", "--no-cache", "config", "show"]).is_err());
+    // --refresh-cache is orthogonal: it may combine with either cache flag
+    // (should_read_cache is false either way; see RequestPolicy).
+    let refreshed = parse_cli(&["dider", "--refresh-cache", "--cache", "config", "show"])
+        .expect("refresh+cache parses");
+    assert!(refreshed.refresh_cache && refreshed.cache && !refreshed.no_cache);
+    let refreshed_off = parse_cli(&["dider", "--refresh-cache", "--no-cache", "config", "show"])
+        .expect("refresh+no-cache parses");
+    assert!(refreshed_off.refresh_cache && refreshed_off.no_cache);
+    // Neither cache flag set: the config file's enable_cache decides
+    // (see test_request_policy_default_follows_config).
+    let plain = parse_cli(&["dider", "config", "show"]).expect("plain parses");
+    assert!(!plain.cache && !plain.no_cache && !plain.refresh_cache && !plain.nocfg);
+}
+
+#[test]
+fn test_parser_flag_beats_dider_parser_env_both_directions() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
+    {
+        let _env = crate::config::TestEnvGuard::set("DIDER_PARSER", "biblatex");
+        let from_env = parse_cli(&["dider", "config", "show"]).expect("env parser parses");
+        assert_eq!(from_env.parser.as_deref(), Some("biblatex"));
+        let from_flag =
+            parse_cli(&["dider", "--parser", "nom", "config", "show"]).expect("flag parser parses");
+        assert_eq!(from_flag.parser.as_deref(), Some("nom"), "flag beats env");
+    }
+    {
+        let _env = crate::config::TestEnvGuard::set("DIDER_PARSER", "nom");
+        let from_flag = parse_cli(&["dider", "--parser=biblatex", "config", "show"])
+            .expect("flag parser parses");
+        assert_eq!(
+            from_flag.parser.as_deref(),
+            Some("biblatex"),
+            "flag beats env"
+        );
+        let from_env = parse_cli(&["dider", "config", "show"]).expect("env parser parses");
+        assert_eq!(from_env.parser.as_deref(), Some("nom"));
+    }
+}
+
+#[test]
+#[ignore = "design question: there is no `config get`/`config unset` subcommand (only set/show, with an empty value clearing some keys). Should the CLI grow canonical get/unset subcommands, or is `config show` plus empty-value clearing the intended interface?"]
+fn design_question_config_get_and_unset_subcommands_exist() {
+    assert!(parse_cli(&["dider", "config", "get", "main"]).is_ok());
+    assert!(parse_cli(&["dider", "config", "unset", "main"]).is_ok());
+}

@@ -134,6 +134,11 @@ pub fn resolve_target_bib(
     } else if is_global {
         let main_bib = Config::get("main_bib").unwrap_or_default();
         if main_bib.is_empty() {
+            if crate::config::is_nocfg() {
+                anyhow::bail!(
+                    "--nocfg ignores main_bib; pass the target with -o <file> or remove --nocfg."
+                );
+            }
             anyhow::bail!("main_bib is not configured. Run 'dider config set main <path>'");
         }
         Ok(PathBuf::from(main_bib))

@@ -33,9 +33,11 @@ pub(crate) struct DblpRow {
 
 pub fn dblp_db_path() -> PathBuf {
     if let Ok(env_path) = std::env::var("DIDER_DBLP_DB") {
-        let p = PathBuf::from(env_path);
-        if !p.as_os_str().is_empty() {
-            return p;
+        // Like DIDER_CACHE_PATH: trim surrounding whitespace (a
+        // whitespace-only value means unset) and expand a leading `~/`.
+        let trimmed = env_path.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(crate::config::expand_tilde(trimmed));
         }
     }
     let base = dirs::data_dir()

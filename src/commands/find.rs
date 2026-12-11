@@ -95,7 +95,10 @@ pub(crate) fn resolve_bib_path(target_file: Option<&str>) -> anyhow::Result<std:
 
     let main_bib_path = Config::get("main_bib").unwrap_or_default();
     if main_bib_path.is_empty() {
-        if Config::exists() {
+        if crate::config::is_nocfg() {
+            anyhow::bail!("--nocfg ignores main_bib; pass the bibliography with -f <file>.");
+        }
+        if Config::exists() || Config::find_local_config_file().is_some() {
             eprintln!(
                 "{}",
                 crate::ui::hint("Run \"dider config set main <path>\".")

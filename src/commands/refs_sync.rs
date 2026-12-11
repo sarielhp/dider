@@ -117,6 +117,11 @@ pub async fn sync_to_main_bib(
         global_main
     };
     if main_bib_path.is_empty() {
+        if crate::config::is_nocfg() {
+            anyhow::bail!(
+                "--nocfg ignores main_bib; syncing to it needs the configuration, so remove --nocfg or omit --main."
+            );
+        }
         anyhow::bail!("main_bib is not configured. Run 'dider config set main <path>'");
     }
 

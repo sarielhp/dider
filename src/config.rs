@@ -108,8 +108,39 @@ fn validate_gemini_model(value: &str) -> anyhow::Result<()> {
     );
     Ok(())
 }
+/// The documented providers (`config set`) are duckduckgo, serper, and
+/// brave; anything else is a typo that would otherwise be stored inertly.
+fn validate_search_provider(value: &str) -> anyhow::Result<String> {
+    let normalized = value.trim().to_ascii_lowercase();
+    anyhow::ensure!(
+        matches!(normalized.as_str(), "duckduckgo" | "serper" | "brave"),
+        "invalid search_provider '{value}': expected duckduckgo, serper, or brave"
+    );
+    Ok(normalized)
+}
+
 fn default_key_style() -> String {
     "specs".to_string()
+}
+
+/// Parses one configuration file, naming it in every error. A `.json` file
+/// must be JSON; any other file is TOML (with a JSON-content fallback for
+/// files written by older tools), and a failure reports the TOML error --
+/// at the offending line -- not the fallback parser's error.
+fn parse_config_content<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    content: &str,
+) -> anyhow::Result<T> {
+    let syntax = |e: &dyn std::fmt::Display| {
+        anyhow::anyhow!("Configuration syntax error in {}: {}", path.display(), e)
+    };
+    if path.extension().is_some_and(|ext| ext == "json") {
+        return serde_json::from_str(content).map_err(|e| syntax(&e));
+    }
+    match toml::from_str(content) {
+        Ok(value) => Ok(value),
+        Err(toml_err) => serde_json::from_str(content).map_err(|_| syntax(&toml_err)),
+    }
 }
 
 impl Default for Config {
@@ -138,9 +169,11 @@ impl Default for Config {
 impl Config {
     pub fn config_dir() -> PathBuf {
         if let Ok(dir) = std::env::var("DIDER_CONFIG_DIR") {
-            let p = PathBuf::from(dir);
-            if !p.as_os_str().is_empty() {
-                return p;
+            // Like DIDER_CACHE_PATH: surrounding whitespace is not part of
+            // the directory name, and a whitespace-only value means unset.
+            let trimmed = dir.trim();
+            if !trimmed.is_empty() {
+                return PathBuf::from(expand_tilde(trimmed));
             }
         }
         // Tests must never read the developer's real configuration (shortcuts,
@@ -207,46 +240,46 @@ impl Config {
         }
         let file = Self::config_file();
         if !file.exists() {
-            let json_fallback = Self::config_dir().join("config.json");
-            if json_fallback.exists() {
-                let content = fs::read_to_string(&json_fallback)?;
-                return Ok(serde_json::from_str(&content)?);
-            }
             return Ok(Self::default());
         }
-
-        let content = fs::read_to_string(&file)?;
-        if file.extension().is_some_and(|ext| ext == "json") {
-            Ok(serde_json::from_str(&content)?)
-        } else {
-            toml::from_str(&content)
-                .or_else(|_| serde_json::from_str(&content))
-                .map_err(|e| {
-                    anyhow::anyhow!("Configuration syntax error in {}: {}", file.display(), e)
-                })
-        }
+        let content = fs::read_to_string(&file).map_err(|e| {
+            anyhow::anyhow!("failed to read configuration file {}: {e}", file.display())
+        })?;
+        let mut config: Self = parse_config_content(&file, &content)?;
+        validate_gemini_model(&config.gemini_model).map_err(|e| {
+            anyhow::anyhow!("Configuration syntax error in {}: {e}", file.display())
+        })?;
+        config.main_bib = expand_tilde(&config.main_bib);
+        config.shortcuts_bib = expand_tilde(&config.shortcuts_bib);
+        Ok(config)
     }
 
     pub fn load_strictly() -> anyhow::Result<Self> {
         let mut config = Self::load_global_strictly()?;
         config.global_main_bib = config.main_bib.clone();
-        config.apply_local_or_discovered_layer();
+        config.apply_local_or_discovered_layer()?;
         Ok(config)
     }
 
-    fn apply_local_or_discovered_layer(&mut self) {
+    fn apply_local_or_discovered_layer(&mut self) -> anyhow::Result<()> {
         let cwd = std::env::current_dir().ok();
         self.apply_local_or_discovered_layer_in(cwd.as_deref())
     }
 
-    pub(crate) fn apply_local_or_discovered_layer_in(&mut self, dir: Option<&Path>) {
+    pub(crate) fn apply_local_or_discovered_layer_in(
+        &mut self,
+        dir: Option<&Path>,
+    ) -> anyhow::Result<()> {
         if !is_nocfg()
             && let Some(d) = dir
             && let Some(local_path) = Self::find_local_config_file_from(d)
-            && let Ok(local_config) = Self::load_local_config(&local_path)
         {
+            // A discovered local file that does not parse is an error
+            // naming the file, never a silent fall-through to the global
+            // settings or to single-.bib discovery.
+            let local_config = Self::load_local_config(&local_path)?;
             self.apply_local_config(local_config, &local_path);
-            return;
+            return Ok(());
         }
         if self.main_bib.is_empty()
             && let Some(d) = dir
@@ -254,6 +287,7 @@ impl Config {
         {
             self.main_bib = single_bib.to_string_lossy().to_string();
         }
+        Ok(())
     }
 
     fn apply_local_config(&mut self, local: LocalConfig, local_path: &Path) {
@@ -261,19 +295,22 @@ impl Config {
         let project_dir =
             Self::local_project_dir_from_config(local_path).unwrap_or_else(|| PathBuf::from("."));
 
-        if let Some(mb) = local.main_bib {
+        // An empty string in a local file means "no local override" (the
+        // state `config set <key> "" --local` writes): it must neither
+        // become the project directory nor hide the global value.
+        if let Some(mb) = local.main_bib.filter(|v| !v.is_empty()) {
             self.main_bib = resolve_project_path(&mb, &project_dir);
         }
-        if let Some(sb) = local.shortcuts_bib {
+        if let Some(sb) = local.shortcuts_bib.filter(|v| !v.is_empty()) {
             self.shortcuts_bib = resolve_project_path(&sb, &project_dir);
         }
         if let Some(rk) = local.rewrite_keys {
             self.rewrite_keys = rk;
         }
-        if let Some(ks) = local.key_style {
+        if let Some(ks) = local.key_style.filter(|v| !v.is_empty()) {
             self.key_style = ks;
         }
-        if let Some(kp) = local.key_pattern {
+        if let Some(kp) = local.key_pattern.filter(|v| !v.is_empty()) {
             self.key_pattern = kp;
         }
         if let Some(ae) = local.auto_enrich {
@@ -285,10 +322,10 @@ impl Config {
         if let Some(ec) = local.enable_cache {
             self.enable_cache = ec;
         }
-        if let Some(k) = local.gemini_api_key {
+        if let Some(k) = local.gemini_api_key.filter(|v| !v.is_empty()) {
             self.gemini_api_key = k;
         }
-        if let Some(m) = local.gemini_model {
+        if let Some(m) = local.gemini_model.filter(|v| !v.is_empty()) {
             self.gemini_model = m;
         }
         if let Some(ai) = local.enable_ai {
@@ -297,7 +334,7 @@ impl Config {
         if let Some(ws) = local.enable_web_search {
             self.enable_web_search = ws;
         }
-        if let Some(sp) = local.search_provider {
+        if let Some(sp) = local.search_provider.filter(|v| !v.is_empty()) {
             self.search_provider = sp;
         }
         for (k, v) in local.extra {
@@ -313,6 +350,31 @@ impl Config {
         Self::find_local_config_file_from(&cwd)
     }
 
+    /// The project-local candidate files of one directory, in discovery
+    /// order: `.config/dider/` (JSON, then TOML), then `.dider/` likewise.
+    fn local_config_candidates(project_dir: &Path) -> [PathBuf; 4] {
+        [
+            project_dir
+                .join(".config")
+                .join("dider")
+                .join("config.json"),
+            project_dir
+                .join(".config")
+                .join("dider")
+                .join("config.toml"),
+            project_dir.join(".dider").join("config.json"),
+            project_dir.join(".dider").join("config.toml"),
+        ]
+    }
+
+    /// The discovered local config file directly in `project_dir` (no
+    /// walking), in the same order as [`Self::find_local_config_file_from`].
+    pub fn find_local_config_in(project_dir: &Path) -> Option<PathBuf> {
+        Self::local_config_candidates(project_dir)
+            .into_iter()
+            .find(|candidate| candidate.is_file())
+    }
+
     pub fn find_local_config_file_from(start_dir: &Path) -> Option<PathBuf> {
         let home = dirs::home_dir();
         let mut curr = start_dir;
@@ -322,21 +384,8 @@ impl Config {
             {
                 break;
             }
-            let candidate_json = curr.join(".config").join("dider").join("config.json");
-            if candidate_json.is_file() {
-                return Some(candidate_json);
-            }
-            let candidate_toml = curr.join(".config").join("dider").join("config.toml");
-            if candidate_toml.is_file() {
-                return Some(candidate_toml);
-            }
-            let dider_json = curr.join(".dider").join("config.json");
-            if dider_json.is_file() {
-                return Some(dider_json);
-            }
-            let dider_toml = curr.join(".dider").join("config.toml");
-            if dider_toml.is_file() {
-                return Some(dider_toml);
+            if let Some(found) = Self::find_local_config_in(curr) {
+                return Some(found);
             }
             if curr.join(".git").exists() {
                 break;
@@ -393,16 +442,19 @@ impl Config {
     }
 
     pub fn load_local_config(path: &Path) -> anyhow::Result<LocalConfig> {
-        let content = fs::read_to_string(path)?;
-        if path.extension().is_some_and(|ext| ext == "json") {
-            Ok(serde_json::from_str(&content)?)
-        } else {
-            toml::from_str(&content)
-                .or_else(|_| serde_json::from_str(&content))
-                .map_err(|e| {
-                    anyhow::anyhow!("Local config syntax error in {}: {}", path.display(), e)
-                })
+        let content = fs::read_to_string(path).map_err(|e| {
+            anyhow::anyhow!(
+                "failed to read local configuration file {}: {e}",
+                path.display()
+            )
+        })?;
+        let local: LocalConfig = parse_config_content(path, &content)?;
+        if let Some(model) = &local.gemini_model {
+            validate_gemini_model(model).map_err(|e| {
+                anyhow::anyhow!("Configuration syntax error in {}: {e}", path.display())
+            })?;
         }
+        Ok(local)
     }
 
     pub fn save_local_config(project_dir: &Path, local: &LocalConfig) -> anyhow::Result<PathBuf> {
@@ -415,9 +467,17 @@ impl Config {
     }
 
     /// Writes one key into the project-local configuration. Every documented
-    /// key is accepted under any of its spellings; unknown keys are rejected
-    /// instead of being stored as inert extras. Paths get `~/` expanded;
-    /// relative paths stay relative to the project directory.
+    /// key is accepted under any of its spellings; unknown keys, invalid
+    /// booleans, and invalid enum/model values are rejected before anything
+    /// is touched. Paths get `~/` expanded; relative paths stay relative to
+    /// the project directory. An empty string removes the local override.
+    ///
+    /// The read-modify-write runs under the same file lock as a global
+    /// `set`, and starts from whichever local file discovery finds in the
+    /// project (`.dider/config.toml` included): its keys are migrated into
+    /// the canonical `.config/dider/config.json` instead of being shadowed
+    /// by a one-key file. A malformed existing file is an error naming it,
+    /// never a silent reset to defaults.
     pub fn set_local(key: &str, value: &str, project_dir: &Path) -> anyhow::Result<PathBuf> {
         anyhow::ensure!(
             !is_nocfg(),
@@ -425,35 +485,17 @@ impl Config {
         );
         let canonical = canonical_config_key(key)
             .ok_or_else(|| anyhow::anyhow!("Unknown configuration key: '{key}'."))?;
+        validate_local_value(canonical, value)?;
         let file = project_dir
             .join(".config")
             .join("dider")
             .join("config.json");
-        let mut local = if file.exists() {
-            Self::load_local_config(&file).unwrap_or_default()
-        } else {
-            LocalConfig::default()
+        let _lock = crate::fs_utils::lock_file_exclusive(&file)?;
+        let mut local = match Self::find_local_config_in(project_dir) {
+            Some(existing) => Self::load_local_config(&existing)?,
+            None => LocalConfig::default(),
         };
-
-        match canonical {
-            "main_bib" => local.main_bib = Some(expand_tilde(value)),
-            "shortcuts_bib" => local.shortcuts_bib = Some(expand_tilde(value)),
-            "rewrite_keys" => local.rewrite_keys = Some(parse_bool(value, false)),
-            "key_style" => local.key_style = Some(value.to_string()),
-            "key_pattern" => local.key_pattern = Some(value.to_string()),
-            "auto_enrich" => local.auto_enrich = Some(parse_bool(value, true)),
-            "mark_enriched" => local.mark_enriched = Some(parse_bool(value, true)),
-            "enable_cache" => local.enable_cache = Some(parse_bool(value, false)),
-            "gemini_api_key" => local.gemini_api_key = Some(value.to_string()),
-            "gemini_model" => {
-                validate_gemini_model(value)?;
-                local.gemini_model = Some(value.to_string());
-            }
-            "enable_ai" => local.enable_ai = Some(parse_bool(value, true)),
-            "enable_web_search" => local.enable_web_search = Some(parse_bool(value, true)),
-            "search_provider" => local.search_provider = Some(value.to_string()),
-            other => anyhow::bail!("'{other}' cannot be set per project."),
-        }
+        apply_local_value(&mut local, canonical, value)?;
         Self::save_local_config(project_dir, &local)
     }
 
@@ -490,7 +532,11 @@ impl Config {
 
     pub fn get(key: &str) -> Option<String> {
         let config = Self::load();
-        match key {
+        // Every spelling of a known key reads the same field; pseudo-keys
+        // (`global_main_bib`, `local_path`, ...) are not canonical keys and
+        // pass through unchanged.
+        let canonical = canonical_config_key(key).unwrap_or(key);
+        match canonical {
             "main_bib" => Some(config.main_bib.clone()),
             "global_main_bib" | "global_main" | "global-main" => {
                 Some(config.global_main_bib.clone())
@@ -523,34 +569,16 @@ impl Config {
             !is_nocfg(),
             "cannot modify configuration while --nocfg is active"
         );
+        let canonical = canonical_config_key(key).unwrap_or(key);
         let file = Self::config_file();
         let _lock = crate::fs_utils::lock_file_exclusive(&file)?;
-        let mut config = Self::load_strictly()?;
-        match key {
-            "main_bib" => config.main_bib = value.to_string(),
-            "shortcuts_bib" => config.shortcuts_bib = value.to_string(),
-            "gemini_api_key" => config.gemini_api_key = value.to_string(),
-            "enable_ai" => config.enable_ai = parse_bool(value, true),
-            "enable_web_search" => config.enable_web_search = parse_bool(value, true),
-            "search_provider" => config.search_provider = value.to_string(),
-            "gemini_model" => {
-                validate_gemini_model(value)?;
-                config.gemini_model = value.to_string();
-            }
-            "rewrite_keys" => config.rewrite_keys = parse_bool(value, false),
-            "key_style" => config.key_style = value.to_string(),
-            "key_pattern" => config.key_pattern = value.to_string(),
-            "auto_enrich" | "auto-enrich" => config.auto_enrich = parse_bool(value, true),
-            "mark_enriched" | "mark-enriched" => config.mark_enriched = parse_bool(value, true),
-            "enable_cache" | "enable-cache" | "cache" => {
-                config.enable_cache = parse_bool(value, false)
-            }
-            _ => {
-                config.extra.insert(
-                    key.to_string(),
-                    serde_json::Value::String(value.to_string()),
-                );
-            }
+        // The global layer only: loading the effective (local-overlaid)
+        // config here would copy project-local overrides into the global
+        // file on every unrelated `config set`.
+        let mut config = Self::load_global_strictly()?;
+        let (file_key, literal) = apply_global_value(&mut config, canonical, key, value)?;
+        if save_global_toml_preserving_comments(&file, &config, &file_key, &literal)? {
+            return Ok(());
         }
         config.save()
     }
@@ -626,12 +654,282 @@ impl Config {
     }
 }
 
-fn parse_bool(value: &str, default: bool) -> bool {
+/// Parses a boolean setting value. Anything outside the accepted
+/// spellings is a type error: silently substituting a default (or false)
+/// turned typos such as `banana` or `2` into the opposite setting.
+fn parse_bool(value: &str, key: &str) -> anyhow::Result<bool> {
     match value.trim().to_lowercase().as_str() {
-        "true" | "1" | "on" | "yes" => true,
-        "false" | "0" | "off" | "no" => false,
-        _ => default,
+        "true" | "1" | "on" | "yes" => Ok(true),
+        "false" | "0" | "off" | "no" => Ok(false),
+        _ => anyhow::bail!(
+            "invalid boolean value '{value}' for {key}: expected true/false, on/off, 1/0, or yes/no"
+        ),
     }
+}
+
+/// Applies one global `set` to `config`, returning the key and TOML literal
+/// a comment-preserving text edit should write for it. Booleans and enums
+/// are type-checked; paths get `~/` expanded.
+fn apply_global_value(
+    config: &mut Config,
+    canonical: &str,
+    key: &str,
+    value: &str,
+) -> anyhow::Result<(String, String)> {
+    let literal = match canonical {
+        "main_bib" => {
+            config.main_bib = expand_tilde(value);
+            toml_string_literal(&config.main_bib)
+        }
+        "shortcuts_bib" => {
+            config.shortcuts_bib = expand_tilde(value);
+            toml_string_literal(&config.shortcuts_bib)
+        }
+        "gemini_api_key" => {
+            config.gemini_api_key = value.to_string();
+            toml_string_literal(value)
+        }
+        "enable_ai" => apply_bool(&mut config.enable_ai, value, canonical)?,
+        "enable_web_search" => apply_bool(&mut config.enable_web_search, value, canonical)?,
+        "search_provider" => {
+            config.search_provider = validate_search_provider(value)?;
+            toml_string_literal(&config.search_provider)
+        }
+        "gemini_model" => {
+            validate_gemini_model(value)?;
+            config.gemini_model = value.to_string();
+            toml_string_literal(value)
+        }
+        "rewrite_keys" => apply_bool(&mut config.rewrite_keys, value, canonical)?,
+        "key_style" => {
+            config.key_style = value.to_string();
+            toml_string_literal(value)
+        }
+        "key_pattern" => {
+            config.key_pattern = value.to_string();
+            toml_string_literal(value)
+        }
+        "auto_enrich" => apply_bool(&mut config.auto_enrich, value, canonical)?,
+        "mark_enriched" => apply_bool(&mut config.mark_enriched, value, canonical)?,
+        "enable_cache" => apply_bool(&mut config.enable_cache, value, canonical)?,
+        _ => {
+            config.extra.insert(
+                key.to_string(),
+                serde_json::Value::String(value.to_string()),
+            );
+            return Ok((key.to_string(), toml_string_literal(value)));
+        }
+    };
+    Ok((canonical.to_string(), literal))
+}
+
+fn apply_bool(field: &mut bool, value: &str, key: &str) -> anyhow::Result<String> {
+    let parsed = parse_bool(value, key)?;
+    *field = parsed;
+    Ok(bool_literal(parsed))
+}
+
+fn bool_literal(value: bool) -> String {
+    if value {
+        "true".to_string()
+    } else {
+        "false".to_string()
+    }
+}
+
+/// Validates one `set_local` value by key type, before any file is touched.
+fn validate_local_value(canonical: &str, value: &str) -> anyhow::Result<()> {
+    match canonical {
+        "rewrite_keys" | "auto_enrich" | "mark_enriched" | "enable_cache" | "enable_ai"
+        | "enable_web_search" => parse_bool(value, canonical).map(|_| ()),
+        "gemini_model" => validate_gemini_model(value),
+        "search_provider" => validate_search_provider(value).map(|_| ()),
+        _ => Ok(()),
+    }
+}
+
+/// Applies one already-validated `set_local` value. Empty strings remove
+/// the override (`None`), so the global value shows through again.
+fn apply_local_value(local: &mut LocalConfig, canonical: &str, value: &str) -> anyhow::Result<()> {
+    let path = (!value.is_empty()).then(|| expand_tilde(value));
+    let text = (!value.is_empty()).then(|| value.to_string());
+    match canonical {
+        "main_bib" => local.main_bib = path,
+        "shortcuts_bib" => local.shortcuts_bib = path,
+        "rewrite_keys" => local.rewrite_keys = Some(parse_bool(value, canonical)?),
+        "key_style" => local.key_style = text,
+        "key_pattern" => local.key_pattern = text,
+        "auto_enrich" => local.auto_enrich = Some(parse_bool(value, canonical)?),
+        "mark_enriched" => local.mark_enriched = Some(parse_bool(value, canonical)?),
+        "enable_cache" => local.enable_cache = Some(parse_bool(value, canonical)?),
+        "gemini_api_key" => local.gemini_api_key = text,
+        "gemini_model" => {
+            validate_gemini_model(value)?;
+            local.gemini_model = Some(value.to_string());
+        }
+        "enable_ai" => local.enable_ai = Some(parse_bool(value, canonical)?),
+        "enable_web_search" => local.enable_web_search = Some(parse_bool(value, canonical)?),
+        "search_provider" => local.search_provider = Some(validate_search_provider(value)?),
+        other => anyhow::bail!("'{other}' cannot be set per project."),
+    }
+    Ok(())
+}
+
+fn toml_string_literal(value: &str) -> String {
+    toml::Value::String(value.to_string()).to_string()
+}
+
+fn toml_key_literal(key: &str) -> String {
+    let bare = !key.is_empty()
+        && key
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if bare {
+        key.to_string()
+    } else {
+        toml_string_literal(key)
+    }
+}
+
+/// Writes one global key into an existing TOML file by editing only its
+/// line, so comments and unrelated lines survive a `config set`. Returns
+/// `false` (caller falls back to a full rewrite) for JSON files, missing
+/// files, and anything the line edit cannot prove -- by re-parsing the
+/// edited text and comparing it with the intended config -- to be exact.
+fn save_global_toml_preserving_comments(
+    file: &Path,
+    config: &Config,
+    key: &str,
+    literal: &str,
+) -> anyhow::Result<bool> {
+    if !file.exists() || file.extension().is_some_and(|ext| ext == "json") {
+        return Ok(false);
+    }
+    let Ok(content) = fs::read_to_string(file) else {
+        return Ok(false);
+    };
+    let Some(edited) = update_toml_config_key(&content, key, literal) else {
+        return Ok(false);
+    };
+    let Ok(parsed) = toml::from_str::<Config>(&edited) else {
+        return Ok(false);
+    };
+    if parsed != *config {
+        return Ok(false);
+    }
+    crate::fs_utils::replace_atomically(file, edited.as_bytes())?;
+    let json_file = Config::config_dir().join("config.json");
+    if json_file.exists() {
+        let json_content = serde_json::to_string_pretty(config)?;
+        crate::fs_utils::replace_atomically(&json_file, json_content.as_bytes())?;
+    }
+    Ok(true)
+}
+
+/// Replaces (or inserts) one top-level `key = literal` line in flat TOML
+/// text, preserving every other line and a trailing comment on the edited
+/// line. Unsupported shapes (multiline strings, JSON content, keys below
+/// a table header) yield `None`; the caller verifies by re-parsing.
+fn update_toml_config_key(content: &str, key: &str, literal: &str) -> Option<String> {
+    if content.contains("\"\"\"")
+        || content.contains("'''")
+        || content.trim_start().starts_with('{')
+    {
+        return None;
+    }
+    let lines: Vec<&str> = content.split_inclusive('\n').collect();
+    let mut insert_at: Option<usize> = None;
+    for (index, line) in lines.iter().enumerate() {
+        if toml_is_table_header(line.trim_start()) {
+            insert_at = Some(index);
+            break;
+        }
+        if let Some(eq) = toml_assignment_eq(line, key) {
+            let mut edited: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+            edited[index] = toml_replaced_line(line, eq, literal);
+            return Some(edited.concat());
+        }
+    }
+    let mut edited: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
+    match insert_at {
+        Some(index) => edited.insert(index, format!("{} = {literal}\n", toml_key_literal(key))),
+        None => {
+            if edited.last().is_some_and(|l| !l.ends_with('\n')) {
+                edited.push("\n".to_string());
+            }
+            edited.push(format!("{} = {literal}\n", toml_key_literal(key)));
+        }
+    }
+    Some(edited.concat())
+}
+
+fn toml_is_table_header(trimmed_start: &str) -> bool {
+    trimmed_start.starts_with('[') && trimmed_start.contains(']')
+}
+
+fn toml_replaced_line(line: &str, eq: usize, literal: &str) -> String {
+    let body = line.trim_end_matches(['\r', '\n']);
+    let comment = toml_trailing_comment(&body[eq + 1..])
+        .map(|c| format!(" {c}"))
+        .unwrap_or_default();
+    let newline = if line.ends_with("\r\n") {
+        "\r\n"
+    } else if line.ends_with('\n') {
+        "\n"
+    } else {
+        ""
+    };
+    format!("{} {literal}{comment}{newline}", &body[..=eq])
+}
+
+/// The `#` comment trailing the value in `value_part`, if any. A `#`
+/// inside a quoted string does not start a comment.
+fn toml_trailing_comment(value_part: &str) -> Option<String> {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut previous = ' ';
+    for (index, ch) in value_part.char_indices() {
+        match ch {
+            '\\' if in_double && !escaped => escaped = true,
+            '"' if !in_single && !escaped => {
+                in_double = !in_double;
+                escaped = false;
+            }
+            '\'' if !in_double && !escaped => in_single = !in_single,
+            '#' if !in_single && !in_double && (previous == ' ' || previous == '\t') => {
+                return Some(value_part[index..].trim_end().to_string());
+            }
+            _ => escaped = false,
+        }
+        previous = ch;
+    }
+    None
+}
+
+/// If `line` assigns `target` at top level, the byte index of its `=`.
+fn toml_assignment_eq(line: &str, target: &str) -> Option<usize> {
+    let body = line.trim_end_matches(['\r', '\n']);
+    let indent = body.len() - body.trim_start().len();
+    let rest = &body[indent..];
+    let (found, after_key) = if rest.starts_with('"') || rest.starts_with('\'') {
+        let quote = rest.chars().next()?;
+        let end = rest[1..].find(quote)? + 1;
+        (&rest[1..end], end + 1)
+    } else {
+        let end = rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+            .unwrap_or(rest.len());
+        (&rest[..end], end)
+    };
+    if found != target {
+        return None;
+    }
+    let after_spaces = rest[after_key..].trim_start();
+    if !after_spaces.starts_with('=') {
+        return None;
+    }
+    Some(body.len() - after_spaces.len())
 }
 
 /// Maps every accepted spelling of a configuration key (`main`, `main-bib`,
@@ -657,8 +955,14 @@ pub fn canonical_config_key(key: &str) -> Option<&'static str> {
     )
 }
 
-/// Expands a leading `~/` to the home directory; other paths are unchanged.
+/// Expands a leading `~` or `~/` to the home directory; other paths are
+/// unchanged.
 pub fn expand_tilde(path: &str) -> String {
+    if path == "~"
+        && let Some(home) = dirs::home_dir()
+    {
+        return home.to_string_lossy().to_string();
+    }
     if let Some(stripped) = path.strip_prefix("~/")
         && let Some(mut home) = dirs::home_dir()
     {
@@ -669,6 +973,9 @@ pub fn expand_tilde(path: &str) -> String {
 }
 
 fn resolve_project_path(path_str: &str, project_dir: &std::path::Path) -> String {
+    if path_str.is_empty() {
+        return String::new();
+    }
     let expanded = expand_tilde(path_str);
     let p = std::path::Path::new(&expanded);
     if p.is_relative() {
@@ -737,3 +1044,11 @@ impl Drop for TestNocfgGuard {
 #[cfg(test)]
 #[path = "config_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "config_bug_hunt_tests.rs"]
+mod bug_hunt_tests;
+
+#[cfg(test)]
+#[path = "config_bug_hunt2_tests.rs"]
+mod bug_hunt2_tests;

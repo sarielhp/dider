@@ -105,10 +105,7 @@ pub async fn run(action: ConfigAction) -> anyhow::Result<()> {
 async fn dispatch_action(action: ConfigAction) -> anyhow::Result<()> {
     match action {
         ConfigAction::Init => handle_init(),
-        ConfigAction::Show => {
-            handle_show();
-            Ok(())
-        }
+        ConfigAction::Show => handle_show(),
         ConfigAction::Set { key, value, local } => handle_set(&key, &value, local),
         ConfigAction::GuideGemini => {
             handle_guide_gemini();
@@ -155,7 +152,7 @@ fn handle_init() -> anyhow::Result<()> {
     crate::commands::init::run()
 }
 
-fn handle_show() {
+fn handle_show() -> anyhow::Result<()> {
     show_config()
 }
 
@@ -205,33 +202,42 @@ fn handle_guide_gemini() {
     show_gemini_guide()
 }
 
+/// Resolves a path given to `config set` for the global file: `~/` is
+/// expanded and a relative path is made absolute against the directory the
+/// user ran the command in. The result never depends on whether the target
+/// file exists yet (the old canonicalize-if-present behaviour stored an
+/// existing relative path absolute but a not-yet-created one relative,
+/// where it later resolved against whatever directory a future run used).
 fn expand_path(path: &str) -> String {
     if path.is_empty() {
         return path.to_string();
     }
-    if let Some(stripped) = path.strip_prefix("~/")
-        && let Some(mut home) = dirs::home_dir()
-    {
-        home.push(stripped);
-        return home.to_string_lossy().to_string();
+    let expanded = crate::config::expand_tilde(path);
+    let candidate = std::path::Path::new(&expanded);
+    if candidate.is_absolute() {
+        return expanded;
     }
-    std::fs::canonicalize(path)
-        .map_or_else(|_| path.to_string(), |p| p.to_string_lossy().to_string())
+    match std::env::current_dir() {
+        Ok(cwd) => cwd.join(candidate).to_string_lossy().to_string(),
+        Err(_) => expanded,
+    }
 }
 
-fn show_config() {
+fn show_config() -> anyhow::Result<()> {
     if crate::config::is_nocfg() {
         println!("--nocfg is active: ignoring configuration files, AI keys, and local DBLP.");
-        return;
+        return Ok(());
     }
     if !Config::exists() && Config::find_local_config_file().is_none() {
         println!("Configuration file does not exist. Run \"dider config init\".");
-        return;
+        return Ok(());
     }
     if !Config::exists() {
         println!("(no global configuration file; showing project-local settings)");
     }
-    let config = Config::load();
+    // Strictly: a malformed file is an error naming it, not a defaults
+    // report with exit status 0.
+    let config = Config::load_strictly()?;
     let resolved_key = Config::gemini_api_key_resolved();
     let config_file = Config::config_file();
     println!(
@@ -305,7 +311,8 @@ fn show_config() {
         println!("  {}: {}", k, val_str);
     }
 
-    print_resolved_key_status(resolved_key);
+    print_resolved_key_status(resolved_key, &config);
+    Ok(())
 }
 
 pub fn is_secret_key(k: &str) -> bool {
@@ -336,23 +343,27 @@ pub fn mask_api_key(key: &str) -> String {
     }
 }
 
-fn print_resolved_key_status(resolved_key: Option<String>) {
+fn print_resolved_key_status(resolved_key: Option<String>, config: &Config) {
     println!("\n{}", "Resolved Gemini Key Source:".bold());
     if let Some(key) = resolved_key {
         let masked = mask_api_key(&key);
-        let src =
-            if std::env::var("GEMINI_API_KEY").is_ok() || std::env::var("GOOGLE_API_KEY").is_ok() {
-                "environment".to_string()
-            } else if !Config::load().gemini_api_key.trim().is_empty() {
-                "config.toml".to_string()
+        // An env var that is set but empty/whitespace does not supply the
+        // key (`gemini_api_key_resolved` skips it), so it is not the source.
+        let env_supplies_key = ["GEMINI_API_KEY", "GOOGLE_API_KEY"]
+            .iter()
+            .any(|name| std::env::var(name).is_ok_and(|v| !v.trim().is_empty()));
+        let src = if env_supplies_key {
+            "environment".to_string()
+        } else if !config.gemini_api_key.trim().is_empty() {
+            "config.toml".to_string()
+        } else {
+            let sys_file = Config::system_gemini_key_file();
+            if sys_file.exists() {
+                sys_file.display().to_string()
             } else {
-                let sys_file = Config::system_gemini_key_file();
-                if sys_file.exists() {
-                    sys_file.display().to_string()
-                } else {
-                    "system file".to_string()
-                }
-            };
+                "system file".to_string()
+            }
+        };
         println!(
             "  Active key: {} [from {}] (AI features {})",
             masked.green(),
@@ -375,8 +386,15 @@ fn set_config(key: &str, value: &str) -> anyhow::Result<()> {
 }
 
 fn set_boolean_config(key: &str, value: &str) -> anyhow::Result<()> {
-    let lower = value.to_lowercase();
-    let bool_val = matches!(lower.as_str(), "on" | "true" | "1" | "yes");
+    // A mistyped boolean is an error, not "false": `ai banana` must not
+    // silently disable (or enable) a feature.
+    let bool_val = match value.trim().to_lowercase().as_str() {
+        "on" | "true" | "1" | "yes" => true,
+        "off" | "false" | "0" | "no" => false,
+        _ => anyhow::bail!(
+            "invalid boolean value '{value}' for {key}: expected on/off, true/false, 1/0, or yes/no"
+        ),
+    };
     Config::set(key, if bool_val { "true" } else { "false" })?;
     let status = if bool_val {
         "enabled".green()
@@ -543,5 +561,158 @@ mod tests {
                 assert!(val_str.contains("my_cool_project"));
             }
         }
+    }
+
+    /// Restores the process working directory on drop (under `TEST_ENV_MUTEX`).
+    struct CwdGuard(std::path::PathBuf);
+
+    impl CwdGuard {
+        fn enter(dir: &std::path::Path) -> Self {
+            let original = std::env::current_dir().unwrap();
+            std::env::set_current_dir(dir).unwrap();
+            Self(original)
+        }
+    }
+
+    impl Drop for CwdGuard {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.0);
+        }
+    }
+
+    #[test]
+    fn test_handle_set_invalid_bool_is_error_not_a_flip() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
+        let _nocfg = crate::config::TestNocfgGuard::set(false);
+        let global = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", global.path());
+        let _cwd = CwdGuard::enter(work.path());
+
+        assert!(handle_set("ai", "on", false).is_ok());
+        for (key, value) in [
+            ("ai", "banana"),
+            ("ai", "2"),
+            ("ai", ""),
+            ("rewrite-keys", "truthy"),
+        ] {
+            let err = handle_set(key, value, false).unwrap_err().to_string();
+            assert!(err.contains("invalid boolean"), "{key}={value:?}: {err}");
+        }
+        let err = handle_set("ai", "banana", true).unwrap_err().to_string();
+        assert!(err.contains("invalid boolean"), "{err}");
+        assert!(!work.path().join(".config").exists());
+        assert_eq!(Config::get("enable_ai").as_deref(), Some("true"));
+    }
+
+    #[test]
+    fn test_handle_set_relative_paths_resolve_against_cwd() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
+        let _nocfg = crate::config::TestNocfgGuard::set(false);
+        let global = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let sub = work.path().join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(work.path().join("file.bib"), "@misc{k, title={T}}\n").unwrap();
+        let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", global.path());
+        let _cwd = CwdGuard::enter(&sub);
+        let cwd = std::env::current_dir().unwrap();
+
+        // Existing relative file and not-yet-existing one resolve alike:
+        // both absolute against the cwd, neither canonicalized away.
+        assert!(handle_set("main", "../file.bib", false).is_ok());
+        assert_eq!(
+            Config::get("main_bib"),
+            Some(cwd.join("../file.bib").to_string_lossy().to_string())
+        );
+        assert!(handle_set("main", "new/bib.bib", false).is_ok());
+        assert_eq!(
+            Config::get("main_bib"),
+            Some(cwd.join("new/bib.bib").to_string_lossy().to_string())
+        );
+        // Spaces and unicode survive.
+        assert!(handle_set("main", "my bibs/ünï.bib", false).is_ok());
+        assert_eq!(
+            Config::get("main_bib"),
+            Some(cwd.join("my bibs/ünï.bib").to_string_lossy().to_string())
+        );
+        // Tilde expands even when the target does not exist.
+        assert!(handle_set("main", "~/papers/x.bib", false).is_ok());
+        assert_eq!(
+            Config::get("main_bib"),
+            Some(
+                dirs::home_dir()
+                    .unwrap()
+                    .join("papers/x.bib")
+                    .to_string_lossy()
+                    .to_string()
+            )
+        );
+        // Empty clears (documented for main).
+        assert!(handle_set("main", "", false).is_ok());
+        assert_eq!(Config::get("main_bib").as_deref(), Some(""));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_handle_set_relative_through_symlink_dir_not_canonicalized() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
+        let _nocfg = crate::config::TestNocfgGuard::set(false);
+        let global = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(work.path().join("real")).unwrap();
+        std::os::unix::fs::symlink(work.path().join("real"), work.path().join("link")).unwrap();
+        let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", global.path());
+        let _cwd = CwdGuard::enter(work.path());
+        let cwd = std::env::current_dir().unwrap();
+
+        assert!(handle_set("main", "link/x.bib", false).is_ok());
+        assert_eq!(
+            Config::get("main_bib"),
+            Some(cwd.join("link/x.bib").to_string_lossy().to_string())
+        );
+    }
+
+    #[test]
+    fn test_show_config_malformed_file_is_error() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
+        let _nocfg = crate::config::TestNocfgGuard::set(false);
+        let global = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", global.path());
+        let _cwd = CwdGuard::enter(work.path());
+        std::fs::write(
+            global.path().join("config.toml"),
+            "main_bib = \"/x.bib\"\nenable_ai = true\nkey_style = [oops\n",
+        )
+        .unwrap();
+        let err = show_config().unwrap_err().to_string();
+        assert!(err.contains("config.toml"), "{err}");
+        assert!(err.contains("line 3"), "{err}");
+
+        std::fs::write(global.path().join("config.toml"), "key_style = \"specs\"\n").unwrap();
+        assert!(show_config().is_ok());
+    }
+
+    #[test]
+    #[ignore = "design question: --nocfg help lists config, AI keys, and local DBLP, but not the query cache; should `config cache clean/stats` ignore DIDER_CACHE_PATH and refuse under --nocfg (like dblp remove), or is explicit cache management exempt? Currently it operates on the env-named cache."]
+    fn design_question_cache_clean_under_nocfg_is_refused() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
+        let _nocfg = crate::config::TestNocfgGuard::set(true);
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("cache.db");
+        {
+            let cache = crate::http_cache::HttpCache::open_at(db_path.clone()).unwrap();
+            cache
+                .set("https://example.com/x", "test", 200, b"body")
+                .unwrap();
+        }
+        let _env = crate::config::TestEnvGuard::set("DIDER_CACHE_PATH", &db_path);
+        let err = handle_cache(CacheAction::Clean).unwrap_err().to_string();
+        assert!(err.contains("--nocfg"), "{err}");
+        let cache = crate::http_cache::HttpCache::open_existing_default()
+            .unwrap()
+            .unwrap();
+        assert_eq!(cache.stats().unwrap().total_entries, 1);
     }
 }

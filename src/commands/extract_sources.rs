@@ -118,7 +118,12 @@ pub(crate) fn configured_source_bib() -> String {
 pub(crate) fn load_main_bib() -> anyhow::Result<(PathBuf, BibDatabase)> {
     let main_bib_path = configured_source_bib();
     if main_bib_path.is_empty() {
-        if Config::exists() {
+        if crate::config::is_nocfg() {
+            anyhow::bail!(
+                "--nocfg ignores main_bib; remove --nocfg or extract with 'dider bibfile extract -s <file>'."
+            );
+        }
+        if Config::exists() || Config::find_local_config_file().is_some() {
             eprintln!("{}", crate::ui::error("main_bib not configured."));
             eprintln!(
                 "{}",
@@ -161,5 +166,52 @@ pub(crate) fn load_or_init_target_bib(
         let mut db = BibDatabase::new();
         db.preambles = source_db.preambles.clone();
         Ok(db)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Restores the process working directory on drop (under `TEST_ENV_MUTEX`).
+    struct CwdGuard(PathBuf);
+
+    impl CwdGuard {
+        fn enter(dir: &Path) -> Self {
+            let original = std::env::current_dir().unwrap();
+            std::env::set_current_dir(dir).unwrap();
+            Self(original)
+        }
+    }
+
+    impl Drop for CwdGuard {
+        fn drop(&mut self) {
+            let _ = std::env::set_current_dir(&self.0);
+        }
+    }
+
+    #[test]
+    fn test_load_main_bib_under_nocfg_says_so_clearly() {
+        let _lock = crate::config::TEST_ENV_MUTEX.blocking_lock();
+        let global = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", global.path());
+        let _cwd = CwdGuard::enter(work.path());
+        let _nocfg = crate::config::TestNocfgGuard::set(true);
+        let err = load_main_bib().unwrap_err().to_string();
+        assert!(err.contains("--nocfg ignores main_bib"), "{err}");
+        assert!(err.contains("remove --nocfg"), "{err}");
+    }
+
+    #[test]
+    fn test_load_main_bib_without_config_points_at_init() {
+        let _lock = crate::config::TEST_ENV_MUTEX.blocking_lock();
+        let _nocfg = crate::config::TestNocfgGuard::set(false);
+        let global = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", global.path());
+        let _cwd = CwdGuard::enter(work.path());
+        let err = load_main_bib().unwrap_err().to_string();
+        assert!(err.contains("main_bib not configured"), "{err}");
     }
 }

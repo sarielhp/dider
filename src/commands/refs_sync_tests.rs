@@ -232,3 +232,43 @@ async fn test_sync_to_main_bib_creates_missing_parent_and_refuses_directory() {
     assert!(main_dir.is_dir());
     assert!(!temp_dir.path().join("maindir.bib.lock").exists());
 }
+
+/// Restores the process working directory on drop (under `TEST_ENV_MUTEX`).
+struct CwdGuard(std::path::PathBuf);
+
+impl CwdGuard {
+    fn enter(dir: &std::path::Path) -> Self {
+        let original = std::env::current_dir().unwrap();
+        std::env::set_current_dir(dir).unwrap();
+        Self(original)
+    }
+}
+
+impl Drop for CwdGuard {
+    fn drop(&mut self) {
+        let _ = std::env::set_current_dir(&self.0);
+    }
+}
+
+#[tokio::test]
+async fn test_sync_to_main_bib_under_nocfg_says_so_clearly() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let temp_dir = tempfile::tempdir().unwrap();
+    let config_dir = temp_dir.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let _env_guard = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", &config_dir);
+    let _cwd = CwdGuard::enter(work.path());
+    let _nocfg = crate::config::TestNocfgGuard::set(true);
+    let opts = SyncOptions {
+        no_enrich: true,
+        no_ai: true,
+        offline: true,
+    };
+    let err = sync_to_main_bib(&[], opts, &Config::default())
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("--nocfg ignores main_bib"), "{err}");
+    assert!(err.contains("remove --nocfg"), "{err}");
+}
