@@ -338,6 +338,144 @@ fn read_tex_file_lossy(path: &Path) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
+/// True when a trimmed citation key is, or embeds, a TeX macro parameter
+/// (`#1`..`#9`, `##1`..): inside a macro definition such a key is filled in
+/// by the macro's caller (e.g. `\cite[#1]{#2}` in
+/// `\providecommand{\citeY}[2]{...}`), never a literal bibliography key.
+/// `##1` matches because its second `#` precedes the digit, and a key made
+/// only of `#`s (a parameter sigil left behind when comment blanking ate
+/// the rest) is not a key either.
+fn is_macro_parameter_key(key: &str) -> bool {
+    let bytes = key.as_bytes();
+    !bytes.is_empty()
+        && (bytes.iter().all(|&b| b == b'#')
+            || bytes
+                .windows(2)
+                .any(|w| w[0] == b'#' && matches!(w[1], b'1'..=b'9')))
+}
+
+/// True for the definition commands that introduce a control-sequence
+/// name a citation match must not be mistaken for. `\newenvironment`
+/// names are plain text, never citation matches; parameter keys in its
+/// bodies are dropped by [`is_macro_parameter_key`] like everywhere else.
+fn is_macro_definition_command(name: &str) -> bool {
+    matches!(
+        name,
+        "newcommand"
+            | "renewcommand"
+            | "providecommand"
+            | "DeclareRobustCommand"
+            | "def"
+            | "gdef"
+            | "edef"
+            | "xdef"
+    )
+}
+
+/// The command name after the backslash at `start`, when it is a control
+/// word (letters only), with the offset just past it.
+fn tex_command_name(bytes: &[u8], start: usize) -> Option<(&str, usize)> {
+    let name_start = start.checked_add(1)?;
+    let mut pos = name_start;
+    while pos < bytes.len() && bytes[pos].is_ascii_alphabetic() {
+        pos += 1;
+    }
+    let name = std::str::from_utf8(bytes.get(name_start..pos)?).ok()?;
+    (!name.is_empty()).then_some((name, pos))
+}
+
+/// The offset just past the control sequence token at `start` (a control
+/// word, or a single symbol such as `\%`).
+fn consume_control_sequence(bytes: &[u8], start: usize) -> Option<usize> {
+    if bytes.get(start) != Some(&b'\\') {
+        return None;
+    }
+    let mut pos = start + 1;
+    if !bytes.get(pos)?.is_ascii_alphabetic() {
+        return Some(pos + 1);
+    }
+    while pos < bytes.len() && bytes[pos].is_ascii_alphabetic() {
+        pos += 1;
+    }
+    Some(pos)
+}
+
+/// The offset just past the brace group opening at `start`, honouring
+/// nesting and escaped braces.
+fn braced_group_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut pos = start;
+    while pos < bytes.len() {
+        if !preceded_by_odd_backslashes(bytes, pos) {
+            match bytes[pos] {
+                b'{' => depth += 1,
+                b'}' => {
+                    depth = depth.checked_sub(1)?;
+                    if depth == 0 {
+                        return Some(pos + 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+        pos += 1;
+    }
+    None
+}
+
+/// The span of the control-sequence name a definition command introduces,
+/// given the offset just past the definition command itself: braced
+/// (`\newcommand{\citeY}...`) or bare (`\newcommand\citeY...`,
+/// `\def\citeY#1...`), with an optional `*` and whitespace before it.
+fn definition_name_span(bytes: &[u8], after_command: usize) -> Option<(usize, usize)> {
+    let mut pos = skip_ascii_whitespace(bytes, after_command);
+    if bytes.get(pos) == Some(&b'*') {
+        pos = skip_ascii_whitespace(bytes, pos + 1);
+    }
+    match bytes.get(pos) {
+        Some(b'\\') => consume_control_sequence(bytes, pos).map(|end| (pos, end)),
+        Some(b'{') => {
+            let group_end = braced_group_end(bytes, pos)?;
+            let inner = skip_ascii_whitespace(bytes, pos + 1);
+            let end = consume_control_sequence(bytes, inner)?;
+            (end <= group_end).then_some((inner, end))
+        }
+        _ => None,
+    }
+}
+
+/// Byte spans of the names introduced by macro definitions in `content`.
+/// A citation match starting exactly at such a name is the definition
+/// itself, not an invocation: for an unbraced name the citation regex
+/// otherwise consumes the `[nargs]` bracket as a citation optional
+/// argument and misreads the definition body as its key list (the body
+/// `{1}` yielded the bare key `1`, and `{\cite[#1]{#2}}` yielded the
+/// composite key `\cite[#1]{#2`). Usages of the defined macro elsewhere
+/// keep their literal keys; parameter keys inside bodies are dropped by
+/// [`is_macro_parameter_key`].
+fn macro_definition_name_spans(content: &str) -> Vec<(usize, usize)> {
+    let bytes = content.as_bytes();
+    let mut spans = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'\\' || preceded_by_odd_backslashes(bytes, i) {
+            i += 1;
+            continue;
+        }
+        let Some((name, after)) = tex_command_name(bytes, i) else {
+            i += 1;
+            continue;
+        };
+        if is_macro_definition_command(name)
+            && let Some(span) = definition_name_span(bytes, after)
+        {
+            spans.push(span);
+        }
+        i = after;
+    }
+    spans
+}
+
 pub struct LatexParser {
     keys: HashSet<String>,
     cites_all: bool,
@@ -420,15 +558,21 @@ impl LatexParser {
             let trimmed = k.trim();
             if trimmed == "*" {
                 self.cites_all = true;
-            } else if !trimmed.is_empty() {
+            } else if !trimmed.is_empty() && !is_macro_parameter_key(trimmed) {
                 self.keys.insert(trimmed.to_string());
             }
         }
     }
 
     fn extract_citations_from_text(&mut self, content: &str) {
+        let defined_names = macro_definition_name_spans(content);
         for mat in CITE_CMD_START.find_iter(content) {
             if preceded_by_odd_backslashes(content.as_bytes(), mat.start()) {
+                continue;
+            }
+            // A match at a name a macro definition introduces is the
+            // definition, not a citation invocation.
+            if defined_names.iter().any(|&(start, _)| start == mat.start()) {
                 continue;
             }
             let cmd_str = mat.as_str().trim_start_matches('\\');

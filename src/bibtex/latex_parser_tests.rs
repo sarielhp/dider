@@ -240,3 +240,88 @@ fn test_extract_bib_files_rejects_directory_traversal_and_absolute_paths() {
     assert_eq!(bibs, vec![valid_canon, sub_canon]);
     assert!(!bibs.contains(&secret_bib));
 }
+
+#[test]
+fn test_providecommand_macro_parameters_are_not_citation_keys() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.tex");
+    std::fs::write(
+        &main,
+        "\\providecommand{\\citeY}[2]{\\cite[#1]{#2}}\n\
+         \\providecommand{\\tciteY}[2]{\\tcite[#1]{#2}}\n\
+         \\cite{realkey}\n",
+    )
+    .unwrap();
+    assert_eq!(LatexParser::extract_keys(&main).unwrap(), vec!["realkey"]);
+}
+
+#[test]
+fn test_def_macro_parameter_is_not_a_citation_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.tex");
+    std::fs::write(
+        &main,
+        "\\def\\x#1{\\cite{#1}}\n\\def\\y#1#2{\\cite[#1]{#2}}\n\\cite{realkey}\n",
+    )
+    .unwrap();
+    assert_eq!(LatexParser::extract_keys(&main).unwrap(), vec!["realkey"]);
+}
+
+#[test]
+fn test_other_definition_commands_ignore_macro_parameters() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.tex");
+    std::fs::write(
+        &main,
+        "\\renewcommand{\\citeY}[2]{\\cite[#1]{#2}}\n\
+         \\DeclareRobustCommand{\\citeY}[2]{\\cite[#1]{#2}}\n\
+         \\newcommand{\\citeY}[2]{\\cite[#1]{#2}}\n\
+         \\newcommand*{\\citeZ}[1]{\\cite{#1}}\n\
+         \\gdef\\y#1{\\cite{#1}}\n\
+         \\edef\\z{\\cite{#1}}\n\
+         \\newenvironment{citeenv}[1]{\\cite{#1}}{}\n\
+         \\newcommand{\\outer}[1]{\\newcommand{\\inner}[1]{\\cite{##1}}}\n\
+         \\newcommand{\\foo}[1]{\\cite{pre#1}}\n\
+         \\cite{realkey}\n",
+    )
+    .unwrap();
+    assert_eq!(LatexParser::extract_keys(&main).unwrap(), vec!["realkey"]);
+}
+
+#[test]
+fn test_literal_citations_in_macro_bodies_are_kept() {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.tex");
+    std::fs::write(
+        &main,
+        "\\providecommand{\\citeY}[2]{\\cite[#1]{#2}}\n\
+         \\newcommand{\\me}{\\cite{h-gaa-11}}\n\
+         \\newcommand{\\foo}[1]{\\cite{literal_key}}\n\
+         \\citeY{wrapperkey}\n\
+         \\cite{realkey}\n",
+    )
+    .unwrap();
+    assert_eq!(
+        LatexParser::extract_keys(&main).unwrap(),
+        vec!["h-gaa-11", "literal_key", "realkey", "wrapperkey"]
+    );
+}
+
+#[test]
+fn test_unbraced_definition_name_is_not_a_citation() {
+    // Root cause of the bare `1` key: the defined name `\citeY` matches the
+    // citation regex, its `[2]` argument count was consumed as a citation
+    // optional argument, and the body `{1}` was misread as the key list
+    // (likewise `{\cite[#1]{#2}}` yielded the composite `\cite[#1]{#2`).
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main.tex");
+    std::fs::write(
+        &main,
+        "\\newcommand\\citeY[2]{1}\n\
+         \\newcommand\\citeY[2]{\\cite[#1]{#2}}\n\
+         \\newcommand*\\tciteY[2]{\\tcite[#1]{#2}}\n\
+         \\cite{realkey}\n",
+    )
+    .unwrap();
+    assert_eq!(LatexParser::extract_keys(&main).unwrap(), vec!["realkey"]);
+}
