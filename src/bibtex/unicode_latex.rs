@@ -257,10 +257,17 @@ fn lookup<'a>(table: &'a [(char, &'a str)], c: char) -> Option<&'a str> {
 /// `base` with the combining `marks` applied, innermost first, e.g.
 /// `{\'e}`, `{\v{c}}`, `{\'{\i}}`, `{\'{\^e}}`. `None` if a mark is unknown.
 fn accented(base: char, marks: &[char]) -> Option<String> {
-    let first_above = ACCENTS.iter().find(|a| Some(&a.0) == marks.first())?.2;
+    if marks.is_empty() {
+        return None;
+    }
+    // A mark above the letter (in any position: `\d{\i}` under an acute
+    // accent still needs the dotless form) drops the dot of `i`/`j`.
+    let any_above = marks
+        .iter()
+        .any(|m| ACCENTS.iter().any(|a| a.0 == *m && a.2));
     let mut inner = match base {
-        'i' if first_above => "\\i".to_string(),
-        'j' if first_above => "\\j".to_string(),
+        'i' if any_above => "\\i".to_string(),
+        'j' if any_above => "\\j".to_string(),
         _ => base.to_string(),
     };
     for mark in marks {
@@ -313,6 +320,9 @@ struct Writer {
     /// A math control word was just written inside `$...$`; a following
     /// letter needs a separating space.
     after_control_word: bool,
+    /// The previous source character was an unescaped backslash, so a `$`
+    /// seen now is escaped (`\$`); after `\\` the next `$` opens math.
+    escaped: bool,
 }
 
 impl Writer {
@@ -325,25 +335,38 @@ impl Writer {
         }
     }
 
-    fn ascii(&mut self, c: char, prev: Option<char>) {
+    fn ascii(&mut self, c: char) {
         self.flush_math();
         if self.after_control_word && c.is_ascii_alphabetic() {
             self.out.push(' ');
         }
         self.after_control_word = false;
-        if c == '$' && prev != Some('\\') {
+        let was_escaped = self.escaped;
+        if c == '$' && !was_escaped {
             self.in_math = !self.in_math;
         }
+        self.escaped = c == '\\' && !was_escaped;
         self.out.push(c);
     }
 
     fn text(&mut self, s: &str) {
         self.flush_math();
         self.after_control_word = false;
+        self.escaped = false;
+        self.out.push_str(s);
+    }
+
+    /// Copies a span taken literally (`\url{...}`, the first argument of
+    /// `\href{...}{...}`): no conversion, no `$` toggling, no reporting.
+    fn verbatim(&mut self, s: &str) {
+        self.flush_math();
+        self.after_control_word = false;
+        self.escaped = false;
         self.out.push_str(s);
     }
 
     fn math(&mut self, s: &str) {
+        self.escaped = false;
         let ends_in_word = s.ends_with(|c: char| c.is_ascii_alphabetic()) && s.starts_with('\\');
         if self.in_math {
             if self.after_control_word && s.starts_with(|c: char| c.is_ascii_alphabetic()) {
@@ -364,6 +387,44 @@ impl Writer {
     }
 }
 
+/// If a `\url{...}` or a `\href{...}` (first argument only) starts at
+/// `chars[i]`, the index just past the span taken literally. The URL in
+/// either command is not text: converting an accented letter or a math
+/// symbol inside it would corrupt the link.
+fn verbatim_span_end(chars: &[char], i: usize) -> Option<usize> {
+    let mut j = i + 1;
+    while chars.get(j).is_some_and(|c| c.is_ascii_alphabetic()) {
+        j += 1;
+    }
+    let name: String = chars[i + 1..j].iter().collect();
+    if name != "url" && name != "href" {
+        return None;
+    }
+    while chars.get(j).is_some_and(|c| c.is_whitespace()) {
+        j += 1;
+    }
+    if chars.get(j) != Some(&'{') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut p = j;
+    while let Some(&c) = chars.get(p) {
+        match c {
+            '\\' => p += 1,
+            '{' => depth += 1,
+            '}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(p + 1);
+                }
+            }
+            _ => {}
+        }
+        p += 1;
+    }
+    None
+}
+
 /// Converts `s`; returns the new text and the characters left unconverted.
 pub fn to_latex(s: &str) -> (String, Vec<char>) {
     if s.is_ascii() {
@@ -375,13 +436,20 @@ pub fn to_latex(s: &str) -> (String, Vec<char>) {
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i];
+        if c == '\\'
+            && let Some(end) = verbatim_span_end(&chars, i)
+        {
+            w.verbatim(&chars[i..end].iter().collect::<String>());
+            i = end;
+            continue;
+        }
         let mut j = i + 1;
         while j < chars.len() && is_combining_mark(chars[j]) {
             j += 1;
         }
         let marks = &chars[i + 1..j];
         if c.is_ascii() && marks.is_empty() {
-            w.ascii(c, i.checked_sub(1).map(|p| chars[p]));
+            w.ascii(c);
         } else {
             match convert_cluster(c, marks) {
                 Piece::Text(t) => w.text(&t),
@@ -422,7 +490,10 @@ pub fn brace_accents(s: &str) -> String {
                 match c {
                     '{' => depth += 1,
                     '}' => depth = depth.saturating_sub(1),
-                    '$' => in_math = !in_math,
+                    // A `$` inside braces (a `\url{...$...}` argument, a
+                    // braced group) does not open math at this level; only
+                    // a depth-zero `$` toggles, so it cannot leak state.
+                    '$' if depth == 0 => in_math = !in_math,
                     _ => {}
                 }
             }
@@ -485,9 +556,24 @@ fn dollar_count(s: &str) -> usize {
     n
 }
 
+/// True when two unescaped `$` are adjacent (display math). An escaped
+/// `\$` next to a math-opening `$` (`\$$x$`) is not display math.
+fn has_display_math(s: &str) -> bool {
+    let (mut escaped, mut prev_dollar) = (false, false);
+    for c in s.chars() {
+        let dollar = c == '$' && !escaped;
+        if dollar && prev_dollar {
+            return true;
+        }
+        prev_dollar = dollar;
+        escaped = c == '\\' && !escaped;
+    }
+    false
+}
+
 /// What is wrong with the `$` delimiters of `s`, if anything.
 pub fn math_problem(s: &str) -> Option<&'static str> {
-    if s.contains("$$") {
+    if has_display_math(s) {
         Some("'$$' starts display math; probably two math parts written together or a typo")
     } else if dollar_count(s) % 2 == 1 {
         Some("odd number of '$'")
@@ -502,7 +588,7 @@ pub fn math_problem(s: &str) -> Option<&'static str> {
 /// `$` or with `$$` are left as they are.
 pub fn brace_math(s: &str) -> String {
     let has_math = s.contains('$') || s.contains("\\(");
-    if !has_math || s.contains("$$") || dollar_count(s) % 2 == 1 {
+    if !has_math || has_display_math(s) || dollar_count(s) % 2 == 1 {
         return s.to_string();
     }
     let mut out = String::with_capacity(s.len() + 4);
@@ -566,30 +652,114 @@ fn note_unknown(report: &mut UnicodeReport, place: String, unknown: Vec<char>) {
     report.unconverted.push((place, seen.into_iter().collect()));
 }
 
-/// One accented letter in braces: `{\"o}`, `{\H{o}}`, `{\v C}`, `{\'\i}`.
-static SPECIAL_CHAR: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(
-        r#"^\{\\(?:([`'^"~=.])|([Hvcdbkur])\s)?\s*(?:\{\s*([A-Za-z]|\\[ij])\s*\}|(\\[ij])\b|([A-Za-z]))\}$|^\{\\([Hvcdbkur])\{\s*([A-Za-z]|\\[ij])\s*\}\}$"#,
-    )
-    .expect("valid regex")
-});
+/// Deepest accent nesting [`special_to_unicode`] accepts. Real stacked
+/// accents nest two or three deep (`{\'{\^e}}`); the cap keeps a crafted
+/// `{\'{\'...}}` from recursing without bound.
+const MAX_ACCENT_NESTING: usize = 8;
 
-/// The Unicode letter a BibTeX special character such as `{\H{o}}` or
-/// `{\ss}` stands for; `None` for anything more complex.
+fn accent_mark(cmd: &str) -> Option<char> {
+    ACCENTS.iter().find(|a| a.1 == cmd).map(|a| a.0)
+}
+
+fn skip_ascii_ws(bytes: &[u8], mut i: usize) -> usize {
+    while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
+        i += 1;
+    }
+    i
+}
+
+/// Byte just past the `}` matching the `{` at `start` in `bytes`.
+fn matching_brace_end(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut i = start;
+    while let Some(&b) = bytes.get(i) {
+        match b {
+            b'\\' => i += 1,
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The decomposed Unicode string (base letter, then its combining marks
+/// innermost first) that the inside of an accent argument stands for: a
+/// letter, `\i`/`\j`, an accent expression, or a braced group holding one.
+fn accent_arg_value(content: &str, depth: usize) -> Option<String> {
+    if depth > MAX_ACCENT_NESTING {
+        return None;
+    }
+    let content = content.trim();
+    if let Some(rest) = content.strip_prefix('{') {
+        let end = matching_brace_end(content.as_bytes(), 0)?;
+        if end != content.len() {
+            return None;
+        }
+        return accent_arg_value(&rest[..end - 2], depth + 1);
+    }
+    if let Some((value, end)) = parse_accent_expr(content, depth) {
+        return (end == content.len()).then_some(value);
+    }
+    let bytes = content.as_bytes();
+    match bytes {
+        [b'\\', b'i'] => Some("i".to_string()),
+        [b'\\', b'j'] => Some("j".to_string()),
+        [b] if b.is_ascii_alphabetic() => Some((*b as char).to_string()),
+        _ => None,
+    }
+}
+
+/// Parses one accent expression at the start of `s` (`\'e`, `\H{o}`,
+/// `\v C`, `\'{\i}`, `\d{\i}`): the decomposed string it stands for and
+/// the byte index just past it. The outer accent is applied last, so its
+/// combining mark goes after the argument's marks (`{\'{\^e}}` is
+/// `e` + circumflex + acute).
+fn parse_accent_expr(s: &str, depth: usize) -> Option<(String, usize)> {
+    if depth > MAX_ACCENT_NESTING {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    if bytes.first() != Some(&b'\\') {
+        return None;
+    }
+    let cmd = (*bytes.get(1)? as char).to_string();
+    let mark = accent_mark(&cmd)?;
+    let start = skip_ascii_ws(bytes, 2);
+    let (mut value, end) = if bytes.get(start) == Some(&b'{') {
+        let group_end = matching_brace_end(bytes, start)?;
+        let inner = accent_arg_value(&s[start + 1..group_end - 1], depth + 1)?;
+        (inner, group_end)
+    } else if s[start..].starts_with("\\i") {
+        ("i".to_string(), start + 2)
+    } else if s[start..].starts_with("\\j") {
+        ("j".to_string(), start + 2)
+    } else if bytes.get(start).is_some_and(u8::is_ascii_alphabetic) {
+        (((*bytes.get(start)?) as char).to_string(), start + 1)
+    } else {
+        return None;
+    };
+    value.push(mark);
+    Some((value, end))
+}
+
+/// The Unicode letter a BibTeX special character such as `{\H{o}}`,
+/// `{\'{\^e}}` (stacked accents) or `{\ss}` stands for; `None` for
+/// anything more complex.
 pub fn special_to_unicode(group: &str) -> Option<String> {
     if let Some((c, _)) = TEXT.iter().find(|(_, v)| *v == group) {
         return Some(c.to_string());
     }
-    let caps = SPECIAL_CHAR.captures(group)?;
-    let cmd = caps.get(1).or(caps.get(2)).or(caps.get(6))?.as_str();
-    let arg = [3, 4, 5, 7].iter().find_map(|&i| caps.get(i))?.as_str();
-    let base = match arg {
-        "\\i" => 'i',
-        "\\j" => 'j',
-        a => a.chars().next()?,
-    };
-    let (mark, _, _) = ACCENTS.iter().find(|a| a.1 == cmd)?;
-    Some([base, *mark].iter().collect::<String>().nfc().collect())
+    let inner = group.strip_prefix('{')?.strip_suffix('}')?;
+    let (value, end) = parse_accent_expr(inner.trim(), 0)?;
+    (skip_ascii_ws(inner.trim().as_bytes(), end) == inner.trim().len())
+        .then(|| value.nfc().collect())
 }
 
 /// The Unicode character a math command such as `\alpha` or `\le` stands
@@ -793,3 +963,7 @@ mod tests {
         assert_eq!(b(&once), once);
     }
 }
+
+#[cfg(test)]
+#[path = "unicode_latex_bug_hunt_tests.rs"]
+mod bug_hunt_tests;

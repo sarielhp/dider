@@ -165,10 +165,48 @@ fn classify_item(src: &str, at: usize) -> Item {
     if !special {
         return Item::Entry { body: open + 1 };
     }
-    match matching_close(bytes, open + 1, close) {
+    // `@string`/`@preamble` bodies are values: a quoted piece may contain
+    // the closing delimiter (`@string(x = "a)b")`), which `block_end`
+    // honours. `@comment` bodies are free text, where a quote is just a
+    // quote character, so they keep the plain brace matching.
+    let end = if kind.eq_ignore_ascii_case("comment") {
+        matching_close(bytes, open + 1, close)
+    } else {
+        block_end(bytes, open + 1, close)
+    };
+    match end {
         Some(end) => Item::Block { end },
         None => Item::Unterminated,
     }
+}
+
+/// Byte just past the `close` delimiter ending a `@string`/`@preamble`
+/// block opened before `start`, honouring nested braces and quoted
+/// pieces (a delimiter inside quotes, at brace depth zero, is text).
+fn block_end(bytes: &[u8], start: usize, close: u8) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut in_quote = false;
+    for (i, &b) in bytes.iter().enumerate().skip(start) {
+        if in_quote {
+            match b {
+                b'{' => depth += 1,
+                b'}' => depth = depth.checked_sub(1)?,
+                b'"' if depth == 0 => in_quote = false,
+                _ => {}
+            }
+            continue;
+        }
+        if depth == 0 && b == close {
+            return Some(i + 1);
+        }
+        match b {
+            b'{' => depth += 1,
+            b'}' => depth = depth.checked_sub(1)?,
+            b'"' if depth == 0 => in_quote = true,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Byte just past the `close` delimiter that ends a group opened before
@@ -207,18 +245,50 @@ struct EntryScan {
     end: usize,
 }
 
+/// Finds the comma (or closing delimiter) ending the entry key at `body`,
+/// recording `%` comments met on the way (a comment between the key and
+/// its comma is inside the entry, and a comma inside such a comment does
+/// not end the key). Returns that index and the comment-free key text.
+fn scan_key_end(
+    src: &str,
+    body: usize,
+    close: u8,
+    comments: &mut Vec<(usize, usize)>,
+) -> Option<(usize, String)> {
+    let bytes = src.as_bytes();
+    let mut key = String::new();
+    let mut segment = body;
+    let mut i = body;
+    loop {
+        match *bytes.get(i)? {
+            b if b == close || b == b',' => {
+                key.push_str(&src[segment..i]);
+                break;
+            }
+            b'%' => {
+                key.push_str(&src[segment..i]);
+                i = take_comment(bytes, i, comments);
+                segment = i;
+            }
+            _ => i += 1,
+        }
+    }
+    Some((i, key))
+}
+
 /// Scans an entry body at field level. Returns `None` for anything that is
 /// not a well-formed entry, so the caller leaves the source untouched.
 fn scan_entry(src: &str, body: usize) -> Option<EntryScan> {
     let bytes = src.as_bytes();
     let close = if bytes[body - 1] == b'(' { b')' } else { b'}' };
-    let key_end = body + src[body..].find([',', char::from(close)])?;
     let mut scan = EntryScan {
-        key: src[body..key_end].trim().to_string(),
+        key: String::new(),
         fields: Vec::new(),
         comments: Vec::new(),
         end: 0,
     };
+    let (key_end, key) = scan_key_end(src, body, close, &mut scan.comments)?;
+    scan.key = key.trim().to_string();
     let mut i = key_end;
     loop {
         i = skip_ws(bytes, i);
@@ -647,3 +717,7 @@ mod tests {
         assert_eq!(rep.total_changes(), 0);
     }
 }
+
+#[cfg(test)]
+#[path = "source_cleanup_bug_hunt_tests.rs"]
+mod bug_hunt_tests;

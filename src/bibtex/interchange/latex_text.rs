@@ -126,7 +126,8 @@ impl<'a> Decoder<'a> {
     }
 
     fn open_group(&mut self, i: usize) -> usize {
-        if self.s[i + 1..].starts_with('\\') {
+        // `{!`}`/`{?`}` are special characters too, not only `{\...}`.
+        if self.s[i + 1..].starts_with(['\\', '!', '?']) {
             let end = group_end(self.s, i);
             if let Some(letter) = special_to_unicode(&self.s[i..end]) {
                 self.out.push_str(&letter);
@@ -168,7 +169,11 @@ impl<'a> Decoder<'a> {
             '\'' | '"' | '^' | '`' | '~' | '=' | '.' => self
                 .bare_accent(i)
                 .unwrap_or_else(|| i + 1 + next.len_utf8()),
-            _ => self.push_at(i, 1 + next.len_utf8(), &next.to_string()),
+            _ => match math_command_to_unicode(&format!("\\{next}")) {
+                // `\|` outside math is the double vertical line too.
+                Some(sym) => self.push_at(i, 1 + next.len_utf8(), &sym.to_string()),
+                None => self.push_at(i, 1 + next.len_utf8(), &next.to_string()),
+            },
         }
     }
 
@@ -203,6 +208,16 @@ impl<'a> Decoder<'a> {
             && let Some(end) = self.bare_accent(i)
         {
             return end;
+        }
+        if name == "mathbb" {
+            let end = skip_group(self.s, name_end);
+            if end > name_end
+                && let Some(sym) =
+                    math_command_to_unicode(&format!("\\mathbb{}", &self.s[name_end..end]))
+            {
+                self.out.push(sym);
+                return end;
+            }
         }
         if let Some((_, symbol)) = TEXT_SYMBOLS.iter().find(|(n, _)| *n == name) {
             self.out.push(*symbol);
@@ -301,12 +316,34 @@ fn math_len(s: &str) -> Option<usize> {
     None
 }
 
+/// The double-struck letter `\mathbb{X}` stands for, if the part of the
+/// math body after `\mathbb` is exactly `{X}` with a known `X`: the symbol
+/// and how many characters (`\mathbb` included) the body iterator must
+/// skip past. Without this the command name is dropped like formatting
+/// markup and only the bare letter survives (`$\mathbb{N}$` -> `N`).
+fn mathbb_symbol(rest: &str, name_len: usize) -> Option<(char, usize)> {
+    let inner = rest[name_len..].strip_prefix('{')?;
+    let letter = inner.chars().next()?;
+    if !inner[letter.len_utf8()..].starts_with('}') {
+        return None;
+    }
+    let symbol = math_command_to_unicode(&format!("\\mathbb{{{letter}}}"))?;
+    Some((symbol, name_len + letter.len_utf8() + 2))
+}
+
 /// Unicode text of simple math (`\alpha`, `\le`, `n \log n`); `None` when a
 /// command has no Unicode form or the math has sub- or superscripts, so the
 /// caller keeps the TeX source (`R^d` in plain text would lose the math).
 fn decode_math(body: &str) -> Option<String> {
     if body.contains(['^', '_']) {
         return None;
+    }
+    // A lone `'`/`''` body is TeX prime notation, not a quote: the
+    // forward table writes ′/″ exactly this way inside `$...$`.
+    match body.trim() {
+        "'" => return Some("\u{2032}".to_string()),
+        "''" => return Some("\u{2033}".to_string()),
+        _ => {}
     }
     let mut out = String::new();
     let mut chars = body.char_indices().peekable();
@@ -320,10 +357,26 @@ fn decode_math(body: &str) -> Option<String> {
                     .unwrap_or(rest.len());
                 if len == 0 {
                     let next = chars.next()?.1;
-                    out.push(if next == ',' { ' ' } else { next });
+                    if next == ',' {
+                        out.push(' ');
+                    } else if let Some(sym) = math_command_to_unicode(&format!("\\{next}")) {
+                        // `\|` is the double vertical line, not a bare `|`.
+                        out.push(sym);
+                    } else {
+                        out.push(next);
+                    }
                     continue;
                 }
                 let name = &rest[..len];
+                if name == "mathbb"
+                    && let Some((sym, skip)) = mathbb_symbol(rest, len)
+                {
+                    out.push(sym);
+                    for _ in 0..skip {
+                        chars.next();
+                    }
+                    continue;
+                }
                 if MATH_OPERATORS.contains(&name) {
                     out.push_str(name);
                 } else if let Some(sym) = math_command_to_unicode(&format!("\\{name}")) {
