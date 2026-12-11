@@ -230,6 +230,9 @@ fn emit_result(
     // Default is a stdout preview; only `-i` or `-o` write anything.
     if let Some(out_path) = &args.output {
         let out_target = crate::fs_utils::resolved_write_target(Path::new(out_path))?;
+        if !args.no_backup {
+            crate::fs_utils::backup_before_rewrite(&out_target, formatted.as_bytes())?;
+        }
         crate::fs_utils::replace_atomically(&out_target, formatted.as_bytes())?;
         print_summary(report, &args.file, args.strip_junk_fields, false);
         println!("Wrote repaired bibliography to {}.", out_path);

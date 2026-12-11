@@ -323,6 +323,22 @@ pub fn backup_before_rewrite(path: &Path, new_bytes: &[u8]) -> anyhow::Result<Op
     write_backup(&target, &current).map(Some)
 }
 
+/// Replaces `path` with `bytes`, first saving its previous contents to the
+/// undo backup when `backup` is set. Returns the backup path if one was written.
+pub fn rewrite_with_backup(
+    path: &Path,
+    bytes: &[u8],
+    backup: bool,
+) -> anyhow::Result<Option<PathBuf>> {
+    let bak = if backup {
+        backup_before_rewrite(path, bytes)?
+    } else {
+        None
+    };
+    replace_atomically(path, bytes)?;
+    Ok(bak)
+}
+
 pub fn relative_path_between(path: &Path, base: &Path) -> Option<PathBuf> {
     let mut path_comps = path.components().peekable();
     let mut base_comps = base.components().peekable();

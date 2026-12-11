@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `<file>.bak` now holds the version before the most recent in-place rewrite, so `dider undo` reverts exactly the last write. Previously it was written once and kept the pre-dider original, which made `undo` restore the oldest version. A rewrite that changes nothing keeps the existing backup.
-- In-place writes that kept no backup now save one too: `bibfile add <doi>`, `bibfile merge`, `bibfile pdf`, `bibfile refs` (existing output file and `--main` sync), `bibfile format keys -i`, and `latex fix-keys` (for the `.tex` file).
+- In-place writes that kept no backup now save one too: `bibfile add <doi>`, `bibfile merge`, `bibfile pdf`, `bibfile refs` (existing output file and `--main` sync), `bibfile format keys -i`, and `latex fix-keys` (for the `.tex` file). Overwriting an existing `-o` output (`audit`, `bibfile fix`, `bibfile format file`, `enrich`, `enrich versions`) backs it up as well, unless `--no-backup` is given.
+- `bibfile extract` fails and rolls the target back if its backup cannot be written.
 - `bibfile extract` backs up the target once per successful run (also when it only adds entries), instead of only when pruning; a failed run no longer touches the backup.
 
 ## [0.2.38] - 2026-12-02

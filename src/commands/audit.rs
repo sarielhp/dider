@@ -1066,19 +1066,19 @@ fn write_or_print_results(
         print_citation_integrity_report(audited_items, None, Some("[Dry run: no files modified]"));
     } else if let Some(out_path) = &args.output {
         let out_target = crate::fs_utils::resolved_write_target(Path::new(out_path))?;
-        crate::fs_utils::replace_atomically(&out_target, output_content.as_bytes())?;
+        crate::fs_utils::rewrite_with_backup(
+            &out_target,
+            output_content.as_bytes(),
+            !args.no_backup,
+        )?;
         print_citation_integrity_report(
             audited_items,
             None,
             Some(&format!("Audited bibliography written to {out_path}.")),
         );
     } else {
-        let bak_path = if !args.no_backup {
-            crate::fs_utils::backup_before_rewrite(target_path, output_content.as_bytes())?
-        } else {
-            None
-        };
-        crate::fs_utils::replace_atomically(target_path, output_content.as_bytes())?;
+        let bytes = output_content.as_bytes();
+        let bak_path = crate::fs_utils::rewrite_with_backup(target_path, bytes, !args.no_backup)?;
         print_citation_integrity_report(
             audited_items,
             bak_path.as_deref(),

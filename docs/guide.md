@@ -624,7 +624,7 @@ dider latex check -E
 ```
 
 ### Undoing In-Place Rewrites (`undo`)
-Every command that rewrites an existing file in place first saves the previous version to `<file>.bak` beside it, replacing any older backup: `dider audit`, `bibfile add` (DOI/URL or `key`), `bibfile extract`, `bibfile fix -i`, `bibfile merge`, `bibfile pdf`, `bibfile refs` (existing output file and `--main` sync), `bibfile verify`, `bibfile format file -i`, `bibfile format keys -i`, `enrich -i`, `enrich versions -i`, `latex extract` (for an overwritten output file), and `latex fix-keys` (for the `.tex` file). `dider undo` reverts that last write:
+Every command that rewrites an existing file (in place, or as its `-o` output) first saves the previous version to `<file>.bak` beside it, replacing any older backup: `dider audit`, `bibfile add` (DOI/URL or `key`), `bibfile extract`, `bibfile fix -i`, `bibfile merge`, `bibfile pdf`, `bibfile refs` (existing output file and `--main` sync), `bibfile verify`, `bibfile format file -i`, `bibfile format keys -i`, `enrich -i`, `enrich versions -i`, `latex extract` (for an overwritten output file), and `latex fix-keys` (for the `.tex` file). `dider undo` reverts that last write:
 
 ```bash
 # Swap paper.bib with paper.bib.bak (the replaced version moves into paper.bib.bak):
@@ -641,7 +641,7 @@ dider undo paper.bib
 - Without a backup, `undo` reports the expected `.bak` path and exits non-zero.
 - Only one level is kept: `<file>.bak` holds the state before the most recent write (a rewrite that changes nothing keeps it). After an `undo`, the next write replaces the backup, so the undone version is no longer reachable.
 - `bibfile extract` backs up once per run, after the run succeeds, so one `undo` reverts the whole run even though the pipeline may write the target several times.
-- A run with `--no-backup` leaves `<file>.bak` untouched, so a later `undo` skips that run and reverts to the version before the earlier backed-up write. Writing to a separate output file with `-o` does not back that file up.
+- A run with `--no-backup` leaves `<file>.bak` untouched, so a later `undo` skips that run and reverts to the version before the earlier backed-up write.
 
 ### Selecting the Parser Engine
 `dider` features dual parsing engines:

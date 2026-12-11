@@ -1416,3 +1416,33 @@ async fn test_extract_embedded_fills_cited_keys_from_main_bib() {
     );
     assert!(db.macros.iter().any(|(name, _)| name == "DCG"));
 }
+
+#[tokio::test]
+async fn test_prune_rolls_back_when_backup_cannot_be_written() {
+    let _guard = TEST_MUTEX.lock().await;
+    let temp_dir = tempfile::tempdir().unwrap();
+    let (_main_bib, _cfg, _env_guard) = setup_test_config_and_bib(temp_dir.path(), THREE_ENTRY_BIB);
+
+    let tex_file = temp_dir.path().join("paper.tex");
+    std::fs::write(
+        &tex_file,
+        "\\documentclass{article}\\begin{document}\\cite{a}\\end{document}",
+    )
+    .unwrap();
+    let target = temp_dir.path().join("paper.bib");
+    std::fs::write(&target, THREE_ENTRY_BIB).unwrap();
+    // A non-empty directory where the backup goes makes the backup fail.
+    let bak_dir = temp_dir.path().join("paper.bib.bak");
+    std::fs::create_dir(&bak_dir).unwrap();
+    std::fs::write(bak_dir.join("keep"), "x").unwrap();
+
+    let tex = tex_file.to_string_lossy().to_string();
+    let res = run_bibfile_extract(&tex, &[], None, true, true, false, true).await;
+    let err = res
+        .expect_err("a failed backup must fail the run")
+        .to_string();
+    assert!(err.contains("restored to its previous state"), "{err}");
+    // The pruned entries are not lost: the target is back to its original.
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), THREE_ENTRY_BIB);
+    assert!(bak_dir.join("keep").exists());
+}

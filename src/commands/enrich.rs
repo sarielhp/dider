@@ -324,6 +324,9 @@ fn emit_enriched_output(
         }
         OutputMode::File(out_file) => {
             let out_target = crate::fs_utils::resolved_write_target(Path::new(out_file))?;
+            if !no_backup {
+                crate::fs_utils::backup_before_rewrite(&out_target, formatted.as_bytes())?;
+            }
             crate::fs_utils::replace_atomically(&out_target, formatted.as_bytes())?;
             eprintln!(
                 "Saved enriched bibliography to {}.",
@@ -565,7 +568,7 @@ fn save_or_print_versions(
         }
         OutputMode::File(out_path) => {
             let out_target = crate::fs_utils::resolved_write_target(Path::new(out_path))?;
-            let added = append_companions_to_file(&out_target, new_entries, false)?;
+            let added = append_companions_to_file(&out_target, new_entries, !no_backup)?;
             eprintln!("Appended {added} companion version(s) to {out_path}.");
         }
         OutputMode::DryRun | OutputMode::Stdout => {

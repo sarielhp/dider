@@ -118,11 +118,14 @@ pub async fn run_extract(
         execute_extraction_pipeline(tex_path, &target_path, &sources_db, &mut target_db, opts).await
     };
 
-    if let Err(e) = pipeline_res {
+    // The backup is recorded after the run; if that fails, the run is rolled
+    // back so the previous contents are never left without a copy.
+    let outcome =
+        pipeline_res.and_then(|()| backup_run_original(&target_path, original_content.as_deref()));
+    if let Err(e) = outcome {
         let note = rollback_target_bib(&target_path, original_content.as_deref());
         return Err(anyhow::anyhow!("{e:#}\n{note}"));
     }
-    backup_run_original(&target_path, original_content.as_deref())?;
 
     if !is_embedded_bib && target_bib.is_none() && !opts.is_global && original_content.is_none() {
         println!("Created: {}", target_path.display());

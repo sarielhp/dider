@@ -215,6 +215,7 @@ pub async fn run_format_file_dest(
         }
         FormatDestination::OutputFile(out_file) => {
             let out_target = crate::fs_utils::resolved_write_target(Path::new(&out_file))?;
+            crate::fs_utils::backup_before_rewrite(&out_target, formatted.as_bytes())?;
             crate::fs_utils::replace_atomically(&out_target, formatted.as_bytes())?;
             println!(
                 "Formatted {} into {}.",
