@@ -160,8 +160,16 @@ impl Format {
 /// `2019/05/12/Spring` into year, month and day; parts that are not
 /// numbers in range are skipped.
 pub fn parse_date(value: &str) -> (Option<String>, Option<u8>, Option<u8>) {
+    // Drop the time of an ISO datetime (`2019-05-12T10:30:00`). Splitting on
+    // every `T` would break upper-case month names such as `OCT` or `AUGUST`.
+    let value = value
+        .split_once('T')
+        .filter(|(date, _)| {
+            date.len() == 10 && date.bytes().all(|b| b.is_ascii_digit() || b == b'-')
+        })
+        .map_or(value, |(date, _)| date);
     let mut parts = value
-        .split(['/', '-', ' ', '.', 'T'])
+        .split(['/', '-', ' ', '.'])
         .map(str::trim)
         .filter(|p| !p.is_empty());
     let year = parts
@@ -283,6 +291,18 @@ mod tests {
             parse_date("2019-05-12T10:30:00"),
             (Some("2019".into()), Some(5), Some(12))
         );
+        // Upper-case month names contain `T`; they must not be split.
+        for (raw, month) in [
+            ("2019/OCT/12", 10),
+            ("2019 AUGUST 12", 8),
+            ("2019/SEPT/12", 9),
+        ] {
+            assert_eq!(
+                parse_date(raw),
+                (Some("2019".into()), Some(month), Some(12)),
+                "{raw}"
+            );
+        }
         assert_eq!(month_number("Sept."), Some(9));
         assert_eq!(month_number("September"), Some(9));
         assert_eq!(month_number("Marching"), None);
