@@ -125,6 +125,14 @@ impl FixReport {
             ),
         );
         add(
+            s.unwrapped_values.len(),
+            format!(
+                "Re-wrapped {} value(s) missing their outer braces: {}",
+                s.unwrapped_values.len(),
+                pairs(&s.unwrapped_values)
+            ),
+        );
+        add(
             self.parens_upgraded,
             format!(
                 "Upgraded {} legacy parenthesized entry delimiter(s) to '{{...}}'",

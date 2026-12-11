@@ -100,6 +100,11 @@ fn add_source_findings(
             source.stray_at_signs
         ));
     }
+    for (key, field) in &source.unwrapped_values {
+        results.errors.push(format!(
+            "[{key}] field '{field}' value is missing its outer braces (BibTeX cannot read it)"
+        ));
+    }
 }
 
 fn report_lint_results(results: &crate::linter::LintResult) -> anyhow::Result<()> {

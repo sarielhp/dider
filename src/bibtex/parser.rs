@@ -1009,9 +1009,10 @@ pub fn parse_bib(content: &str) -> anyhow::Result<BibDatabase> {
 }
 
 /// Parses BibTeX source. The source is first passed through
-/// [`crate::source_cleanup::clean_entries`], so comments inside entries
-/// and repeated fields never make a file unreadable; a one-line
-/// note on stderr says when that changed anything.
+/// [`crate::source_cleanup::clean_entries`], so comments inside entries,
+/// repeated fields and values missing their outer braces never make a
+/// file unreadable; a one-line note on stderr says when that changed
+/// anything.
 pub fn parse_bib_with_hint(content: &str, file_hint: Option<&str>) -> anyhow::Result<BibDatabase> {
     let (cleaned, report) = crate::source_cleanup::clean_entries(content);
     if let Some(note) = report.note() {

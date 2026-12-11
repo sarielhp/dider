@@ -8,6 +8,10 @@
 //!   the entry, so nothing is lost.
 //! - An `@` in free text that does not start an entry would make BibTeX read
 //!   a bogus entry, so it is written as `(at)`.
+//! - A field value whose outer braces were stripped (the legacy dider
+//!   formatter emitted e.g. `title = {{PhantomNet}}: {{Research...}}` for
+//!   the value `{PhantomNet}: {Research...}`) is re-wrapped in braces, so
+//!   the value reads exactly as it did before its braces were lost.
 //!
 //! Anything the scan cannot understand is copied verbatim so the parser
 //! reports it exactly as before.
@@ -19,6 +23,9 @@ pub struct SourceReport {
     pub duplicate_fields_removed: Vec<(String, String)>,
     /// `(entry key, field)` for repeats with a different value.
     pub duplicate_fields_conflicting: Vec<(String, String)>,
+    /// `(entry key, field)` whose value lost its outer braces and was
+    /// re-wrapped.
+    pub unwrapped_values: Vec<(String, String)>,
     pub stray_at_signs: usize,
 }
 
@@ -27,6 +34,7 @@ impl SourceReport {
         self.comments_hoisted
             + self.duplicate_fields_removed.len()
             + self.duplicate_fields_conflicting.len()
+            + self.unwrapped_values.len()
             + self.stray_at_signs
     }
 
@@ -50,6 +58,12 @@ impl SourceReport {
             parts.push(format!(
                 "read {} stray '@' in comments as text",
                 self.stray_at_signs
+            ));
+        }
+        if !self.unwrapped_values.is_empty() {
+            parts.push(format!(
+                "re-wrapped {} value(s) missing their outer braces",
+                self.unwrapped_values.len()
             ));
         }
         (!parts.is_empty()).then(|| parts.join(", "))
@@ -180,6 +194,8 @@ struct FieldSpan {
     /// From the field name through its trailing comma (if any).
     start: usize,
     end: usize,
+    /// Byte range of a value missing its outer braces, to be re-wrapped.
+    wrap: Option<(usize, usize)>,
 }
 
 struct EntryScan {
@@ -224,11 +240,55 @@ fn is_name_byte(b: u8) -> bool {
 }
 
 fn take_comment(bytes: &[u8], start: usize, comments: &mut Vec<(usize, usize)>) -> usize {
-    let end = bytes[start..]
+    let end = comment_end(bytes, start);
+    comments.push((start, end));
+    end
+}
+
+fn comment_end(bytes: &[u8], start: usize) -> usize {
+    bytes[start..]
         .iter()
         .position(|&b| b == b'\n')
-        .map_or(bytes.len(), |n| start + n);
-    comments.push((start, end));
+        .map_or(bytes.len(), |n| start + n)
+}
+
+/// Skips whitespace and `%` comment lines without recording them
+/// (lookahead only).
+fn skip_ws_and_comment_lines(bytes: &[u8], mut i: usize) -> usize {
+    loop {
+        i = skip_ws(bytes, i);
+        if bytes.get(i) != Some(&b'%') {
+            return i;
+        }
+        i = comment_end(bytes, i);
+    }
+}
+
+/// True when a field assignment (`name =`) starts at or after `pos`.
+fn field_assignment_at(bytes: &[u8], pos: usize) -> bool {
+    let mut i = skip_ws_and_comment_lines(bytes, pos);
+    let start = i;
+    while bytes.get(i).copied().is_some_and(is_name_byte) {
+        i += 1;
+    }
+    if i == start {
+        return false;
+    }
+    i = skip_ws_and_comment_lines(bytes, i);
+    bytes.get(i) == Some(&b'=')
+}
+
+/// True when the text after a comma starts the next field or ends the
+/// entry, as opposed to continuing a value that lost its outer braces.
+fn is_field_boundary(bytes: &[u8], after_comma: usize, close: u8) -> bool {
+    let i = skip_ws_and_comment_lines(bytes, after_comma);
+    bytes.get(i) == Some(&close) || field_assignment_at(bytes, i)
+}
+
+fn trim_ws_end(bytes: &[u8], mut end: usize, start: usize) -> usize {
+    while end > start && bytes[end - 1].is_ascii_whitespace() {
+        end -= 1;
+    }
     end
 }
 
@@ -255,9 +315,13 @@ fn scan_field(src: &str, start: usize, close: u8, scan: &mut EntryScan) -> Optio
         return None;
     }
     let mut pieces: Vec<&str> = Vec::new();
+    let mut value_start: Option<usize> = None;
     i += 1;
     loop {
         i = skip_ws_and_comments(bytes, i, &mut scan.comments);
+        if value_start.is_none() {
+            value_start = Some(i);
+        }
         let piece_end = piece_end(bytes, i)?;
         pieces.push(&src[i..piece_end]);
         i = skip_ws_and_comments(bytes, piece_end, &mut scan.comments);
@@ -266,19 +330,89 @@ fn scan_field(src: &str, start: usize, close: u8, scan: &mut EntryScan) -> Optio
         }
         i += 1;
     }
+    let value_start = value_start?;
     let mut end = i;
+    let mut wrap: Option<(usize, usize)> = None;
     if bytes.get(end) == Some(&b',') {
         end += 1;
     } else if bytes.get(end) != Some(&close) {
-        return None;
+        let (raw_end, next) = unwrapped_value(src, value_start, i, close)?;
+        if scan
+            .comments
+            .iter()
+            .any(|&(s, _)| (value_start..raw_end).contains(&s))
+        {
+            return None;
+        }
+        wrap = Some((value_start, raw_end));
+        end = next;
     }
+    let value = match wrap {
+        Some((s, e)) => src[s..e].to_string(),
+        None => pieces.join(" # "),
+    };
     scan.fields.push(FieldSpan {
         name,
-        value: pieces.join(" # "),
+        value,
         start,
         end,
+        wrap,
     });
     Some(end)
+}
+
+/// Finds the end of a value that lost its outer braces, e.g.
+/// `{{PhantomNet}}: {{Research Infrastructure}} for {{Mobile
+/// Networking}}, {{Cloud Computing}}` followed by the next field.
+/// The value starts with a braced piece and continues with bare text
+/// and braced groups until a comma that starts the next field (or the
+/// entry close); commas inside the continuation are part of the value.
+/// Returns `(value end, index just past the boundary)`. The caller only
+/// reaches this when the strict piece parse failed, and a following
+/// field assignment at the failure point (a missing comma between
+/// fields) is rejected so the parser still reports that instead.
+fn unwrapped_value(
+    src: &str,
+    start: usize,
+    after_pieces: usize,
+    close: u8,
+) -> Option<(usize, usize)> {
+    let bytes = src.as_bytes();
+    if bytes.get(start) != Some(&b'{') || field_assignment_at(bytes, after_pieces) {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut in_quote = false;
+    let mut i = start;
+    while let Some(&b) = bytes.get(i) {
+        if in_quote {
+            match b {
+                b'"' if depth == 0 => in_quote = false,
+                b'{' => depth += 1,
+                b'}' => depth = depth.checked_sub(1)?,
+                _ => {}
+            }
+        } else {
+            match b {
+                b'{' => depth += 1,
+                b'}' if close == b'}' && depth == 0 => {
+                    return Some((trim_ws_end(bytes, i, start), i));
+                }
+                b'}' => depth = depth.checked_sub(1)?,
+                b')' if close == b')' && depth == 0 => {
+                    return Some((trim_ws_end(bytes, i, start), i));
+                }
+                b'"' if depth == 0 => in_quote = true,
+                b'%' if depth == 0 => return None,
+                b',' if depth == 0 && is_field_boundary(bytes, i + 1, close) => {
+                    return Some((trim_ws_end(bytes, i, start), i + 1));
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    None
 }
 
 fn piece_end(bytes: &[u8], i: usize) -> Option<usize> {
@@ -302,7 +436,8 @@ fn normalized_value(value: &str) -> String {
 
 /// Writes the entry starting at `at`, with its comments and repeated fields
 /// moved to `%` lines directly before it (no blank line in between, so the
-/// parser keeps them with the entry).
+/// parser keeps them with the entry), and values missing their outer
+/// braces re-wrapped in place.
 fn write_entry(
     src: &str,
     at: usize,
@@ -310,7 +445,11 @@ fn write_entry(
     out: &mut String,
     report: &mut SourceReport,
 ) {
-    let mut removals: Vec<(usize, usize)> = scan.comments.clone();
+    let mut edits: Vec<(usize, usize, String)> = scan
+        .comments
+        .iter()
+        .map(|&(s, e)| (s, e, String::new()))
+        .collect();
     let mut hoisted: Vec<String> = scan
         .comments
         .iter()
@@ -320,38 +459,48 @@ fn write_entry(
     let mut first_values: Vec<(&str, String)> = Vec::new();
     for field in &scan.fields {
         let value = normalized_value(&field.value);
-        let Some((_, first)) = first_values.iter().find(|(n, _)| *n == field.name) else {
-            first_values.push((&field.name, value));
-            continue;
-        };
         let pair = (scan.key.clone(), field.name.clone());
-        if *first == value {
-            report.duplicate_fields_removed.push(pair);
-        } else {
-            hoisted.push(format!(
-                "% dider: dropped repeated field {} = {}",
-                field.name, value
-            ));
-            report.duplicate_fields_conflicting.push(pair);
+        match first_values.iter().find(|(n, _)| *n == field.name) {
+            Some((_, first)) if *first == value => {
+                report.duplicate_fields_removed.push(pair);
+                edits.push((field.start, field.end, String::new()));
+            }
+            Some(_) => {
+                hoisted.push(format!(
+                    "% dider: dropped repeated field {} = {}",
+                    field.name, value
+                ));
+                report.duplicate_fields_conflicting.push(pair);
+                edits.push((field.start, field.end, String::new()));
+            }
+            None => {
+                first_values.push((&field.name, value));
+                if let Some((s, e)) = field.wrap {
+                    edits.push((s, e, format!("{{{}}}", &src[s..e])));
+                    report.unwrapped_values.push(pair);
+                }
+            }
         }
-        removals.push((field.start, field.end));
     }
-    if removals.is_empty() {
+    if edits.is_empty() {
         out.push_str(&src[at..scan.end]);
         return;
     }
-    if !out.is_empty() && !out.ends_with('\n') {
-        out.push('\n');
+    if !hoisted.is_empty() {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        for line in &hoisted {
+            out.push_str(line);
+            out.push('\n');
+        }
     }
-    for line in &hoisted {
-        out.push_str(line);
-        out.push('\n');
-    }
-    removals.sort_unstable();
+    edits.sort_unstable_by_key(|edit| edit.0);
     let mut pos = at;
-    for (s, e) in removals {
+    for (s, e, replacement) in edits {
         if s >= pos {
             out.push_str(&src[pos..s]);
+            out.push_str(&replacement);
             pos = e;
         }
     }
@@ -426,6 +575,54 @@ mod tests {
         let src = "@article{k, title = {T}\n% c\n@article{j, title = {unclosed\n";
         let (out, _) = clean_source(src);
         assert_eq!(out, src);
+    }
+
+    #[test]
+    fn rewraps_value_missing_outer_braces() {
+        // The legacy formatter stripped the outer braces of values that
+        // start and end with a brace but are not one braced group; the
+        // internal comma after {{Mobile Networking}} is part of the title.
+        let src = "@article{k,\n  title = {{PhantomNet}}: {{Research}} for {{Mobile Networking}}, {{Cloud Computing}},\n  year = 2015\n}\n";
+        let (out, rep) = clean_source(src);
+        assert_eq!(rep.unwrapped_values, vec![("k".into(), "title".into())]);
+        assert!(out.contains(
+            "title = {{{PhantomNet}}: {{Research}} for {{Mobile Networking}}, {{Cloud Computing}}},"
+        ), "{out}");
+        let db = crate::parser::parse_bib(&out).unwrap();
+        assert_eq!(
+            db.entries[0].fields["title"],
+            "{{PhantomNet}}: {{Research}} for {{Mobile Networking}}, {{Cloud Computing}}"
+        );
+        assert_eq!(db.entries[0].fields["year"], "2015");
+        let (twice, rep) = clean_source(&out);
+        assert_eq!(twice, out);
+        assert_eq!(rep.total_changes(), 0);
+    }
+
+    #[test]
+    fn rewraps_unwrapped_last_field_without_comma() {
+        let src = "@inproceedings{k,\n  year = 2015,\n  shorttitle = {{FIT IoT}}-{{LAB}}\n}\n";
+        let (out, rep) = clean_source(src);
+        assert_eq!(
+            rep.unwrapped_values,
+            vec![("k".into(), "shorttitle".into())]
+        );
+        assert!(
+            out.contains("shorttitle = {{{FIT IoT}}-{{LAB}}}\n}"),
+            "{out}"
+        );
+        let db = crate::parser::parse_bib(&out).unwrap();
+        assert_eq!(db.entries[0].fields["shorttitle"], "{{FIT IoT}}-{{LAB}}");
+    }
+
+    #[test]
+    fn missing_comma_between_fields_is_not_rewrapped() {
+        // A following field assignment means the comma is missing, not
+        // that the braces are: leave the source for the parser to report.
+        let src = "@article{k,\n  title = {T} year = 2020\n}\n";
+        let (out, rep) = clean_source(src);
+        assert_eq!(out, src);
+        assert_eq!(rep.total_changes(), 0);
     }
 
     #[test]
