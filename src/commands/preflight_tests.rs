@@ -358,6 +358,7 @@ fn verified_item(entry: BibEntry, fixed_doi: Option<&str>) -> AuditedItem {
             fixed_doi: fixed_doi.map(str::to_string),
         },
         banner: None,
+        updates: Default::default(),
     }
 }
 
