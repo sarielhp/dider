@@ -25,6 +25,7 @@
 - **PDF Ingestion & Multi-Version Discovery (`dider bibfile pdf`)**: Ingests paper PDFs and automatically discovers companion publication versions (arXiv preprint, Conference, Journal) with disambiguated keys (`-conf`, `-journal`, `-arxiv`) and syntax-highlighted terminal output.
 - **Companion Versions Discovery (`dider enrich versions`)**: Scans existing `.bib` files and resolves missing publication manifestations across Crossref and DBLP.
 - **PDF Cited References & AI Hallucination Audit (`dider bibfile refs` / `dider audit`)**: Extracts cited references from paper PDFs, resolves metadata against registries, and audits citation authenticity with a 4-tier triage report.
+- **Retraction & Correction Flags (`dider audit`)**: Reads Crossref update notices (including the Retraction Watch database) for every verified DOI; retracted, withdrawn, and expression-of-concern papers get a warning banner and a `dider_update` field with the notice DOI and date, while corrections and errata are reported as informational.
 - **Linting (`dider bibfile lint`)**: Performs strict structural and semantic validation on BibTeX files.
 
 ## Installation

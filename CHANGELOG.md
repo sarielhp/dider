@@ -17,6 +17,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   stop the run, and the globally
   configured main bibliography is never re-keyed through discovery.
 - `dider latex preflight <paper.tex> [-b refs.bib] [-o out.bib] [--no-audit]`: one read-only pre-submission check. It reports missing citations (across `\input` files) and, with `-b`, unused entries, builds the minimal extracted `.bib` (cited entries, crossref parents, and only the referenced `@string` macros), lints it, and runs the registry audit of the extracted entries. The report ends with a PASS/FAIL line, and the exit status is non-zero on missing citations, lint errors, or audit findings (fabricated or wrong DOIs, identifiers resolving to a different work). The `.tex` files and the source bibliography are never modified. The extracted `.bib` is written only with `-o`. The audit is skipped with `--no-audit` or when network requests are disabled, and reported as inconclusive when registries are unreachable. Without `-b` it reads the same bibliography as `dider latex extract` (the global `main_bib`, else the project one).
+- `dider audit` flags publisher update notices from Crossref (which includes the Retraction Watch database):
+  retractions, withdrawals and expressions of concern are serious; corrections and errata are informational.
+  Each flagged entry gets a `%% dider-audit:` banner and a `dider_update` field with the notice DOI and date,
+  and the terminal report has a "Publisher Update Notices" section. One Crossref works lookup is made per
+  verified DOI; the record is shared with the Crossref resolver and cached. The field ends with a
+  `for:<doi>` item naming the DOI it was read for: when the entry keeps that DOI but Crossref gives no
+  answer (offline, rate limited, or `-s` without `crossref`), the recorded notices are kept; when the DOI
+  changed or was removed, the stale field is dropped. DOIs whose Crossref lookup failed are counted in the
+  report so an unchecked entry is not mistaken for a clean one.
 
 ### Changed
 - The previous `dider latex fix-keys` behavior (rewrite `\cite` keys from existing `% former-key:` comments
@@ -26,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - `dider latex extract` honors `\nocite{*}`: every entry of the source bibliography is extracted, as BibTeX would print it. `dider latex preflight` treats such entries as cited (none are reported unused).
+- Audit title comparison ignores the `RETRACTED:` / `RETRACTED ARTICLE:` prefix that registries add to
+  retracted works, so they are no longer misclassified as semantic mismatches.
 
 ## [0.2.38] - 2026-12-02
 

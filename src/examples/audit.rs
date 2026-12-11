@@ -11,6 +11,12 @@ pub fn dispatch(_tokens: &[&str]) -> bool {
     println!("  # Write partitioned bibliography to separate file");
     println!("  {}", "dider audit refs.bib -o audited.bib".green());
     println!();
+    println!("  # Re-check retraction / correction notices with fresh Crossref records");
+    println!(
+        "  {}",
+        "dider --refresh-cache audit refs.bib --dry-run".green()
+    );
+    println!();
     println!("  # Skip creating .bak backup file");
     println!("  {}", "dider audit refs.bib --no-backup".green());
     println!();

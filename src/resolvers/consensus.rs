@@ -27,9 +27,23 @@ pub fn normalize_for_consensus(text: &str) -> String {
     out
 }
 
+/// Registries prefix retracted titles (`RETRACTED: ...`, `RETRACTED ARTICLE:
+/// ...`); the marker is not part of the cited title, so it is ignored.
+fn strip_retraction_marker(title: &str) -> &str {
+    let t = title.trim_start();
+    for marker in ["RETRACTED ARTICLE:", "RETRACTED:", "WITHDRAWN:"] {
+        if let Some(head) = t.get(..marker.len())
+            && head.eq_ignore_ascii_case(marker)
+        {
+            return t[marker.len()..].trim_start();
+        }
+    }
+    t
+}
+
 pub fn audit_title_similarity(s1: &str, s2: &str) -> f64 {
-    let n1 = normalize_for_consensus(s1);
-    let n2 = normalize_for_consensus(s2);
+    let n1 = normalize_for_consensus(strip_retraction_marker(s1));
+    let n2 = normalize_for_consensus(strip_retraction_marker(s2));
     if n1.is_empty() || n2.is_empty() {
         return 0.0;
     }

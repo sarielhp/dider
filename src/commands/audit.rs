@@ -91,6 +91,9 @@ pub struct AuditedItem {
     pub entry: BibEntry,
     pub status: AuditStatus,
     pub banner: Option<String>,
+    /// Publisher update notices (retraction, correction, ...); orthogonal to
+    /// `status`, filled after enrichment.
+    pub updates: UpdateCheck,
 }
 
 pub async fn run(args: AuditArgs) -> anyhow::Result<()> {
@@ -451,6 +454,7 @@ async fn audit_single_entry(
         entry,
         status,
         banner,
+        updates: UpdateCheck::default(),
     }
 }
 
@@ -480,6 +484,7 @@ async fn audit_manually_verified_entry(
                     entry,
                     status,
                     banner,
+                    updates: UpdateCheck::default(),
                 };
             }
         }
@@ -495,6 +500,7 @@ async fn audit_manually_verified_entry(
         entry,
         status,
         banner: None,
+        updates: UpdateCheck::default(),
     }
 }
 
@@ -839,219 +845,16 @@ async fn enrich_and_stamp_entries(
     args: &AuditArgs,
     client: Arc<reqwest::Client>,
 ) -> anyhow::Result<()> {
-    enrich_verified_entries(audited_items, args, client).await;
+    enrich_verified_entries(audited_items, args, client.clone()).await;
+    let crossref_enabled = updates::crossref_requested(args.sources.as_deref());
+    let works = crate::resolvers::crossref_updates::CrossrefWorks::global();
+    updates::check_publisher_updates(audited_items, client, works, args.threads, crossref_enabled)
+        .await;
     stamp_audit_metadata(audited_items);
+    audited_items
+        .iter_mut()
+        .for_each(updates::stamp_update_field);
     Ok(())
-}
-
-fn sanitize_banner_text(s: &str) -> String {
-    s.replace(['\r', '\n'], " ")
-}
-
-fn format_hallucination_banner(reason: &HallucinationReason, entry: &BibEntry) -> String {
-    let sep = "%% dider-audit: !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!";
-    let raw_title = entry
-        .fields
-        .get("title")
-        .map(|s| s.as_str())
-        .unwrap_or("Untitled");
-    let raw_author = entry
-        .fields
-        .get("author")
-        .map(|s| s.as_str())
-        .unwrap_or("Unknown");
-    let title = sanitize_banner_text(raw_title);
-    let author = sanitize_banner_text(raw_author);
-
-    match reason {
-        HallucinationReason::SemanticMismatch {
-            identifier,
-            resolved_title,
-            resolved_venue,
-            ..
-        } => {
-            let clean_id = sanitize_banner_text(identifier);
-            let clean_res_title = sanitize_banner_text(resolved_title);
-            let mut s =
-                format!("{sep}\n%% dider-audit: [HALLUCINATION: SEMANTIC IDENTIFIER MISMATCH]\n");
-            s.push_str(&format!("%% dider-audit: Cited: \"{title}\" by {author}\n"));
-            s.push_str(&format!(
-                "%% dider-audit: Resolved {clean_id} -> \"{clean_res_title}\""
-            ));
-            if let Some(v) = resolved_venue {
-                let clean_venue = sanitize_banner_text(v);
-                s.push_str(&format!(" ({clean_venue})"));
-            }
-            s.push('\n');
-            let action = if clean_id.to_lowercase().contains("arxiv")
-                || clean_id.to_lowercase().contains("eprint")
-            {
-                "Remove or replace the bogus eprint field."
-            } else {
-                "Remove or replace the bogus DOI field."
-            };
-            s.push_str(&format!("%% dider-audit: Action: {action}\n{sep}\n"));
-            s
-        }
-        HallucinationReason::FabricatedDOI { doi, status_code } => {
-            let clean_doi = sanitize_banner_text(doi);
-            let failure = describe_doi_failure(*status_code);
-            let mut s = format!("{sep}\n%% dider-audit: [HALLUCINATION: FABRICATED DOI]\n");
-            s.push_str(&format!("%% dider-audit: Cited: \"{title}\" by {author}\n"));
-            s.push_str(&format!(
-                "%% dider-audit: DOI {clean_doi} returned {failure}.\n"
-            ));
-            s.push_str(&format!(
-                "%% dider-audit: Action: Remove or replace the invalid DOI.\n{sep}\n"
-            ));
-            s
-        }
-    }
-}
-
-fn partition_and_format_bibliography(
-    audited_items: &[AuditedItem],
-    shortcuts: &ShortcutRegistry,
-    prune_junk: bool,
-    db: &mut BibDatabase,
-) -> String {
-    let mut verified = Vec::new();
-    let mut historical = Vec::new();
-    let mut unverified = Vec::new();
-    let mut hallucinations = Vec::new();
-
-    for item in audited_items {
-        match &item.status {
-            AuditStatus::Verified { .. } => verified.push(item.entry.clone()),
-            AuditStatus::Unverified { reason } if reason.starts_with("HISTORICAL") => {
-                historical.push(item.entry.clone());
-            }
-            AuditStatus::Unverified { .. } => unverified.push(item.entry.clone()),
-            AuditStatus::Hallucination(_) => hallucinations.push(item.clone()),
-        }
-    }
-
-    verified.sort_by_key(|a| a.key.to_lowercase());
-    historical.sort_by_key(|a| a.key.to_lowercase());
-    unverified.sort_by_key(|a| a.key.to_lowercase());
-    hallucinations.sort_by_key(|a| a.entry.key.to_lowercase());
-
-    let mut sections = Vec::new();
-
-    // Top-level comments, preambles, and macros. Section headers and banners
-    // emitted by a previous audit run are dropped so re-auditing is idempotent.
-    db.resolve_macros_from_shortcuts(shortcuts, None);
-    db.sync_matching_preambles(shortcuts);
-    drop_dider_generated_comments(db);
-    let mut top_parts = Vec::new();
-    crate::formatter::format_comments(&db.comments, &mut top_parts);
-    crate::formatter::format_preambles(&db.preambles, &mut top_parts);
-    crate::formatter::format_macros(&db.macros, &mut top_parts);
-    if !top_parts.is_empty() {
-        sections.push(top_parts.join("\n\n"));
-    }
-
-    // Block 1: Verified
-    if !verified.is_empty() {
-        sections.push(format_block(
-            &format!("1. VERIFIED & CANONICAL ENTRIES ({})", verified.len()),
-            &verified,
-            &db.macros,
-            shortcuts,
-            prune_junk,
-        ));
-    }
-
-    // Block 2: Historical / Classical Works (<1950)
-    if !historical.is_empty() {
-        sections.push(format_block(
-            &format!(
-                "2. HISTORICAL / CLASSICAL WORKS (<1950, Manual archive check) ({})",
-                historical.len()
-            ),
-            &historical,
-            &db.macros,
-            shortcuts,
-            prune_junk,
-        ));
-    }
-
-    // Block 3: Unverified Modern
-    if !unverified.is_empty() {
-        sections.push(format_block(
-            &format!(
-                "3. UNVERIFIED / UNINDEXED ENTRIES (Needs manual review) ({})",
-                unverified.len()
-            ),
-            &unverified,
-            &db.macros,
-            shortcuts,
-            prune_junk,
-        ));
-    }
-
-    // Block 4: Hallucinations
-    if !hallucinations.is_empty() {
-        sections.push(format_hallucination_block(
-            &format!(
-                "4. SUSPECT / PROVEN HALLUCINATIONS (Action required) ({})",
-                hallucinations.len()
-            ),
-            &hallucinations,
-            &db.macros,
-            shortcuts,
-            prune_junk,
-        ));
-    }
-
-    sections.join("\n\n") + "\n"
-}
-
-fn format_block_header(title: &str) -> String {
-    let sep = "%% dider-audit: ==============================================================";
-    format!("{sep}\n%% dider-audit: {title}\n{sep}")
-}
-
-fn format_block(
-    header_title: &str,
-    entries: &[BibEntry],
-    macros: &[(String, String)],
-    shortcuts: &ShortcutRegistry,
-    prune_junk: bool,
-) -> String {
-    let mut parts = Vec::with_capacity(entries.len() + 1);
-    parts.push(format_block_header(header_title));
-    for entry in entries {
-        parts.push(formatter::format_entry_internal(
-            entry, macros, shortcuts, prune_junk,
-        ));
-    }
-    parts.join("\n\n")
-}
-
-fn format_hallucination_block(
-    header_title: &str,
-    items: &[AuditedItem],
-    macros: &[(String, String)],
-    shortcuts: &ShortcutRegistry,
-    prune_junk: bool,
-) -> String {
-    let mut parts = Vec::with_capacity(items.len() + 1);
-    parts.push(format_block_header(header_title));
-    for item in items {
-        let mut entry_str = String::new();
-        if let Some(banner) = &item.banner {
-            entry_str.push_str(banner);
-        }
-        entry_str.push_str(&formatter::format_entry_internal(
-            &item.entry,
-            macros,
-            shortcuts,
-            prune_junk,
-        ));
-        parts.push(entry_str);
-    }
-    parts.join("\n\n")
 }
 
 fn write_or_print_results(
@@ -1093,6 +896,14 @@ fn write_or_print_results(
 #[path = "audit_report.rs"]
 mod report;
 use report::print_citation_integrity_report;
+
+#[path = "audit_output.rs"]
+mod output;
+use output::{format_hallucination_banner, partition_and_format_bibliography};
+
+#[path = "audit_updates.rs"]
+mod updates;
+pub use updates::UpdateCheck;
 
 #[cfg(test)]
 #[path = "audit_tests.rs"]

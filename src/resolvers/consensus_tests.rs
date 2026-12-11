@@ -300,3 +300,21 @@ async fn test_check_archive_url_live_rejects_ssrf_and_metadata_targets() {
         );
     }
 }
+
+#[test]
+fn test_audit_title_similarity_ignores_retraction_marker() {
+    let cited = "Trust and conditionality";
+    for resolved in [
+        "RETRACTED ARTICLE: Trust and conditionality",
+        "RETRACTED: Trust and conditionality",
+        "Retracted: Trust and conditionality",
+    ] {
+        let sim = audit_title_similarity(resolved, cited);
+        assert!((sim - 1.0).abs() < 1e-9, "{resolved}: {sim}");
+    }
+    assert_eq!(
+        strip_retraction_marker("Retraction Theory"),
+        "Retraction Theory"
+    );
+    assert_eq!(strip_retraction_marker("RETRACTED"), "RETRACTED");
+}
