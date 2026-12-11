@@ -1006,7 +1006,7 @@ async fn test_preflight_unicode_paths_and_keys() {
 }
 
 #[tokio::test]
-async fn test_preflight_missing_declared_bibliography_writes_nothing() {
+async fn test_preflight_missing_declared_bibliography_among_existing_warns_and_writes() {
     let _lock = TEST_ENV_MUTEX.lock().await;
     let _nocfg = crate::config::TestNocfgGuard::set(true);
     let paper = write_paper(None);
@@ -1016,12 +1016,50 @@ async fn test_preflight_missing_declared_bibliography_writes_nothing() {
     std::fs::write(&paper.tex, &tex).unwrap();
     let bib_before = std::fs::read_to_string(&paper.bib).unwrap();
     let out = paper.dir.path().join("submission.bib");
+    let empty_bib = paper.dir.path().join("empty-bibinputs");
+    let empty_bin = paper.dir.path().join("empty-bin");
+    std::fs::create_dir_all(&empty_bib).unwrap();
+    std::fs::create_dir_all(&empty_bin).unwrap();
+    let _bibinputs = crate::config::TestEnvGuard::set("BIBINPUTS", &empty_bib);
+    let _path = crate::config::TestEnvGuard::set("PATH", &empty_bin);
 
+    // `refs` resolves, so the missing alternative-branch file is a
+    // warning only: preflight proceeds against `refs` and writes.
+    run(args_without_bib(&paper, Some(&out))).await.unwrap();
+    let written = std::fs::read_to_string(&out).unwrap();
+    assert!(written.contains("@article{alpha,"), "{written}");
+    assert_eq!(std::fs::read_to_string(&paper.tex).unwrap(), tex);
+    assert_eq!(std::fs::read_to_string(&paper.bib).unwrap(), bib_before);
+}
+
+#[tokio::test]
+async fn test_preflight_all_declared_bibliographies_missing_writes_nothing() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let _nocfg = crate::config::TestNocfgGuard::set(true);
+    let paper = write_paper(None);
+    let tex = std::fs::read_to_string(&paper.tex)
+        .unwrap()
+        .replace("\\bibliography{refs}", "\\bibliography{ghost}");
+    std::fs::write(&paper.tex, &tex).unwrap();
+    let bib_before = std::fs::read_to_string(&paper.bib).unwrap();
+    let out = paper.dir.path().join("submission.bib");
+    let empty_bib = paper.dir.path().join("empty-bibinputs");
+    let empty_bin = paper.dir.path().join("empty-bin");
+    std::fs::create_dir_all(&empty_bib).unwrap();
+    std::fs::create_dir_all(&empty_bin).unwrap();
+    let _bibinputs = crate::config::TestEnvGuard::set("BIBINPUTS", &empty_bib);
+    let _path = crate::config::TestEnvGuard::set("PATH", &empty_bin);
+
+    // Nothing resolves: the clear error (with --bib/--nocfg hints), and
+    // no extracted bibliography is written.
     let err = run(args_without_bib(&paper, Some(&out)))
         .await
         .unwrap_err()
         .to_string();
     assert!(err.contains("'ghost'"), "{err}");
+    assert!(err.contains("could not be found"), "{err}");
+    assert!(err.contains("--bib"), "{err}");
+    assert!(err.contains("--nocfg"), "{err}");
     assert!(
         !out.exists(),
         "no extracted bibliography on a resolution error"

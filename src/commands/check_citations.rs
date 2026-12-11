@@ -4,10 +4,18 @@ use crate::latex_parser::LatexParser;
 use crate::models::BibDatabase;
 
 use regex::Regex;
-use std::collections::HashSet;
 use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::LazyLock;
+use std::time::{Duration, Instant};
+
+/// How long a single `kpsewhich` lookup may run before the declared name
+/// counts as not found through it (BibTeX inherits no such bound, but a
+/// hung helper must not hang the check).
+const KPSEWHICH_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// The `\bibliography`/`\addbibresource` commands, as in the LaTeX parser:
 /// an optional `[...]` argument, then the brace group naming the files.
@@ -115,10 +123,17 @@ fn print_check_report(check: &CitationCheck) {
 /// paper's own bibliography (explicit or declared), whose unused entries
 /// preflight reports; `latex check` ignores it.
 ///
-/// A declared bibliography that cannot be resolved inside the document
-/// tree is an error naming it (and where it was declared), never a silent
-/// drop or the `main_bib` fallback: checking against a different file
-/// than the paper names could pass a paper whose bibliography is absent.
+/// Declared names resolve the way BibTeX resolves them (see
+/// [`declared_bibliographies_with`]): next to the paper, through
+/// `BIBINPUTS`, through `kpsewhich`, or by basename against the configured
+/// `main_bib`. Papers routinely declare several bibliographies in
+/// alternative `\if` branches (an arXiv build's file and the journal's),
+/// one of which may legitimately not exist, so an unresolved name is only
+/// a warning when at least one declared file resolved; when none resolves
+/// there is nothing the paper's citations can be checked against and the
+/// miss is an error naming it, never the plain `main_bib` fallback:
+/// checking against a different file than the paper names could pass a
+/// paper whose bibliography is absent.
 pub(crate) fn resolve_bib_files(
     tex_path: &Path,
     bib: Option<String>,
@@ -129,15 +144,27 @@ pub(crate) fn resolve_bib_files(
         return Ok((vec![path], true));
     }
     let (declared, unresolved) = declared_bibliographies(tex_path)?;
+    if !declared.is_empty() {
+        if !unresolved.is_empty() {
+            eprintln!(
+                "{}",
+                crate::ui::warning(&format!(
+                    "bibliography file(s) named by the paper were not found and \
+                     will be ignored (checking against the resolved file(s)): {}",
+                    unresolved.join(", ")
+                ))
+            );
+        }
+        return Ok((declared, true));
+    }
     if !unresolved.is_empty() {
         anyhow::bail!(
-            "Bibliography file(s) named by the paper could not be found in the \
-             document tree: {}. Pass --bib to check against a bibliography elsewhere.",
+            "Bibliography file(s) named by the paper could not be found: {}. \
+             Place them next to the paper, set BIBINPUTS, pass --bib <file> to \
+             check against a bibliography elsewhere, or remove --nocfg so the \
+             configured main_bib can be matched by name.",
             unresolved.join(", ")
         );
-    }
-    if !declared.is_empty() {
-        return Ok((declared, true));
     }
     let bib_path = resolve_bib_path(None)?;
     Ok((vec![PathBuf::from(bib_path)], false))
@@ -159,13 +186,61 @@ fn ensure_bib_file(path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// One directory of the `BIBINPUTS` search path.
+#[derive(Debug, Clone)]
+struct BibInputDir {
+    dir: PathBuf,
+    recursive: bool,
+}
+
 /// The `.bib` files the document (and the files it `\input`s) declares,
-/// resolved as the parser resolves them — against the root document's
-/// directory first, then the declaring file's — plus each declared name
-/// that resolves nowhere, formatted with its declaring file. Unlike
-/// [`LatexParser::extract_bib_files`], unresolved names are kept so the
-/// caller can report them instead of silently dropping them.
+/// resolved for [`resolve_bib_files`] — [`declared_bibliographies_with`]
+/// with the process's `BIBINPUTS`, the configured `main_bib`, and the
+/// `kpsewhich` on `PATH`. Unresolved names are kept (formatted with the
+/// file declaring them), unlike [`LatexParser::extract_bib_files`], so
+/// the caller can warn about or report them instead of dropping them.
 fn declared_bibliographies(tex_path: &Path) -> anyhow::Result<(Vec<PathBuf>, Vec<String>)> {
+    let main_bib = configured_main_bib_path();
+    declared_bibliographies_with(
+        tex_path,
+        &bibinputs_from_env(),
+        main_bib.as_deref(),
+        Path::new("kpsewhich"),
+        KPSEWHICH_TIMEOUT,
+    )
+}
+
+/// The configured `main_bib` a declared name may match by basename: the
+/// global `main_bib`, else the effective one — unavailable under
+/// `--nocfg`, which ignores `main_bib` — when it is an existing file.
+fn configured_main_bib_path() -> Option<PathBuf> {
+    if crate::config::is_nocfg() {
+        return None;
+    }
+    let configured = extract::configured_source_bib();
+    let configured = configured.trim();
+    if configured.is_empty() {
+        return None;
+    }
+    let path = PathBuf::from(crate::config::expand_tilde(configured));
+    path.is_file().then_some(path)
+}
+
+/// Resolves every declared bibliography name of the document (and the
+/// files it `\input`s), in order, deduplicated: first as the parser
+/// resolves relative names — against the root document's directory,
+/// then the declaring file's, staying inside the document tree — then
+/// in each `BIBINPUTS` directory, then through `kpsewhich`, and finally
+/// to `main_bib` when the name's basename is `main_bib`'s. The lookup
+/// inputs are parameters so tests need neither the machine's TeX
+/// installation nor its configuration.
+fn declared_bibliographies_with(
+    tex_path: &Path,
+    bibinputs: &[BibInputDir],
+    main_bib: Option<&Path>,
+    kpsewhich_program: &Path,
+    kpsewhich_timeout: Duration,
+) -> anyhow::Result<(Vec<PathBuf>, Vec<String>)> {
     let docs = LatexParser::extract_document_files(tex_path)?;
     let canonical_tex = tex_path.canonicalize()?;
     let root_dir = canonical_tex
@@ -176,11 +251,18 @@ fn declared_bibliographies(tex_path: &Path) -> anyhow::Result<(Vec<PathBuf>, Vec
     let mut seen: HashSet<PathBuf> = HashSet::new();
     let mut unresolved: Vec<String> = Vec::new();
     let mut unresolved_seen: HashSet<String> = HashSet::new();
+    let mut search = DeclaredBibSearch {
+        bibinputs,
+        main_bib,
+        kpsewhich_program,
+        kpsewhich_timeout,
+        kpsewhich_cache: HashMap::new(),
+    };
     for doc in &docs {
         let including_dir = doc.parent().unwrap_or(&root_dir);
         for name in declared_bib_names_in(doc)? {
-            match crate::latex_parser::resolve_tex_resource(&root_dir, including_dir, &name, "bib")
-            {
+            let found = search.resolve(&name, &root_dir, including_dir);
+            match found {
                 Some(path) if seen.insert(path.clone()) => resolved.push(path),
                 Some(_) => {}
                 None => {
@@ -193,6 +275,224 @@ fn declared_bibliographies(tex_path: &Path) -> anyhow::Result<(Vec<PathBuf>, Vec
         }
     }
     Ok((resolved, unresolved))
+}
+
+/// The fallback search behind [`declared_bibliographies_with`]: the
+/// `BIBINPUTS` directories, the `kpsewhich` program (with its timeout
+/// and a per-file-name cache — alternative branches repeat names), and
+/// the `main_bib` a name may match by basename.
+struct DeclaredBibSearch<'a> {
+    bibinputs: &'a [BibInputDir],
+    main_bib: Option<&'a Path>,
+    kpsewhich_program: &'a Path,
+    kpsewhich_timeout: Duration,
+    kpsewhich_cache: HashMap<String, Option<PathBuf>>,
+}
+
+impl DeclaredBibSearch<'_> {
+    /// One declared bibliography name through the whole search: the
+    /// document tree, then each `BIBINPUTS` directory, then
+    /// `kpsewhich`, then `main_bib` by basename.
+    fn resolve(&mut self, name: &str, root_dir: &Path, including_dir: &Path) -> Option<PathBuf> {
+        if let Some(path) =
+            crate::latex_parser::resolve_tex_resource(root_dir, including_dir, name, "bib")
+        {
+            return Some(path);
+        }
+        for input in self.bibinputs {
+            if let Some(path) = find_in_bibinput_dir(&input.dir, name, input.recursive) {
+                return Some(path);
+            }
+        }
+        if let Some(path) = self.kpsewhich(&bib_file_name(name)) {
+            return Some(path);
+        }
+        self.main_bib
+            .and_then(|main| resolves_to_main_bib(name, main))
+    }
+
+    /// The cached `kpsewhich` answer for one file name.
+    fn kpsewhich(&mut self, file_name: &str) -> Option<PathBuf> {
+        if let Some(found) = self.kpsewhich_cache.get(file_name) {
+            return found.clone();
+        }
+        let found = kpsewhich_lookup(self.kpsewhich_program, file_name, self.kpsewhich_timeout);
+        self.kpsewhich_cache
+            .insert(file_name.to_string(), found.clone());
+        found
+    }
+}
+
+/// `BIBINPUTS` from the environment: split on `:`, an empty element is
+/// the default (the current directory, as in kpathsea), a trailing `//`
+/// marks the directory recursive, and `~` expands to the home directory.
+fn bibinputs_from_env() -> Vec<BibInputDir> {
+    match std::env::var_os("BIBINPUTS") {
+        Some(raw) => parse_bibinputs(&raw.to_string_lossy()),
+        None => Vec::new(),
+    }
+}
+
+/// Parses one `BIBINPUTS` value (see [`bibinputs_from_env`]).
+fn parse_bibinputs(raw: &str) -> Vec<BibInputDir> {
+    raw.split(':').map(parse_bibinput_element).collect()
+}
+
+/// Parses one `:`-separated `BIBINPUTS` element.
+fn parse_bibinput_element(element: &str) -> BibInputDir {
+    if element.is_empty() {
+        return BibInputDir {
+            dir: PathBuf::from("."),
+            recursive: false,
+        };
+    }
+    let recursive = element.ends_with("//");
+    let trimmed = if recursive {
+        let trimmed = element.trim_end_matches('/');
+        if trimmed.is_empty() { "/" } else { trimmed }
+    } else {
+        element
+    };
+    BibInputDir {
+        dir: PathBuf::from(crate::config::expand_tilde(trimmed)),
+        recursive,
+    }
+}
+
+/// The file names a declared `name` may carry on disk, as
+/// [`crate::latex_parser::resolve_tex_resource`] tries them: with the
+/// `.bib` suffix completed first, then the name as written.
+fn bib_candidates(name: &str) -> Vec<String> {
+    let name = name.trim();
+    if name.ends_with(".bib") {
+        vec![name.to_string()]
+    } else {
+        vec![format!("{name}.bib"), name.to_string()]
+    }
+}
+
+/// `name` as a file name for `kpsewhich`: the `.bib` suffix completed.
+fn bib_file_name(name: &str) -> String {
+    let name = name.trim();
+    if name.ends_with(".bib") {
+        name.to_string()
+    } else {
+        format!("{name}.bib")
+    }
+}
+
+/// Finds `name` in one `BIBINPUTS` directory, recursively below it when
+/// the element carried the `//` suffix.
+fn find_in_bibinput_dir(dir: &Path, name: &str, recursive: bool) -> Option<PathBuf> {
+    // The hit must stay inside the searched directory: a declared name
+    // carrying `..` (or an absolute path) must not walk out of the
+    // `BIBINPUTS` directory it is looked up in, any more than the
+    // relative lookup may walk out of the document tree.
+    let dir_canonical = dir.canonicalize().ok();
+    for candidate in bib_candidates(name) {
+        if let Some(path) = canonical_file(&dir.join(&candidate))
+            && dir_canonical
+                .as_deref()
+                .is_some_and(|root| path.starts_with(root))
+        {
+            return Some(path);
+        }
+    }
+    if recursive {
+        find_bib_recursively(dir, name)
+    } else {
+        None
+    }
+}
+
+/// Finds `name` below `dir`, at most eight directory levels down,
+/// without following symlinked directories.
+fn find_bib_recursively(dir: &Path, name: &str) -> Option<PathBuf> {
+    let candidates = bib_candidates(name);
+    let mut stack = vec![(dir.to_path_buf(), 0usize)];
+    while let Some((current, depth)) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&current) else {
+            continue;
+        };
+        let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for path in &paths {
+            let is_candidate = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| candidates.iter().any(|c| c == n));
+            if is_candidate && let Some(found) = canonical_file(path) {
+                return Some(found);
+            }
+        }
+        if depth < 8 {
+            for path in paths.into_iter().rev() {
+                if path.is_dir() && !path.is_symlink() {
+                    stack.push((path, depth + 1));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// `kpsewhich <file_name>` (no shell): the printed path when the program
+/// is on `PATH`, exits successfully, and finishes within `timeout`;
+/// every failure — absent program, timeout, non-zero exit, empty or
+/// non-file output — is simply "not found".
+fn kpsewhich_lookup(program: &Path, file_name: &str, timeout: Duration) -> Option<PathBuf> {
+    let mut child = Command::new(program)
+        .arg(file_name)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let deadline = Instant::now().checked_add(timeout)?;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    };
+    if !status.success() {
+        return None;
+    }
+    let mut output = String::new();
+    child.stdout.take()?.read_to_string(&mut output).ok()?;
+    let found = output.lines().next()?.trim();
+    if found.is_empty() {
+        return None;
+    }
+    canonical_file(&PathBuf::from(found))
+}
+
+/// Resolves `name` to `main` when both share a basename (the `.bib`
+/// suffix aside): the paper says `\bibliography{geometry}` and the
+/// configured `main_bib` is `~/papers/bib/geometry.bib`.
+fn resolves_to_main_bib(name: &str, main: &Path) -> Option<PathBuf> {
+    let declared = bib_stem(Path::new(name))?;
+    (declared == bib_stem(main)?)
+        .then(|| canonical_file(main).unwrap_or_else(|| main.to_path_buf()))
+}
+
+/// The basename of `path` without a `.bib` suffix, for
+/// [`resolves_to_main_bib`].
+fn bib_stem(path: &Path) -> Option<String> {
+    let stem = path.file_stem()?.to_str()?;
+    let stem = stem.strip_suffix(".bib").unwrap_or(stem);
+    (!stem.is_empty()).then(|| stem.to_string())
+}
+
+/// The canonical path of `path` when it is a regular file.
+fn canonical_file(path: &Path) -> Option<PathBuf> {
+    let canonical = path.canonicalize().ok()?;
+    canonical.is_file().then_some(canonical)
 }
 
 /// The bibliography names declared in one `.tex` file, in order, comments
@@ -336,439 +636,5 @@ pub(crate) fn missing_keys(keys: &[String], bib: &BibDatabase) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_check_citations_missing_file_fails() {
-        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
-        let result = run(
-            "nonexistent_manuscript.tex",
-            Some("dummy.bib".to_string()),
-            false,
-        );
-        assert!(result.is_err());
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("LaTeX document not found")
-        );
-    }
-
-    #[test]
-    fn test_missing_keys_keeps_order_of_cited_keys() {
-        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
-        let bib = crate::parser::parse_bib("@misc{b, title={B}}\n").unwrap();
-        let keys = vec!["c".to_string(), "b".to_string(), "a".to_string()];
-        assert_eq!(missing_keys(&keys, &bib), vec!["c", "a"]);
-    }
-
-    #[tokio::test]
-    async fn test_resolve_bib_path_under_nocfg_requires_bib() {
-        let _lock = crate::config::TEST_ENV_MUTEX.lock().await;
-        let _nocfg = crate::config::TestNocfgGuard::set(true);
-        let err = resolve_bib_path(None).unwrap_err().to_string();
-        assert!(err.contains("--bib"), "{err}");
-        assert_eq!(resolve_bib_path(Some("x.bib".into())).unwrap(), "x.bib");
-    }
-
-    #[tokio::test]
-    async fn test_resolve_bib_path_configured_without_global_file() {
-        let _lock = crate::config::TEST_ENV_MUTEX.lock().await;
-        let _nocfg = crate::config::TestNocfgGuard::set(false);
-        let global = tempfile::tempdir().unwrap();
-        let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", global.path());
-        assert!(!Config::exists());
-        // A configured (e.g. project-local) main is used even though no
-        // global configuration file exists.
-        let resolved = resolve_bib_path_with(None, || "/proj/local.bib".to_string()).unwrap();
-        assert_eq!(resolved, "/proj/local.bib");
-        // Nothing configured anywhere: the init guidance, not used under
-        // the wrong heading.
-        let err = resolve_bib_path_with(None, String::new)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("config init"), "{err}");
-    }
-
-    #[test]
-    fn test_check_citations_report_serializes_missing_keys() {
-        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
-        let dir = tempfile::tempdir().unwrap();
-        let tex = dir.path().join("doc.tex");
-        let bib = dir.path().join("refs.bib");
-        std::fs::write(&tex, "\\cite{known,absent}\n").unwrap();
-        std::fs::write(&bib, "@misc{known, title={K}}\n").unwrap();
-
-        let check = check_citations(&tex, std::slice::from_ref(&bib)).unwrap();
-        assert_eq!(check.total_citations, 2);
-        assert_eq!(check.missing, vec!["absent".to_string()]);
-        assert!(!check.ok);
-
-        let value = serde_json::to_value(&check).unwrap();
-        assert_eq!(value["total_citations"], 2);
-        assert_eq!(value["missing"], serde_json::json!(["absent"]));
-        assert_eq!(value["ok"], false);
-        assert_eq!(value["bib_file"], bib.to_str().unwrap());
-    }
-
-    fn write_two_bib_paper() -> (tempfile::TempDir, PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let tex = dir.path().join("paper.tex");
-        std::fs::write(
-            &tex,
-            "\\cite{alpha,beta}\n\\bibliography{refs}\n\\addbibresource{other.bib}\n",
-        )
-        .unwrap();
-        std::fs::write(dir.path().join("refs.bib"), "@misc{alpha, title={A}}\n").unwrap();
-        std::fs::write(dir.path().join("other.bib"), "@misc{beta, title={B}}\n").unwrap();
-        (dir, tex)
-    }
-
-    #[tokio::test]
-    async fn test_declared_bibliography_used_without_bib_under_nocfg() {
-        let _lock = crate::config::TEST_ENV_MUTEX.lock().await;
-        let _nocfg = crate::config::TestNocfgGuard::set(true);
-        let dir = tempfile::tempdir().unwrap();
-        let tex = dir.path().join("paper.tex");
-        let bib = dir.path().join("refs.bib");
-        std::fs::write(&tex, "\\cite{known}\n\\bibliography{refs}\n").unwrap();
-        std::fs::write(&bib, "@misc{known, title={K}}\n").unwrap();
-
-        let (paths, explicit) = resolve_bib_files(&tex, None).unwrap();
-        assert!(explicit);
-        assert_eq!(paths, vec![bib.canonicalize().unwrap()]);
-        let check = check_citations(&tex, &paths).unwrap();
-        assert!(check.ok, "{check:?}");
-        assert_eq!(check.bib_file, paths[0].display().to_string());
-
-        run(tex.to_str().unwrap(), None, false).unwrap();
-    }
-
-    #[test]
-    fn test_two_declared_bibliographies_are_loaded_together() {
-        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
-        let (_dir, tex) = write_two_bib_paper();
-
-        let (paths, explicit) = resolve_bib_files(&tex, None).unwrap();
-        assert!(explicit);
-        assert_eq!(paths.len(), 2);
-        let check = check_citations(&tex, &paths).unwrap();
-        assert!(check.ok, "{check:?}");
-        assert_eq!(check.total_citations, 2);
-        assert!(check.missing.is_empty());
-    }
-
-    #[tokio::test]
-    async fn test_explicit_bib_wins_over_declared_bibliography() {
-        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
-        let dir = tempfile::tempdir().unwrap();
-        let tex = dir.path().join("paper.tex");
-        let refs = dir.path().join("refs.bib");
-        let explicit_bib = dir.path().join("explicit.bib");
-        std::fs::write(&tex, "\\cite{known}\n\\bibliography{refs}\n").unwrap();
-        std::fs::write(&refs, "@misc{declared_only, title={D}}\n").unwrap();
-        std::fs::write(&explicit_bib, "@misc{known, title={K}}\n").unwrap();
-
-        let (paths, explicit) =
-            resolve_bib_files(&tex, Some(explicit_bib.to_string_lossy().to_string())).unwrap();
-        assert!(explicit);
-        assert_eq!(paths, vec![explicit_bib.clone()]);
-        let check = check_citations(&tex, &paths).unwrap();
-        assert!(check.ok, "{check:?}");
-        assert_eq!(check.bib_file, explicit_bib.display().to_string());
-
-        run(
-            tex.to_str().unwrap(),
-            Some(explicit_bib.to_string_lossy().to_string()),
-            false,
-        )
-        .unwrap();
-    }
-
-    #[tokio::test]
-    async fn test_no_declared_bibliography_under_nocfg_keeps_existing_error() {
-        let _lock = crate::config::TEST_ENV_MUTEX.lock().await;
-        let _nocfg = crate::config::TestNocfgGuard::set(true);
-        let dir = tempfile::tempdir().unwrap();
-        let tex = dir.path().join("paper.tex");
-        std::fs::write(&tex, "\\cite{known}\n").unwrap();
-
-        let err = resolve_bib_files(&tex, None).unwrap_err().to_string();
-        assert!(
-            err.contains("--nocfg ignores main_bib; pass the bibliography with --bib."),
-            "{err}"
-        );
-        let err = run(tex.to_str().unwrap(), None, false)
-            .unwrap_err()
-            .to_string();
-        assert!(
-            err.contains("--nocfg ignores main_bib; pass the bibliography with --bib."),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn test_json_bib_file_joins_two_declared_files() {
-        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
-        let (_dir, tex) = write_two_bib_paper();
-        let (paths, _explicit) = resolve_bib_files(&tex, None).unwrap();
-        let check = check_citations(&tex, &paths).unwrap();
-
-        let expected = format!("{}, {}", paths[0].display(), paths[1].display());
-        assert_eq!(check.bib_file, expected);
-        let value = serde_json::to_value(&check).unwrap();
-        assert_eq!(value["bib_file"], expected);
-    }
-
-    #[tokio::test]
-    async fn test_missing_declared_bibliography_among_existing_is_reported() {
-        let _lock = crate::config::TEST_ENV_MUTEX.lock().await;
-        let _nocfg = crate::config::TestNocfgGuard::set(true);
-        let dir = tempfile::tempdir().unwrap();
-        let tex = dir.path().join("paper.tex");
-        std::fs::write(&tex, "\\cite{alpha}\n\\bibliography{refs,ghost}\n").unwrap();
-        std::fs::write(dir.path().join("refs.bib"), "@misc{alpha, title={A}}\n").unwrap();
-
-        // The missing file is named with its declaring file, not dropped
-        // (and not masked by the configured main_bib fallback).
-        let err = resolve_bib_files(&tex, None).unwrap_err().to_string();
-        assert!(err.contains("'ghost'"), "{err}");
-        assert!(err.contains(&tex.display().to_string()), "{err}");
-        assert!(!err.contains("--nocfg ignores main_bib"), "{err}");
-        let err = run(tex.to_str().unwrap(), None, false)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("'ghost'"), "{err}");
-    }
-
-    #[tokio::test]
-    async fn test_all_declared_bibliographies_missing_is_reported_not_fallen_back() {
-        let _lock = crate::config::TEST_ENV_MUTEX.lock().await;
-        let _nocfg = crate::config::TestNocfgGuard::set(true);
-        let dir = tempfile::tempdir().unwrap();
-        let tex = dir.path().join("paper.tex");
-        std::fs::write(&tex, "\\cite{alpha}\n\\bibliography{ghost}\n").unwrap();
-
-        let err = resolve_bib_files(&tex, None).unwrap_err().to_string();
-        assert!(err.contains("'ghost'"), "{err}");
-        assert!(!err.contains("--nocfg ignores main_bib"), "{err}");
-    }
-
-    #[test]
-    fn test_declared_bibliography_in_included_file_resolves_next_to_it() {
-        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
-        let dir = tempfile::tempdir().unwrap();
-        let tex = dir.path().join("paper.tex");
-        std::fs::create_dir_all(dir.path().join("chapters")).unwrap();
-        std::fs::write(&tex, "\\input{chapters/intro}\n\\bibliography{refs}\n").unwrap();
-        std::fs::write(
-            dir.path().join("chapters/intro.tex"),
-            "\\cite{localkey,rootkey}\n\\bibliography{local}\n",
-        )
-        .unwrap();
-        std::fs::write(
-            dir.path().join("chapters/local.bib"),
-            "@misc{localkey, title={L}}\n",
-        )
-        .unwrap();
-        std::fs::write(dir.path().join("refs.bib"), "@misc{rootkey, title={R}}\n").unwrap();
-
-        let (paths, explicit) = resolve_bib_files(&tex, None).unwrap();
-        assert!(explicit);
-        assert!(paths.contains(&dir.path().join("refs.bib").canonicalize().unwrap()));
-        assert!(
-            paths.contains(
-                &dir.path()
-                    .join("chapters/local.bib")
-                    .canonicalize()
-                    .unwrap()
-            )
-        );
-        assert!(check_citations(&tex, &paths).unwrap().ok);
-    }
-
-    #[tokio::test]
-    async fn test_bibliography_only_in_a_subdirectory_is_not_found_by_bare_name() {
-        let _lock = crate::config::TEST_ENV_MUTEX.lock().await;
-        let _nocfg = crate::config::TestNocfgGuard::set(true);
-        let dir = tempfile::tempdir().unwrap();
-        let tex = dir.path().join("paper.tex");
-        std::fs::create_dir_all(dir.path().join("chapters")).unwrap();
-        std::fs::write(&tex, "\\cite{onlysub}\n\\bibliography{onlysub}\n").unwrap();
-        std::fs::write(
-            dir.path().join("chapters/onlysub.bib"),
-            "@misc{onlysub, title={S}}\n",
-        )
-        .unwrap();
-
-        // No recursive search: the bare name resolves next to the paper
-        // (or the declaring file) only, and the miss is reported as such.
-        let err = resolve_bib_files(&tex, None).unwrap_err().to_string();
-        assert!(err.contains("'onlysub'"), "{err}");
-        assert!(!err.contains("--nocfg ignores main_bib"), "{err}");
-    }
-
-    #[tokio::test]
-    async fn test_declared_bibliography_outside_document_tree_is_reported() {
-        let _lock = crate::config::TEST_ENV_MUTEX.lock().await;
-        let _nocfg = crate::config::TestNocfgGuard::set(true);
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(dir.path().join("paper")).unwrap();
-        let tex = dir.path().join("paper/paper.tex");
-        std::fs::write(&tex, "\\cite{alpha}\n\\bibliography{../shared}\n").unwrap();
-        std::fs::write(dir.path().join("shared.bib"), "@misc{alpha, title={A}}\n").unwrap();
-
-        let err = resolve_bib_files(&tex, None).unwrap_err().to_string();
-        assert!(err.contains("'../shared'"), "{err}");
-        assert!(!err.contains("--nocfg ignores main_bib"), "{err}");
-    }
-
-    #[test]
-    fn test_explicit_bib_must_exist_and_be_a_regular_file() {
-        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
-        let dir = tempfile::tempdir().unwrap();
-        let tex = dir.path().join("paper.tex");
-        std::fs::write(&tex, "\\cite{alpha}\n").unwrap();
-        let missing = dir.path().join("nope.bib");
-        let err = resolve_bib_files(&tex, Some(missing.to_string_lossy().to_string()))
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("Bibliography file not found:"), "{err}");
-        assert!(err.contains(&missing.display().to_string()), "{err}");
-
-        let err = resolve_bib_files(&tex, Some(dir.path().to_string_lossy().to_string()))
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("not a regular file"), "{err}");
-    }
-
-    #[test]
-    fn test_load_source_bibs_names_a_missing_file() {
-        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
-        let dir = tempfile::tempdir().unwrap();
-        let missing = dir.path().join("gone.bib");
-        let err = load_source_bibs(std::slice::from_ref(&missing))
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("Bibliography file not found:"), "{err}");
-        assert!(err.contains(&missing.display().to_string()), "{err}");
-    }
-
-    #[test]
-    fn test_tex_path_that_is_a_directory_is_reported() {
-        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
-        let dir = tempfile::tempdir().unwrap();
-        let err = run(dir.path().to_str().unwrap(), None, false)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("not a regular file"), "{err}");
-    }
-
-    #[tokio::test]
-    async fn test_declared_bibliography_that_is_a_directory_is_reported() {
-        let _lock = crate::config::TEST_ENV_MUTEX.lock().await;
-        let _nocfg = crate::config::TestNocfgGuard::set(true);
-        let dir = tempfile::tempdir().unwrap();
-        let tex = dir.path().join("paper.tex");
-        std::fs::write(&tex, "\\cite{alpha}\n\\bibliography{refs}\n").unwrap();
-        std::fs::create_dir_all(dir.path().join("refs.bib")).unwrap();
-
-        let err = resolve_bib_files(&tex, None).unwrap_err().to_string();
-        assert!(err.contains("'refs'"), "{err}");
-        assert!(!err.contains("--nocfg ignores main_bib"), "{err}");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn test_unreadable_declared_bibliography_is_reported() {
-        use std::os::unix::fs::PermissionsExt;
-        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
-        let dir = tempfile::tempdir().unwrap();
-        let bib = dir.path().join("a.bib");
-        std::fs::write(&bib, "@misc{alpha, title={A}}\n").unwrap();
-        std::fs::set_permissions(&bib, std::fs::Permissions::from_mode(0o000)).unwrap();
-        let result = load_source_bibs(std::slice::from_ref(&bib));
-        std::fs::set_permissions(&bib, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let err = result.unwrap_err().to_string();
-        assert!(err.contains(&bib.display().to_string()), "{err}");
-        assert!(err.contains("Permission denied"), "{err}");
-    }
-
-    #[test]
-    fn test_nocite_star_counts_every_bibliography_entry() {
-        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
-        let dir = tempfile::tempdir().unwrap();
-        let tex = dir.path().join("paper.tex");
-        let bib = dir.path().join("a.bib");
-        std::fs::write(&tex, "\\cite{one}\n\\nocite{*}\n\\bibliography{a}\n").unwrap();
-        std::fs::write(&bib, "@misc{one, title={1}}\n@misc{two, title={2}}\n").unwrap();
-
-        let check = check_citations(&tex, std::slice::from_ref(&bib)).unwrap();
-        assert_eq!(check.total_citations, 2);
-        assert!(check.missing.is_empty());
-        assert!(check.ok);
-        // Text and JSON renderings are built from the same outcome.
-        let value = serde_json::to_value(&check).unwrap();
-        assert_eq!(value["total_citations"], 2);
-        assert_eq!(value["missing"], serde_json::json!([]));
-        assert_eq!(value["ok"], true);
-    }
-
-    #[test]
-    fn test_duplicate_keys_across_bibliographies_keep_the_first_entry() {
-        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
-        let dir = tempfile::tempdir().unwrap();
-        let a = dir.path().join("a.bib");
-        let b = dir.path().join("b.bib");
-        std::fs::write(&a, "@misc{alpha, title={From A}}\n").unwrap();
-        std::fs::write(&b, "@misc{alpha, title={From B}}\n@misc{beta, title={B}}\n").unwrap();
-
-        let db = load_source_bibs(&[a, b]).unwrap();
-        assert_eq!(db.entries.len(), 2);
-        assert_eq!(db.get("alpha").unwrap().fields["title"], "From A");
-        assert!(db.get("beta").is_some());
-    }
-
-    #[test]
-    fn test_crlf_tex_and_bib_check_passes() {
-        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
-        let dir = tempfile::tempdir().unwrap();
-        let tex = dir.path().join("paper.tex");
-        let bib = dir.path().join("refs.bib");
-        std::fs::write(&tex, b"\\cite{alpha}\r\n\\bibliography{refs}\r\n").unwrap();
-        std::fs::write(&bib, b"@misc{alpha, title={A}}\r\n").unwrap();
-
-        let (paths, _) = resolve_bib_files(&tex, None).unwrap();
-        assert!(check_citations(&tex, &paths).unwrap().ok);
-    }
-
-    #[test]
-    fn test_unicode_bibliography_name_and_keys_check_passes() {
-        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
-        let dir = tempfile::tempdir().unwrap();
-        let tex = dir.path().join("paper.tex");
-        let bib = dir.path().join("réfs.bib");
-        std::fs::write(&tex, "\\cite{café2020}\n\\bibliography{réfs}\n").unwrap();
-        std::fs::write(&bib, "@misc{café2020, title={T}}\n").unwrap();
-
-        let (paths, _) = resolve_bib_files(&tex, None).unwrap();
-        let check = check_citations(&tex, &paths).unwrap();
-        assert!(check.ok, "{check:?}");
-        assert!(check.bib_file.contains("réfs.bib"), "{}", check.bib_file);
-    }
-
-    #[test]
-    #[ignore = "design question: BibTeX/Biber key lookup ignores case, but every dider lookup (BibDatabase::get and friends) is exact-case; making latex check/preflight case-insensitive is a cross-command decision (cf. the ignored verify test)"]
-    fn test_design_question_cited_key_differing_only_in_case_counts_as_found() {
-        let dir = tempfile::tempdir().unwrap();
-        let tex = dir.path().join("paper.tex");
-        let bib = dir.path().join("refs.bib");
-        std::fs::write(&tex, "\\cite{ALPHA}\n\\bibliography{refs}\n").unwrap();
-        std::fs::write(&bib, "@misc{alpha, title={A}}\n").unwrap();
-
-        let check = check_citations(&tex, std::slice::from_ref(&bib)).unwrap();
-        assert!(check.ok, "{check:?}");
-    }
-}
+#[path = "check_citations_tests.rs"]
+mod tests;
