@@ -162,14 +162,15 @@ use pipeline::{
 mod sources;
 #[cfg(test)]
 use sources::is_protected_bib;
-pub(crate) use sources::{configured_source_bib, load_or_init_target_bib};
+pub(crate) use sources::{absolute_or_canonical, configured_source_bib, load_or_init_target_bib};
 pub use sources::{is_target_main_bib, load_sources};
 
 #[path = "extract_sync.rs"]
 mod sync;
+pub(crate) use sync::merge_all_headers;
 pub(crate) use sync::{collect_cited_entries, dependency_keys, effective_cited_keys};
 #[cfg(test)]
-use sync::{merge_all_headers, sync_keys_to_db, write_target_db};
+use sync::{sync_keys_to_db, write_target_db};
 
 #[path = "extract_latexmk.rs"]
 mod latexmk;

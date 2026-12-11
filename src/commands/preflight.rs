@@ -105,6 +105,12 @@ pub async fn run(args: PreflightArgs) -> anyhow::Result<()> {
     if !tex_path.exists() {
         anyhow::bail!("LaTeX document not found: {}", tex_path.display());
     }
+    if !tex_path.is_file() {
+        anyhow::bail!(
+            "LaTeX document is not a regular file: {}",
+            tex_path.display()
+        );
+    }
     if crate::latex_bib_extractor::has_thebibliography(tex_path)? {
         anyhow::bail!(
             "{} carries an embedded \\begin{{thebibliography}}; convert it first with 'dider latex extract' and cite from the resulting .bib",
@@ -168,10 +174,12 @@ pub(crate) fn check(cited: Vec<String>, source: &BibDatabase, explicit_bib: bool
         let needed: HashSet<String> = extract::dependency_keys(&cited, source, &BibDatabase::new())
             .into_iter()
             .collect();
+        // A key defined twice in the source is still one unused key.
+        let mut seen: HashSet<String> = HashSet::new();
         source
             .entries
             .iter()
-            .filter(|e| !needed.contains(&e.key))
+            .filter(|e| !needed.contains(&e.key) && seen.insert(e.key.clone()))
             .map(|e| e.key.clone())
             .collect()
     });
@@ -229,11 +237,16 @@ pub(crate) fn guard_output(
     Ok(())
 }
 
+/// Whether `a` and `b` name the same file, resolving symlinks and `..`
+/// spellings the way the eventual write would traverse them — including
+/// through parent directories that do not exist yet (`nosuch/../refs.bib`
+/// must not slip past the guard and overwrite the source bibliography).
 fn same_file(a: &Path, b: &Path) -> bool {
-    match (a.canonicalize(), b.canonicalize()) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
+    let Ok(current_dir) = std::env::current_dir() else {
+        return false;
+    };
+    extract::absolute_or_canonical(a, &current_dir)
+        == extract::absolute_or_canonical(b, &current_dir)
 }
 
 /// Writes the extracted bibliography to `out` like `latex extract` (the
@@ -390,8 +403,9 @@ impl Report {
         if !self.lint.errors.is_empty() {
             out.push(format!("{} lint error(s)", self.lint.errors.len()));
         }
-        let findings =
-            self.hallucinations().count() + self.wrong_dois().len() + self.serious_notices().len();
+        // One finding per flagged key, as the audit section counts them:
+        // a key with both a wrong DOI and a serious notice is one finding.
+        let findings = self.flagged_keys().len();
         if findings > 0 {
             out.push(format!("{findings} audit finding(s)"));
         }

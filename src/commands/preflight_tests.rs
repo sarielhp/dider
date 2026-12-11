@@ -900,3 +900,345 @@ async fn test_default_bib_is_the_one_latex_extract_reads() {
     no_bib.bib = None;
     run(no_bib).await.unwrap();
 }
+
+#[tokio::test]
+async fn test_preflight_output_dotdot_through_missing_dir_is_refused() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let paper = write_paper(None);
+    let before = snapshot(&paper);
+    // `nosuchdir` does not exist, so plain canonicalization of the output
+    // path fails; the write would create it and traverse `..` onto the
+    // source bibliography anyway.
+    let out = paper.dir.path().join("nosuchdir/../refs.bib");
+    let err = run(args(&paper, Some(&out))).await.unwrap_err().to_string();
+    assert!(
+        err.contains("Refusing to overwrite the source bibliography"),
+        "{err}"
+    );
+    assert_eq!(snapshot(&paper), before);
+    assert!(!paper.dir.path().join("nosuchdir").exists());
+    assert!(!paper.dir.path().join("refs.bib.bak").exists());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_preflight_output_symlink_dir_missing_component_dotdot_is_refused() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let paper = write_paper(None);
+    let before = snapshot(&paper);
+    std::os::unix::fs::symlink(paper.dir.path(), paper.dir.path().join("linkdir")).unwrap();
+    let out = paper.dir.path().join("linkdir/nosuch/../paper.tex");
+    let err = run(args(&paper, Some(&out))).await.unwrap_err().to_string();
+    assert!(
+        err.contains("Refusing to overwrite the LaTeX file"),
+        "{err}"
+    );
+    assert_eq!(snapshot(&paper), before);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn test_preflight_output_to_main_bib_through_symlink_and_missing_dir_is_refused() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let paper = write_paper(None);
+    let main_bib = paper.dir.path().join("other.bib");
+    std::fs::write(&main_bib, "@misc{other, title={O}}\n").unwrap();
+    let config_dir = paper.dir.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(
+        config_dir.join("config.toml"),
+        format!("main_bib = {:?}\n", main_bib.to_string_lossy()),
+    )
+    .unwrap();
+    let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", &config_dir);
+    std::os::unix::fs::symlink(paper.dir.path(), paper.dir.path().join("linkdir")).unwrap();
+
+    let out = paper.dir.path().join("linkdir/nosuch/../other.bib");
+    let err = run(args(&paper, Some(&out))).await.unwrap_err().to_string();
+    assert!(err.contains("configured main bibliography"), "{err}");
+    assert_eq!(
+        std::fs::read_to_string(&main_bib).unwrap(),
+        "@misc{other, title={O}}\n"
+    );
+}
+
+#[tokio::test]
+async fn test_preflight_output_backup_is_created_once_for_unchanged_content() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let paper = write_paper(None);
+    let out = paper.dir.path().join("submission.bib");
+    std::fs::write(&out, "OLD-CONTENT\n").unwrap();
+
+    run(args(&paper, Some(&out))).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(paper.dir.path().join("submission.bib.bak")).unwrap(),
+        "OLD-CONTENT\n"
+    );
+
+    // Re-running with the same extracted content leaves the backup alone:
+    // it still holds the version before the first preflight write.
+    run(args(&paper, Some(&out))).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(paper.dir.path().join("submission.bib.bak")).unwrap(),
+        "OLD-CONTENT\n"
+    );
+}
+
+#[tokio::test]
+async fn test_preflight_unicode_paths_and_keys() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let sub = dir.path().join("pâper ünïcode");
+    std::fs::create_dir_all(&sub).unwrap();
+    let tex = sub.join("paper.tex");
+    let bib = sub.join("réfs.bib");
+    std::fs::write(&tex, "\\cite{café2020}\n\\bibliography{réfs}\n").unwrap();
+    std::fs::write(
+        &bib,
+        "@misc{café2020, author = {A}, title = {T}, year = {2020}}\n",
+    )
+    .unwrap();
+    let paper = Paper { dir, tex, bib };
+    let out = paper.dir.path().join("out ünï.bib");
+
+    run(args(&paper, Some(&out))).await.unwrap();
+    assert!(std::fs::read_to_string(&out).unwrap().contains("café2020"));
+}
+
+#[tokio::test]
+async fn test_preflight_missing_declared_bibliography_writes_nothing() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let _nocfg = crate::config::TestNocfgGuard::set(true);
+    let paper = write_paper(None);
+    let tex = std::fs::read_to_string(&paper.tex)
+        .unwrap()
+        .replace("\\bibliography{refs}", "\\bibliography{refs,ghost}");
+    std::fs::write(&paper.tex, &tex).unwrap();
+    let bib_before = std::fs::read_to_string(&paper.bib).unwrap();
+    let out = paper.dir.path().join("submission.bib");
+
+    let err = run(args_without_bib(&paper, Some(&out)))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("'ghost'"), "{err}");
+    assert!(
+        !out.exists(),
+        "no extracted bibliography on a resolution error"
+    );
+    assert_eq!(std::fs::read_to_string(&paper.tex).unwrap(), tex);
+    assert_eq!(std::fs::read_to_string(&paper.bib).unwrap(), bib_before);
+}
+
+#[tokio::test]
+async fn test_preflight_tex_path_that_is_a_directory_is_reported() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut cmd = args(&write_paper(None), None);
+    cmd.file = dir.path().to_string_lossy().to_string();
+    let err = run(cmd).await.unwrap_err().to_string();
+    assert!(err.contains("not a regular file"), "{err}");
+}
+
+#[test]
+fn test_audit_finding_count_counts_each_flagged_key_once() {
+    use crate::resolvers::crossref_updates::{UpdateKind, UpdateNotice, UpdateRelation};
+    let _guard = TEST_ENV_MUTEX.blocking_lock();
+    let mut item = verified_item(entry_with_doi("alpha"), None);
+    item.updates = UpdateCheck::Carried(vec![UpdateNotice {
+        kind: UpdateKind::Retraction,
+        relation: UpdateRelation::UpdatedBy,
+        doi: Some("10.1000/ret".to_string()),
+        date: None,
+        sources: Vec::new(),
+    }]);
+    let report = report_with(AuditOutcome::Done {
+        items: vec![item],
+        wrong_dois: vec![WrongDoi {
+            key: "alpha".to_string(),
+            declared: DEAD_DOI.to_string(),
+            registered: "10.5555/real.record".to_string(),
+        }],
+        notes: Vec::new(),
+    });
+    let text = report.render();
+    // One flagged key, however many findings it carries.
+    assert!(
+        text.contains("0 verified, 0 unverified, 1 flagged"),
+        "{text}"
+    );
+    assert_eq!(report.failures(), ["1 audit finding(s)"], "{text}");
+}
+
+#[test]
+fn test_unused_entries_list_a_duplicated_key_once() {
+    let _guard = TEST_ENV_MUTEX.blocking_lock();
+    let source = crate::parser::parse_bib(
+        "@misc{alpha, title={A}}\n@misc{dup, title={D1}}\n@misc{dup, title={D2}}\n",
+    )
+    .unwrap();
+    let citations = check(vec!["alpha".to_string()], &source, true);
+    assert_eq!(citations.unused, Some(vec!["dup".to_string()]));
+}
+
+#[tokio::test]
+async fn test_preflight_lint_only_reports_problems_of_cited_entries() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let tex = dir.path().join("paper.tex");
+    let bib = dir.path().join("a.bib");
+    std::fs::write(&tex, "\\cite{good}\n\\bibliography{a}\n").unwrap();
+    std::fs::write(
+        &bib,
+        "@string{CYCA = CYCB}\n@string{CYCB = CYCA}\n\
+         @misc{good, author = {A}, title = {T}, year = {2020}}\n\
+         @misc{badmacro, author = {A}, title = {T}, year = {2020}, journal = CYCA}\n",
+    )
+    .unwrap();
+    let paper = Paper {
+        dir,
+        tex: tex.clone(),
+        bib,
+    };
+
+    // The cyclic macros belong only to the uncited entry: not extracted,
+    // not linted, preflight passes.
+    run(args(&paper, None)).await.unwrap();
+
+    // Citing that entry pulls the cycle into the extracted bibliography,
+    // where the lint error fails preflight.
+    std::fs::write(&tex, "\\cite{badmacro}\n\\bibliography{a}\n").unwrap();
+    let err = run(args(&paper, None)).await.unwrap_err().to_string();
+    assert!(err.contains("1 lint error(s)"), "{err}");
+}
+
+#[tokio::test]
+async fn test_preflight_include_and_subfile_citations_are_checked() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let tex = dir.path().join("paper.tex");
+    let bib = dir.path().join("refs.bib");
+    std::fs::create_dir_all(dir.path().join("ch")).unwrap();
+    std::fs::write(
+        &tex,
+        "\\documentclass{article}\n\\begin{document}\n\
+         \\include{ch/one}\n\\include{ch/two}\n\\bibliography{refs}\n\\end{document}\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("ch/one.tex"), "One \\cite{onekey}\n").unwrap();
+    std::fs::write(dir.path().join("ch/two.tex"), "Two \\subfile{three}\n").unwrap();
+    std::fs::write(dir.path().join("ch/three.tex"), "Three \\cite{deepkey}\n").unwrap();
+    std::fs::write(
+        &bib,
+        "@misc{onekey, author = {A}, title = {T}, year = {2020}}\n",
+    )
+    .unwrap();
+    let paper = Paper { dir, tex, bib };
+
+    // A citation existing only in the deepest included file is checked.
+    let docs = LatexParser::extract_document_files(&paper.tex).unwrap();
+    assert_eq!(docs.len(), 4, "{docs:?}");
+    let err = run(args(&paper, None)).await.unwrap_err().to_string();
+    assert!(err.contains("1 missing citation(s)"), "{err}");
+}
+
+#[tokio::test]
+async fn test_preflight_fragment_without_documentclass_uses_its_own_directory() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let _nocfg = crate::config::TestNocfgGuard::set(true);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("sub")).unwrap();
+    let tex = dir.path().join("sub/frag.tex");
+    let bib = dir.path().join("sub/refs.bib");
+    // No \documentclass: the given file is treated as the document root,
+    // and its \bibliography resolves next to it, not at the tree root.
+    std::fs::write(&tex, "\\cite{fragkey}\n\\bibliography{refs}\n").unwrap();
+    std::fs::write(
+        &bib,
+        "@misc{fragkey, author = {A}, title = {T}, year = {2020}}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("refs.bib"),
+        "@misc{other, author = {A}, title = {T}, year = {2020}}\n",
+    )
+    .unwrap();
+    let paper = Paper { dir, tex, bib };
+
+    run(args_without_bib(&paper, None)).await.unwrap();
+}
+
+#[tokio::test]
+async fn test_preflight_500_file_paper_completes() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let tex = dir.path().join("paper.tex");
+    let bib = dir.path().join("refs.bib");
+    std::fs::create_dir_all(dir.path().join("sec")).unwrap();
+    let mut body = String::from("\\documentclass{article}\n\\begin{document}\n");
+    let mut entries = String::new();
+    for i in 0..500 {
+        body.push_str(&format!("\\input{{sec/f{i}}}\n"));
+        std::fs::write(
+            dir.path().join(format!("sec/f{i}.tex")),
+            format!("Section {i} \\cite{{key{i}}}.\n"),
+        )
+        .unwrap();
+        entries.push_str(&format!(
+            "@misc{{key{i}, author = {{A}}, title = {{Title {i}}}, year = {{2020}}}}\n"
+        ));
+    }
+    body.push_str("\\bibliography{refs}\n\\end{document}\n");
+    std::fs::write(&tex, body).unwrap();
+    std::fs::write(&bib, entries).unwrap();
+    let paper = Paper { dir, tex, bib };
+    let out = paper.dir.path().join("submission.bib");
+
+    let started = std::time::Instant::now();
+    run(args(&paper, Some(&out))).await.unwrap();
+    // Generous bound: the work is linear in the number of files (each is
+    // scanned a constant number of times), so this is a smoke bound, not
+    // a precise timing assertion.
+    assert!(started.elapsed() < std::time::Duration::from_secs(30));
+
+    let written = crate::parser::parse_bib(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    assert_eq!(written.entries.len(), 500);
+}
+
+#[test]
+#[ignore = "design question: BibTeX crossref lookup ignores case, but dider key lookup is exact-case everywhere; whether preflight should extract a crossref parent whose key differs only in case is a cross-command decision"]
+fn test_design_question_crossref_parent_with_differently_cased_key_is_extracted() {
+    let source = crate::parser::parse_bib(
+        "@inproceedings{child, author = {A}, title = {T}, crossref = {CONF}}\n\
+         @proceedings{conf, title = {P}, editor = {E}, year = {2020}, publisher = {Pub}}\n",
+    )
+    .unwrap();
+    let citations = check(vec!["child".to_string()], &source, true);
+    assert_eq!(citations.unused, Some(Vec::new()));
+    let extracted = extract_minimal(&citations.cited, &source);
+    assert!(extracted.get("conf").is_some());
+}
+
+#[tokio::test]
+#[ignore = "design question: a cited key defined in two of the paper's bibliographies is reported on stderr and the first entry wins, but preflight still passes; whether it should fail like a lint error is undecided"]
+async fn test_design_question_cited_key_duplicated_across_bibs_fails_preflight() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let _nocfg = crate::config::TestNocfgGuard::set(true);
+    let dir = tempfile::tempdir().unwrap();
+    let tex = dir.path().join("paper.tex");
+    let bib = dir.path().join("a.bib");
+    std::fs::write(&tex, "\\cite{alpha}\n\\bibliography{a,b}\n").unwrap();
+    std::fs::write(
+        &bib,
+        "@misc{alpha, author = {A}, title = {A}, year = {2020}}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("b.bib"),
+        "@misc{alpha, author = {A}, title = {B}, year = {2020}}\n",
+    )
+    .unwrap();
+    let paper = Paper { dir, tex, bib };
+
+    assert!(run(args_without_bib(&paper, None)).await.is_err());
+}
