@@ -70,6 +70,30 @@ fn test_is_doi_link_and_extract_doi() {
 }
 
 #[test]
+fn test_doi_trailing_dot_and_glued_http_url_stripped() {
+    // A DOI never ends with "." (sentence punctuation after the DOI).
+    assert_eq!(
+        Matcher::extract_doi_from_url("https://doi.org/10.1145/1008731.1008736."),
+        Some("10.1145/1008731.1008736".to_string())
+    );
+    assert_eq!(
+        Matcher::clean_doi("10.1145/1008731.1008736."),
+        "10.1145/1008731.1008736"
+    );
+    // A DOI extracted from a URL never contains a nested "http" URL.
+    assert_eq!(
+        Matcher::extract_doi_from_url(
+            "https://doi.org/10.4230/LIPIcs.ICDT.2017.11.https://doi.org/10.4230/LIPIcs.ICDT.2017.11"
+        ),
+        Some("10.4230/LIPIcs.ICDT.2017.11".to_string())
+    );
+    assert_eq!(
+        Matcher::clean_doi("10.4230/LIPIcs.SEA.2017.7.https://drops.dagstuhl.de/opus/7632/"),
+        "10.4230/lipics.sea.2017.7"
+    );
+}
+
+#[test]
 fn test_matcher_score() {
     let mut fields = HashMap::new();
     fields.insert(

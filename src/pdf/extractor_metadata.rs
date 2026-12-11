@@ -26,13 +26,22 @@ pub fn extract_doi(text: &str) -> Option<String> {
 
 fn clean_extracted_doi(doi: &str) -> String {
     let mut s = doi.trim();
-    while s.ends_with('.') || s.ends_with(',') || s.ends_with(';') || s.ends_with(':') {
-        s = &s[..s.len() - 1];
+    // A DOI value never contains "http" after its prefix: a following
+    // URL glued onto the DOI truncates here ("...2017.7.https://..."
+    // becomes "...2017.7"), and the trailing "." strip below removes
+    // the sentence dot that preceded it (a DOI never ends ".").
+    if let Some(pos) = s.to_lowercase().find("http") {
+        s = &s[..pos];
     }
-    if s.ends_with(')') && s.matches('(').count() < s.matches(')').count() {
-        s = &s[..s.len() - 1];
+    while let Some(last) = s.chars().last() {
+        let unbalanced_paren = last == ')' && s.matches('(').count() < s.matches(')').count();
+        if matches!(last, '.' | ',' | ';' | ':' | '/') || unbalanced_paren {
+            s = &s[..s.len() - last.len_utf8()];
+        } else {
+            break;
+        }
     }
-    s.to_string()
+    s.trim_end().to_string()
 }
 
 static ARXIV_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {

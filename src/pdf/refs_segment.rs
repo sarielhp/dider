@@ -387,6 +387,97 @@ pub fn unspace_letter_spaced_text(text: &str) -> String {
     WHITESPACE_RE.replace_all(&dotted, " ").trim().to_string()
 }
 
+fn is_identifier_token(token: &str) -> bool {
+    let t = token.trim_start_matches(['(', '[', '"', '\'', '<']);
+    let lower = t.to_lowercase();
+    if lower.contains("://") || lower.starts_with("doi:") || lower.contains("arxiv:") {
+        return true;
+    }
+    let Some((domain, _)) = t.split_once('/') else {
+        return false;
+    };
+    if let Some(rest) = domain.strip_prefix("10.")
+        && !rest.is_empty()
+        && rest.chars().all(|c| c.is_ascii_digit())
+    {
+        return true;
+    }
+    // Schemeless URL/host token: "example.org/path", "doi.org/10....".
+    domain.contains('.')
+        && domain
+            .rsplit('.')
+            .next()
+            .is_some_and(|tld| tld.len() >= 2 && tld.chars().all(|c| c.is_alphabetic()))
+        && domain
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-'))
+}
+
+fn starts_with_page_footer(token: &str) -> bool {
+    let Some((page, rest)) = token.split_once(':') else {
+        return false;
+    };
+    !page.is_empty()
+        && page.len() <= 4
+        && page.chars().all(|c| c.is_ascii_digit())
+        && rest.chars().next().is_some_and(|c| c.is_ascii_digit())
+}
+
+fn is_page_footer_line(line: &str) -> bool {
+    let t = line.trim();
+    let Some((a, b)) = t.split_once(':') else {
+        return false;
+    };
+    !b.contains(':')
+        && !a.is_empty()
+        && !b.is_empty()
+        && a.len() <= 4
+        && b.len() <= 4
+        && a.chars().all(|c| c.is_ascii_digit())
+        && b.chars().all(|c| c.is_ascii_digit())
+}
+
+fn is_non_continuation_start(line: &str) -> bool {
+    let t = line.trim();
+    let lower = t.to_lowercase();
+    if t.starts_with('[')
+        || lower.starts_with("http")
+        || lower.starts_with("doi:")
+        || lower.starts_with("doi.org")
+        || lower.starts_with("arxiv")
+    {
+        return true;
+    }
+    let first_token = lower.split_whitespace().next().unwrap_or("");
+    if starts_with_page_footer(first_token)
+        || BRACKETED_ITEM_RE.is_match(t)
+        || NUMBERED_ITEM_RE.is_match(t)
+        || NUMBERED_DOTLESS_RE.is_match(t)
+    {
+        return true;
+    }
+    t.chars().next().is_some_and(|c| c.is_uppercase())
+}
+
+/// A line break after a DOI/URL (or arXiv id:...) is rejoined only when
+/// the next line plausibly continues the identifier: it starts with a
+/// digit, a lowercase letter, or one of `/ - _ ~ % ? = & #`, and the
+/// joined (first) token contains no whitespace. A following URL/DOI/
+/// arXiv marker, an uppercase word (name or sentence), a bracket, a
+/// reference label, or a page footer never continues an identifier.
+fn is_identifier_continuation_line(line: &str) -> bool {
+    let t = line.trim();
+    if t.is_empty() || is_non_continuation_start(t) {
+        return false;
+    }
+    let Some(first) = t.chars().next() else {
+        return false;
+    };
+    first.is_ascii_digit()
+        || first.is_lowercase()
+        || matches!(first, '/' | '-' | '_' | '~' | '%' | '?' | '=' | '&' | '#')
+}
+
 fn dehyphenate_broken_lines(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut last = 0;
@@ -396,15 +487,26 @@ fn dehyphenate_broken_lines(text: &str) -> String {
             continue;
         };
         out.push_str(&text[last..m.start()]);
+        let token_before = text[..g1.end()]
+            .rsplit(|c: char| c.is_whitespace())
+            .next()
+            .unwrap_or("");
+        // Inside a DOI/URL the same continuation rule applies: a break
+        // before a non-continuation (e.g. the next author's name) is a
+        // sentence end, not a hyphenated identifier fragment.
+        if is_identifier_token(token_before) {
+            let next_line = text[g2.start()..].lines().next().unwrap_or("");
+            if !is_identifier_continuation_line(next_line) {
+                out.push_str(m.as_str());
+                last = m.end();
+                continue;
+            }
+        }
         out.push_str(g1.as_str());
         // Keep the hyphen when it is part of the word itself: a compound
         // already containing a hyphen ("state-of-\nthe-art"), a URL, or a
         // DOI ("doi:10.1000/xyz-\nabc"). Otherwise it is a soft typeset
         // hyphenation ("algo-\nrithm") and is dropped.
-        let token_before = text[..g1.end()]
-            .rsplit(|c: char| c.is_whitespace())
-            .next()
-            .unwrap_or("");
         let keep_hyphen = token_before.contains("://")
             || token_before.contains('/')
             || token_before.to_lowercase().contains("doi")
@@ -419,15 +521,52 @@ fn dehyphenate_broken_lines(text: &str) -> String {
     out
 }
 
-fn ends_with_url_fragment(s: &str) -> bool {
+fn ends_with_identifier_fragment(s: &str) -> bool {
     let Some(token) = s.split_whitespace().next_back() else {
         return false;
     };
-    let lower = token.to_lowercase();
-    lower.contains("://")
-        || lower.contains("doi.org")
-        || lower.starts_with("doi:")
-        || lower.contains("arxiv:")
+    is_identifier_token(token)
+}
+
+fn is_unwrap_noise_line(tr: &str) -> bool {
+    (tr.chars().all(|c| c.is_ascii_digit()) && !is_year_line(tr))
+        || is_running_header(tr)
+        || (!tr.chars().any(|c| c.is_ascii_lowercase())
+            && !tr.contains(',')
+            && !tr.contains('.')
+            && tr.split_whitespace().count() == 1
+            && !is_year_line(tr))
+}
+
+fn append_unwrapped_line(
+    unwrapped: &mut String,
+    line: &str,
+    continuation: bool,
+    identifier_tail: bool,
+) {
+    if continuation {
+        // Glue only the first token; any remainder is ordinary text.
+        let boundary = line.find(|c: char| c.is_whitespace()).unwrap_or(line.len());
+        let (first, rest) = line.split_at(boundary);
+        unwrapped.push_str(first);
+        let rest = rest.trim_start();
+        if !rest.is_empty() {
+            unwrapped.push(' ');
+            unwrapped.push_str(rest);
+        }
+        return;
+    }
+    if identifier_tail {
+        // A trailing "." before a non-continuation is sentence
+        // punctuation, not part of the DOI/URL (a DOI never ends ".").
+        while unwrapped.ends_with('.') {
+            unwrapped.pop();
+        }
+    }
+    if !unwrapped.is_empty() {
+        unwrapped.push(' ');
+    }
+    unwrapped.push_str(line);
 }
 
 pub fn clean_and_unwrap_reference(raw: &str) -> String {
@@ -439,35 +578,25 @@ pub fn clean_and_unwrap_reference(raw: &str) -> String {
     let mut unwrapped = String::with_capacity(dehyphenated.len());
     for line in dehyphenated.lines() {
         let tr = line.trim();
-        if !tr.is_empty() {
-            if is_document_tail(tr) {
-                break;
-            }
-            let url_tail = ends_with_url_fragment(&unwrapped);
-            if ((tr.chars().all(|c| c.is_ascii_digit()) && !is_year_line(tr))
-                || is_running_header(tr))
-                && !url_tail
-            {
-                continue;
-            }
-            if !url_tail
-                && !tr.chars().any(|c| c.is_ascii_lowercase())
-                && !tr.contains(',')
-                && !tr.contains('.')
-                && tr.split_whitespace().count() == 1
-                && !is_year_line(tr)
-            {
-                continue;
-            }
-            let join_without_space = url_tail
-                && tr
-                    .chars()
-                    .next()
-                    .is_some_and(|c| c.is_alphanumeric() || matches!(c, '.' | '/' | '-' | ','));
-            if !unwrapped.is_empty() && !join_without_space {
-                unwrapped.push(' ');
-            }
-            unwrapped.push_str(tr);
+        if tr.is_empty() {
+            continue;
+        }
+        if is_document_tail(tr) {
+            break;
+        }
+        if is_page_footer_line(tr) {
+            continue;
+        }
+        let identifier_tail = ends_with_identifier_fragment(&unwrapped);
+        let continuation = identifier_tail && is_identifier_continuation_line(tr);
+        if is_unwrap_noise_line(tr) && !continuation {
+            continue;
+        }
+        append_unwrapped_line(&mut unwrapped, tr, continuation, identifier_tail);
+    }
+    if ends_with_identifier_fragment(&unwrapped) {
+        while unwrapped.ends_with('.') {
+            unwrapped.pop();
         }
     }
     let spaced1 = COMMA_LETTER_RE.replace_all(&unwrapped, "$1, $2");

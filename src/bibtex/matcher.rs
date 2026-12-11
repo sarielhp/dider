@@ -226,6 +226,19 @@ impl Matcher {
         Self::extract_doi_from_url(url).is_some()
     }
 
+    fn clean_doi_suffix(s: &str) -> String {
+        let mut out = s.trim().trim_matches('/').trim().to_string();
+        // A DOI value never contains "http" after its prefix, and never
+        // ends with "." (sentence punctuation after a DOI/URL).
+        if let Some(pos) = out.to_lowercase().find("http") {
+            out.truncate(pos);
+        }
+        while out.ends_with(['.', ',', ';', ':', '/']) {
+            out.pop();
+        }
+        out.trim().to_string()
+    }
+
     pub fn extract_doi_from_url(url: &str) -> Option<String> {
         let s = url.trim();
         let lower = s.to_lowercase();
@@ -243,16 +256,21 @@ impl Matcher {
 
         for prefix in prefixes {
             if lower.starts_with(prefix) {
-                let rest = s[prefix.len()..].trim().trim_matches('/');
+                let rest = Self::clean_doi_suffix(&s[prefix.len()..]);
                 if !rest.is_empty() && !rest.eq_ignore_ascii_case("index.html") {
-                    return Some(rest.to_string());
+                    return Some(rest);
                 }
                 return None;
             }
         }
 
         if s.starts_with("10.") && s.contains('/') {
-            Some(s.to_string())
+            let cleaned = Self::clean_doi_suffix(s);
+            if cleaned.is_empty() {
+                None
+            } else {
+                Some(cleaned)
+            }
         } else {
             None
         }
@@ -271,7 +289,7 @@ impl Matcher {
             .trim_start_matches("doi.org/")
             .trim_start_matches("dx.doi.org/")
             .trim_start_matches("doi:");
-        stripped.trim().to_string()
+        Self::clean_doi_suffix(stripped)
     }
 
     /// Reduces LaTeX markup to the text a reader sees: `\url{..}` vanishes,

@@ -534,3 +534,181 @@ fn adversarial_clean_hyphenation_and_identifier_breaks() {
     let p = crate::pdf::refs_parser::parse_reference(&cleaned);
     assert_eq!(p.arxiv_id.as_deref(), Some("1512.04349"));
 }
+
+#[test]
+fn doi_url_line_break_joining_stops_at_sentence_ends() {
+    // A DOI ending a sentence at end of line: the next reference's
+    // author on the following line is not glued onto the DOI, and the
+    // sentence "." is stripped from the DOI.
+    let text = "[1] J. Smith. Sorting. J. ACM, 1998. doi:10.1145/1008731.1008736.\nTimothy M. Chan, Discrete geometry. SIAM, 2000.\n[2] K. Jones. Searching. SIAM, 2001.";
+    let items = segment_reference_items(text);
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert!(items[0].contains("1008736 Timothy"), "{items:?}");
+    assert!(!items[0].contains("1008736.Timothy"), "{items:?}");
+    let p = crate::pdf::refs_parser::parse_reference(&items[0]);
+    assert_eq!(p.doi.as_deref(), Some("10.1145/1008731.1008736"));
+
+    // A DOI followed on the next line by a separate URL: the URL line
+    // (starting "https://") never continues the DOI.
+    let text = "[1] J. Smith. Sorting. In Proc. SEA 2017, pages 1-10, 2017. doi:10.4230/LIPIcs.SEA.2017.7.\nhttps://drops.dagstuhl.de/opus/volltexte/2017/7632/\n[2] K. Jones. Searching. SIAM, 2019.";
+    let items = segment_reference_items(text);
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert!(
+        items[0].contains("2017.7 https://drops.dagstuhl.de"),
+        "{items:?}"
+    );
+    assert!(!items[0].contains("2017.7.https"), "{items:?}");
+    let p = crate::pdf::refs_parser::parse_reference(&items[0]);
+    assert_eq!(p.doi.as_deref(), Some("10.4230/LIPIcs.SEA.2017.7"));
+
+    let text = "[1] J. Smith. Sorting. In Proc. ICDT 2017, 2017. doi:10.4230/LIPIcs.ICDT.2017.11.\nhttps://doi.org/10.4230/LIPIcs.ICDT.2017.11\n[2] K. Jones. Searching. SIAM, 2019.";
+    let items = segment_reference_items(text);
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert!(
+        items[0].contains("2017.11 https://doi.org/10.4230/LIPIcs.ICDT.2017.11"),
+        "{items:?}"
+    );
+    let p = crate::pdf::refs_parser::parse_reference(&items[0]);
+    assert_eq!(p.doi.as_deref(), Some("10.4230/LIPIcs.ICDT.2017.11"));
+
+    // A bare DOI (no "doi:" prefix) followed by a URL line.
+    let text = "[1] J. Smith. Sorting. J. ACM, 1998. 10.4230/LIPIcs.SEA.2017.7.\nhttps://drops.dagstuhl.de/opus/volltexte/2017/7632/\n[2] K. Jones. Searching. SIAM, 2019.";
+    let items = segment_reference_items(text);
+    assert_eq!(items.len(), 2, "{items:?}");
+    let p = crate::pdf::refs_parser::parse_reference(&items[0]);
+    assert_eq!(p.doi.as_deref(), Some("10.4230/LIPIcs.SEA.2017.7"));
+
+    // A URL ending a sentence: the next line's author names stay
+    // separate tokens instead of gluing onto the URL.
+    let text = "[1] Some Authors. A paper title here. URL: https://arxiv.org/abs/2207.07211.\nPankaj K. Agarwal, Sariel Har-Peled, and Kasturi R. Varadarajan. Another title here. J. ACM, 2020.\n[2] K. Jones. Searching. SIAM, 2019.";
+    let items = segment_reference_items(text);
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert!(items[0].contains("2207.07211 Pankaj"), "{items:?}");
+    assert!(!items[0].contains("2207.07211.Pankaj"), "{items:?}");
+    let p = crate::pdf::refs_parser::parse_reference(&items[0]);
+    assert_eq!(p.arxiv_id.as_deref(), Some("2207.07211"));
+    let entry = p.synthesize_entry();
+    assert!(
+        !entry
+            .fields
+            .get("title")
+            .is_some_and(|t| t.contains("2207.07211.Pankaj")),
+        "{entry:?}"
+    );
+
+    // A page footer ("23:8") between a URL and the next text is noise:
+    // it is dropped, never glued onto the URL.
+    let text = "[1] J. Smith. Sorting survey. URL: http://sarielhp.org/p/04/survey/.\n23:8\nOn the Budgeted Coverage Problem. J. ACM, 2020.\n[2] K. Jones. Searching. SIAM, 2021.";
+    let items = segment_reference_items(text);
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert!(!items[0].contains("23:8"), "{items:?}");
+    assert!(
+        items[0].contains("sarielhp.org/p/04/survey/ On the Budgeted"),
+        "{items:?}"
+    );
+
+    // The same footer fused to the next line's first word by text
+    // extraction still does not glue onto the preceding URL.
+    let text = "[1] J. Smith. Sorting survey. URL: http://sarielhp.org/p/04/survey/.\n23:8On the Budgeted Coverage Problem. J. ACM, 2020.\n[2] K. Jones. Searching. SIAM, 2021.";
+    let items = segment_reference_items(text);
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert!(!items[0].contains("survey/.23:8On"), "{items:?}");
+    assert!(items[0].contains("survey/ 23:8On"), "{items:?}");
+}
+
+#[test]
+fn doi_url_line_break_joining_blocked_starts() {
+    // Each of these next lines starts a new token/sentence/label and
+    // must be space-joined (with any sentence "." stripped), while
+    // plausible identifier continuations below still glue.
+    let blocked: [(&str, &str, &str); 6] = [
+        (
+            "J. Smith. Sorting. doi:10.1145/1008731.1008736.\ndoi:10.1145/9999999.9999999, 1998.",
+            "1008736 doi:10.1145/9999999.9999999",
+            "1008736.doi:",
+        ),
+        (
+            "J. Smith. Sorting. https://arxiv.org/abs/2207.07211.\narXiv:2207.07211 [cs.CG], 2022.",
+            "2207.07211 arXiv:2207.07211",
+            "2207.07211.arXiv:",
+        ),
+        (
+            "J. Smith. Sorting. doi:10.1145/1008731.1008736.\n[cs.CG] Discrete geometry, 1998.",
+            "1008736 [cs.CG]",
+            "1008736.[cs.CG]",
+        ),
+        (
+            "J. Smith. Sorting. doi:10.1145/1008731.1008736.\n[2] K. Jones. Searching. SIAM, 2001.",
+            "1008736 [2] K. Jones",
+            "1008736.[2]",
+        ),
+        (
+            "J. Smith. Sorting. doi:10.1145/1008731.1008736.\n2. K. Jones. Searching. SIAM, 2001.",
+            "1008736 2. K. Jones",
+            "10087362.",
+        ),
+        (
+            "J. Smith. Sorting. doi:10.1000/xyz-\nTimothy M. Chan, Discrete geometry, 1998.",
+            "xyz- Timothy",
+            "xyz-Timothy",
+        ),
+    ];
+    for (raw, expected, forbidden) in blocked {
+        let cleaned = clean_and_unwrap_reference(raw);
+        assert!(cleaned.contains(expected), "{raw:?} -> {cleaned}");
+        assert!(!cleaned.contains(forbidden), "{raw:?} -> {cleaned}");
+    }
+}
+
+#[test]
+fn doi_url_line_break_continuations_still_join() {
+    // Digit continuation of a DOI split right after its dot.
+    let text = "[1] J. Smith. Sorting. J. ACM, 1998. https://doi.org/10.1145/279232.\n279235\n[2] K. Jones. Searching. SIAM, 1999.";
+    let items = segment_reference_items(text);
+    assert_eq!(items.len(), 2, "{items:?}");
+    let p = crate::pdf::refs_parser::parse_reference(&items[0]);
+    assert_eq!(p.doi.as_deref(), Some("10.1145/279232.279235"));
+
+    // Hyphen continuation inside a DOI (next line starts lowercase).
+    let cleaned = clean_and_unwrap_reference("J. Smith. Sorting. doi:10.1000/xyz-\nabc123, 1998.");
+    assert!(cleaned.contains("xyz-abc123"), "{cleaned}");
+    let p = crate::pdf::refs_parser::parse_reference(&cleaned);
+    assert_eq!(p.doi.as_deref(), Some("10.1000/xyz-abc123"));
+
+    // Digit continuation of an arXiv id, glued token only.
+    let cleaned =
+        clean_and_unwrap_reference("[1] J. Smith. Sorting. arXiv:1512.\n04349 [cs.CG], 2015.");
+    assert!(cleaned.contains("arXiv:1512.04349 [cs.CG]"), "{cleaned}");
+    let p = crate::pdf::refs_parser::parse_reference(&cleaned);
+    assert_eq!(p.arxiv_id.as_deref(), Some("1512.04349"));
+
+    // Lowercase continuation of a URL path, glued token only.
+    let text = "[1] J. Smith. Sorting. See https://example.org/a/\nb/c.html for details. J. ACM, 1998.\n[2] K. Jones. Searching. SIAM, 2019.";
+    let items = segment_reference_items(text);
+    assert_eq!(items.len(), 2, "{items:?}");
+    assert!(
+        items[0].contains("https://example.org/a/b/c.html for details"),
+        "{items:?}"
+    );
+
+    // Slash- and query-led continuations of a URL.
+    let cleaned =
+        clean_and_unwrap_reference("J. Smith. Sorting. https://example.org/a\n/b/c.html. 1998.");
+    assert!(
+        cleaned.contains("https://example.org/a/b/c.html"),
+        "{cleaned}"
+    );
+    let cleaned =
+        clean_and_unwrap_reference("J. Smith. Sorting. https://example.org/a\n?query=1&x=2, 1998.");
+    assert!(
+        cleaned.contains("https://example.org/a?query=1&x=2"),
+        "{cleaned}"
+    );
+
+    // A trailing sentence "." on a final URL token is stripped.
+    let cleaned = clean_and_unwrap_reference("J. Smith. Sorting. See https://example.org/a/b.");
+    assert_eq!(
+        cleaned, "J. Smith. Sorting. See https://example.org/a/b",
+        "{cleaned}"
+    );
+}

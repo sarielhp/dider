@@ -16,6 +16,27 @@ fn test_extract_doi_regex_and_cleanup() {
 }
 
 #[test]
+fn test_extract_doi_strips_trailing_dot_and_glued_http_url() {
+    // A DOI never ends with "." (sentence punctuation).
+    assert_eq!(
+        extract_doi("J. ACM, 1998. doi:10.1145/1008731.1008736."),
+        Some("10.1145/1008731.1008736".to_string())
+    );
+    // A DOI value never contains "http" after its prefix: a URL glued
+    // onto the DOI truncates at the nested URL.
+    assert_eq!(
+        extract_doi(
+            "doi:10.4230/LIPIcs.SEA.2017.7.https://drops.dagstuhl.de/opus/volltexte/2017/7632/"
+        ),
+        Some("10.4230/LIPIcs.SEA.2017.7".to_string())
+    );
+    assert_eq!(
+        extract_doi("doi:10.4230/LIPIcs.ICDT.2017.11.https://doi.org/10.4230/LIPIcs.ICDT.2017.11"),
+        Some("10.4230/LIPIcs.ICDT.2017.11".to_string())
+    );
+}
+
+#[test]
 fn test_extract_arxiv_id_regex() {
     let sample1 = "Preprint available at arXiv: 2106.09685v2 [cs.CL].";
     assert_eq!(extract_arxiv_id(sample1), Some("2106.09685v2".to_string()));
