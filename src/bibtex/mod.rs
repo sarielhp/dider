@@ -11,6 +11,7 @@ pub mod latex_bib_extractor;
 pub mod latex_parser;
 pub mod linter;
 pub mod matcher;
+pub(crate) mod matcher_evidence;
 pub mod merger;
 pub mod models;
 pub mod parser;
@@ -18,6 +19,8 @@ pub mod source_cleanup;
 pub mod title_case;
 pub mod title_names;
 pub mod unicode_latex;
+pub(crate) mod unicode_latex_accents;
+pub(crate) mod unicode_latex_tables;
 
 // Primary re-exports for the bibtex domain
 pub use formatter::{

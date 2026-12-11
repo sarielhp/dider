@@ -717,5 +717,21 @@ fn fold_latin_accent(c: char) -> char {
 }
 
 #[cfg(test)]
-#[path = "key_generator_tests.rs"]
-mod tests;
+#[path = "key_generator_styles_tests.rs"]
+mod styles_tests;
+
+#[cfg(test)]
+#[path = "key_generator_names_tests.rs"]
+mod names_tests;
+
+#[cfg(test)]
+#[path = "key_generator_titles_tests.rs"]
+mod titles_tests;
+
+#[cfg(test)]
+#[path = "key_generator_years_tests.rs"]
+mod years_tests;
+
+#[cfg(test)]
+#[path = "key_generator_collisions_tests.rs"]
+mod collisions_tests;
