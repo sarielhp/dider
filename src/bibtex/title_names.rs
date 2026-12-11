@@ -21,6 +21,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::LazyLock;
 use std::time::Duration;
+use unicode_normalization::UnicodeNormalization;
 
 pub const CACHE_FILE: &str = "title_names.tsv";
 const WORD_LIST: &str = "/usr/share/dict/words";
@@ -48,12 +49,22 @@ impl Verdict {
     }
 
     fn parse(s: &str) -> Option<Self> {
-        match s.trim() {
-            "name" => Some(Verdict::Name),
-            "common" => Some(Verdict::Common),
-            _ => None,
+        // Hand edits are forgiving about the verdict's case.
+        let s = s.trim();
+        if s.eq_ignore_ascii_case("name") {
+            Some(Verdict::Name)
+        } else if s.eq_ignore_ascii_case("common") {
+            Some(Verdict::Common)
+        } else {
+            None
         }
     }
+}
+
+/// Cache keys are NFC-normalized so a hand-typed decomposed word
+/// (`E` + combining acute) matches the composed word titles produce.
+fn normalize_word(word: &str) -> String {
+    word.nfc().collect()
 }
 
 /// The word -> verdict file.
@@ -61,6 +72,9 @@ impl Verdict {
 pub struct NameCache {
     path: Option<PathBuf>,
     entries: BTreeMap<String, (Verdict, String)>,
+    /// Words changed by `set` since loading; `save` merges only these into
+    /// the file as it then stands (see `save`).
+    changed: BTreeSet<String>,
     dirty: bool,
 }
 
@@ -71,33 +85,47 @@ impl NameCache {
 
     /// Reads `path`; a missing or unreadable file gives an empty cache.
     pub fn load_from(path: PathBuf) -> Self {
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        // Lossy: an invalid UTF-8 sequence drops only its own line (the
+        // replacement character marks it below), never the whole file.
+        let text = std::fs::read(&path)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .unwrap_or_default();
         let mut entries = BTreeMap::new();
-        for line in text.lines().filter(|l| !l.starts_with('#')) {
+        for line in text.lines().filter(|l| !l.trim_start().starts_with('#')) {
+            if line.contains('\u{fffd}') {
+                continue;
+            }
             let mut parts = line.split('\t');
             let (Some(word), Some(verdict)) = (parts.next(), parts.next()) else {
                 continue;
             };
+            let word = normalize_word(word.trim());
+            if word.is_empty() || word.contains(char::is_whitespace) {
+                continue;
+            }
             if let Some(v) = Verdict::parse(verdict) {
                 let source = parts.next().unwrap_or("").trim().to_string();
-                entries.insert(word.trim().to_string(), (v, source));
+                entries.insert(word, (v, source));
             }
         }
         NameCache {
             path: Some(path),
             entries,
+            changed: BTreeSet::new(),
             dirty: false,
         }
     }
 
     pub fn get(&self, word: &str) -> Option<Verdict> {
-        self.entries.get(word).map(|(v, _)| *v)
+        self.entries.get(&normalize_word(word)).map(|(v, _)| *v)
     }
 
     pub fn set(&mut self, word: &str, verdict: Verdict, source: &str) {
         if self.get(word) != Some(verdict) {
+            let word = normalize_word(word);
             self.entries
-                .insert(word.to_string(), (verdict, source.to_string()));
+                .insert(word.clone(), (verdict, source.to_string()));
+            self.changed.insert(word);
             self.dirty = true;
         }
     }
@@ -108,8 +136,20 @@ impl NameCache {
         let Some(path) = self.path.as_ref().filter(|_| self.dirty) else {
             return Ok(());
         };
+        // Serialize with other writers, then merge only this process's
+        // changed words into the file as it now stands: a concurrent
+        // writer (or a hand edit made while lookups ran) must not lose
+        // the words it saved, nor have its hand edits to untouched words
+        // overwritten by this process's older snapshot.
+        let _lock = crate::fs_utils::lock_file_exclusive(path)?;
+        let mut entries = Self::load_from(path.clone()).entries;
+        for word in &self.changed {
+            if let Some(entry) = self.entries.get(word) {
+                entries.insert(word.clone(), entry.clone());
+            }
+        }
         let mut text = HEADER.to_string();
-        for (word, (verdict, source)) in &self.entries {
+        for (word, (verdict, source)) in &entries {
             let _ = writeln!(text, "{word}\t{}\t{source}", verdict.as_str());
         }
         if let Some(dir) = path.parent() {
@@ -179,8 +219,39 @@ pub fn braced_words(title: &str) -> Vec<String> {
     found
 }
 
+/// The inside of `s` when one brace pair wraps the whole string
+/// (`{Voronoi}` -> `Voronoi`); `None` otherwise.
+fn outer_braced(s: &str) -> Option<&str> {
+    if !s.starts_with('{') || !s.ends_with('}') {
+        return None;
+    }
+    let (mut depth, mut escaped) = (0usize, false);
+    for (i, c) in s.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match c {
+            '\\' => escaped = true,
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return (i == s.len() - 1).then_some(&s[1..i]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn single_word_group(inner: &str) -> Vec<String> {
-    if inner.starts_with('\\') || inner.contains(char::is_whitespace) {
+    let mut inner = inner.trim();
+    while let Some(stripped) = outer_braced(inner) {
+        inner = stripped.trim();
+    }
+    if inner.contains(char::is_whitespace) {
         return Vec::new();
     }
     title_words(inner)
@@ -223,6 +294,12 @@ pub fn verdicts_from_response(
     words: &[String],
 ) -> HashMap<String, Verdict> {
     let query = &json["query"];
+    // A response without `pages` says nothing about any word: yield no
+    // verdicts (the caller leaves them unchecked) instead of treating
+    // every word as a name that is on neither page.
+    if !query["pages"].is_object() {
+        return HashMap::new();
+    }
     let renamed: HashMap<&str, &str> = query["normalized"]
         .as_array()
         .into_iter()
@@ -278,7 +355,8 @@ pub async fn wiktionary_verdicts(words: &[String]) -> (HashMap<String, Verdict>,
             Some(r) if r.status().is_success() => r.json::<serde_json::Value>().await.ok(),
             _ => None,
         };
-        let Some(json) = json.filter(|j| j["query"].is_object()) else {
+        let Some(json) = json.filter(|j| j["query"].is_object() && j["query"]["pages"].is_object())
+        else {
             return (found, words[n * WORDS_PER_REQUEST..].to_vec());
         };
         found.extend(verdicts_from_response(&json, chunk));
@@ -466,5 +544,130 @@ mod tests {
         );
         let again = apply(&mut db, &cache);
         assert_eq!(again.titles_changed, 0, "idempotent");
+    }
+
+    #[test]
+    fn braced_words_include_double_braces_and_accent_led_words() {
+        assert_eq!(
+            braced_words("On {{Voronoi}} and {Lipschitz } and {\\'Ecole} and {\\v{S}imek} Maps"),
+            vec!["Voronoi", "Lipschitz", "École", "Šimek"]
+        );
+        assert!(
+            braced_words("On {\\'e} Maps").is_empty(),
+            "a lone accent letter is not a word"
+        );
+        assert!(
+            braced_words("{On Voronoi Diagrams}").is_empty(),
+            "braces around several words are still ignored"
+        );
+    }
+
+    #[test]
+    fn cache_load_tolerates_malformed_crlf_duplicate_and_unicode_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CACHE_FILE);
+        std::fs::write(
+            &path,
+            "Voronoi\tname\tbraced\r\nGraph\tcommon\twiktionary\r\n\
+             badline-without-tab\n\tname\tx\nFoo Bar\tname\tx\n\
+             Dup\tname\ta\nDup\tcommon\tb\n  Spaced  \t NAME \t src \n\
+             NoSource\tcommon\nDecompE\u{301}\tname\tx\n\
+             # a comment\n   # an indented comment\n\n",
+        )
+        .unwrap();
+        let mut cache = NameCache::load_from(path.clone());
+        assert_eq!(cache.get("Voronoi"), Some(Verdict::Name), "CRLF line");
+        assert_eq!(cache.get("Graph"), Some(Verdict::Common), "CRLF line");
+        assert_eq!(
+            cache.get("Dup"),
+            Some(Verdict::Common),
+            "the later duplicate line wins"
+        );
+        assert_eq!(cache.get("Spaced"), Some(Verdict::Name));
+        assert_eq!(cache.get("NoSource"), Some(Verdict::Common));
+        assert_eq!(
+            cache.get("DecompÉ"),
+            Some(Verdict::Name),
+            "a decomposed key matches the composed word"
+        );
+        assert_eq!(cache.get("DecompE\u{301}"), Some(Verdict::Name));
+        assert_eq!(cache.get(""), None, "empty words are malformed");
+        assert_eq!(cache.get("Foo Bar"), None, "words contain no spaces");
+        assert_eq!(cache.get("badline-without-tab"), None);
+
+        cache.set("Cafe\u{301}", Verdict::Name, "src");
+        assert_eq!(cache.get("Café"), Some(Verdict::Name));
+        cache.save().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("Caf\u{e9}\tname\tsrc\n"), "{text}");
+        assert!(!text.contains("Cafe\u{301}\t"), "{text}");
+        assert!(text.contains("Voronoi\tname\tbraced\n"), "{text}");
+    }
+
+    #[test]
+    fn cache_load_survives_invalid_utf8_without_losing_other_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CACHE_FILE);
+        std::fs::write(
+            &path,
+            b"Voronoi\tname\tx\nBad\xffWord\tname\ty\nGraph\tcommon\tz\n",
+        )
+        .unwrap();
+        let mut cache = NameCache::load_from(path.clone());
+        assert_eq!(cache.get("Voronoi"), Some(Verdict::Name));
+        assert_eq!(cache.get("Graph"), Some(Verdict::Common));
+        assert_eq!(cache.get("Bad\u{fffd}Word"), None);
+        cache.set("Delta", Verdict::Name, "test");
+        cache.save().unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("Voronoi\tname\tx\n"), "{text}");
+        assert!(text.contains("Delta\tname\ttest\n"), "{text}");
+        assert!(!text.contains('\u{fffd}'), "{text}");
+    }
+
+    #[test]
+    fn concurrent_cache_writers_merge_instead_of_overwriting() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CACHE_FILE);
+        std::fs::write(&path, "Graph\tcommon\twiktionary\n").unwrap();
+        let mut a = NameCache::load_from(path.clone());
+        let mut b = NameCache::load_from(path.clone());
+        a.set("Alpha", Verdict::Name, "a");
+        b.set("Beta", Verdict::Common, "b");
+        // A hand edit lands while both processes are still running.
+        std::fs::write(&path, "Graph\tname\thand\nUserWord\tname\thand\n").unwrap();
+        a.save().unwrap();
+        b.save().unwrap();
+        let after = NameCache::load_from(path);
+        assert_eq!(
+            after.get("Alpha"),
+            Some(Verdict::Name),
+            "a's word survives b's save"
+        );
+        assert_eq!(after.get("Beta"), Some(Verdict::Common));
+        assert_eq!(
+            after.get("Graph"),
+            Some(Verdict::Name),
+            "the hand edit to an untouched word survives both saves"
+        );
+        assert_eq!(after.get("UserWord"), Some(Verdict::Name));
+    }
+
+    #[test]
+    fn wiktionary_lowercase_page_only_is_common_and_missing_pages_is_unchecked() {
+        let json = serde_json::json!({"query": {"pages": {
+            "1": {"title": "orbit"},
+            "-1": {"title": "Orbit", "missing": ""},
+        }}});
+        let words = vec!["Orbit".to_string(), "Zephyr".to_string()];
+        let v = verdicts_from_response(&json, &words);
+        assert_eq!(v["Orbit"], Verdict::Common);
+        assert_eq!(v["Zephyr"], Verdict::Name, "on neither page: a rare name");
+
+        // No `pages`: no verdicts at all, so the caller leaves the words
+        // unchecked instead of caching them as names.
+        let bare = serde_json::json!({"query": {"normalized": []}});
+        assert!(verdicts_from_response(&bare, &words).is_empty());
+        assert!(verdicts_from_response(&serde_json::json!({}), &words).is_empty());
     }
 }

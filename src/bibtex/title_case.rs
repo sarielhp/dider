@@ -11,7 +11,8 @@
 //! - The first word, and the first word after a colon, are skipped: BibTeX
 //!   keeps those capitals itself.
 //!
-//! Text already in braces, math, and LaTeX commands are left alone.
+//! Text already in braces, math (including `$$...$$` and `\(...\)`), and
+//! LaTeX commands are left alone.
 
 use crate::unicode_latex::special_to_unicode;
 
@@ -88,9 +89,67 @@ fn group_end(s: &str, start: usize) -> usize {
     s.len()
 }
 
+/// Byte offset just past the `$...$` or `$$...$$` math starting at `i`
+/// (an escaped `\$` inside does not end it).
+fn dollar_math_end(s: &str, i: usize) -> usize {
+    let (close, start) = if s[i + 1..].starts_with('$') {
+        ("$$", i + 2)
+    } else {
+        ("$", i + 1)
+    };
+    math_span_end(s, start, close)
+}
+
+/// Byte offset just past the `\(`...`\)` or `\[`...`\]` math starting at `i`.
+fn delimited_math_end(s: &str, i: usize, close: &str) -> usize {
+    math_span_end(s, i + 2, close)
+}
+
+/// Scans from `start` to just past `close`, skipping a character escaped
+/// with a backslash so it cannot be mistaken for (part of) the closer.
+fn math_span_end(s: &str, start: usize, close: &str) -> usize {
+    let mut j = start;
+    while let Some(c) = s[j..].chars().next() {
+        if s[j..].starts_with(close) {
+            return j + close.len();
+        }
+        j += c.len_utf8();
+        if c == '\\'
+            && let Some(next) = s[j..].chars().next()
+        {
+            j += next.len_utf8();
+        }
+    }
+    s.len()
+}
+
+/// The closing delimiter of the `\(`...`\)` / `\[`...`\]` math at `i`.
+fn paren_math_close(s: &str, i: usize) -> Option<&'static str> {
+    if s[i..].starts_with("\\(") {
+        Some("\\)")
+    } else if s[i..].starts_with("\\[") {
+        Some("\\]")
+    } else {
+        None
+    }
+}
+
 /// An accent command without its own braces at `i` (`\'e`, `\H{o}`,
 /// `\v c`): its end and the letter it makes.
 fn bare_accent(s: &str, i: usize) -> Option<(usize, String)> {
+    // A letter accent is a one-letter control word, so it must be ended by
+    // a brace, a backslash, whitespace or the end of the string. In
+    // `\url{...}` / `\cite{...}` the letter after `\u` / `\c` continues a
+    // longer control word (TeX maximal munch), not an accent argument;
+    // treating it as one invented a phantom word and skewed case counts.
+    let mut cmd_chars = s[i + 1..].chars();
+    if cmd_chars.next().is_some_and(|c| c.is_ascii_alphabetic()) {
+        match cmd_chars.next() {
+            None | Some('{') | Some('\\') => {}
+            Some(c) if c.is_whitespace() => {}
+            Some(_) => return None,
+        }
+    }
     (3..=6)
         .map(|len| i + len)
         .filter(|&end| s.is_char_boundary(end.min(s.len())) && end <= s.len())
@@ -142,9 +201,14 @@ impl<'a> Scanner<'a> {
             }
             '$' => {
                 self.finish_word(i);
-                s[i + 1..].find('$').map_or(s.len(), |j| i + j + 2)
+                dollar_math_end(s, i)
             }
             '\\' => {
+                // `\(...\)` / `\[...\]` math is skipped like `$...$`.
+                if let Some(close) = paren_math_close(s, i) {
+                    self.finish_word(i);
+                    return delimited_math_end(s, i, close);
+                }
                 // A bare accent inside a word (`Fr\'echet`) is a letter.
                 if let Some((end, letter)) = bare_accent(s, i) {
                     self.push_letters(i, &letter, true);
@@ -361,5 +425,76 @@ mod tests {
             let once = protect(t);
             assert_eq!(protect(&once), once);
         }
+    }
+
+    #[test]
+    fn math_is_never_braced_inside() {
+        assert_eq!(
+            protect("On $O(n \\log n)$ Bounds for Lipschitz Maps"),
+            "On $O(n \\log n)$ Bounds for {Lipschitz} Maps"
+        );
+        assert_eq!(
+            protect("On $\\mathbb{R}^d$ and Voronoi Diagrams"),
+            "On $\\mathbb{R}^d$ and {Voronoi} Diagrams"
+        );
+        for (t, expected) in [
+            (
+                "On $$NP$$ and PSPACE Results",
+                "On $$NP$$ and {PSPACE} Results",
+            ),
+            (
+                "On \\(NP\\) and \\[PSPACE\\] and Lipschitz Maps",
+                "On \\(NP\\) and \\[PSPACE\\] and {Lipschitz} Maps",
+            ),
+            (
+                "On $x \\$ y NP$ and Lipschitz Maps",
+                "On $x \\$ y NP$ and {Lipschitz} Maps",
+            ),
+            ("On $NP and Lipschitz Maps", "On $NP and Lipschitz Maps"),
+            ("On \\$5 and Lipschitz Maps", "On \\$5 and {Lipschitz} Maps"),
+        ] {
+            assert_eq!(protect(t), expected, "{t}");
+        }
+    }
+
+    #[test]
+    fn commands_leave_no_phantom_words() {
+        let t = "On \\url{https://x.org/NP} and \\cite{Lipschitz2020} Results";
+        assert_eq!(protect(t), t, "\\url / \\cite are commands, not accents");
+        let texts: Vec<Option<String>> = title_words(t).into_iter().map(|w| w.text).collect();
+        assert_eq!(
+            texts,
+            vec![
+                Some("On".to_string()),
+                Some("and".to_string()),
+                Some("Results".to_string())
+            ]
+        );
+        assert_eq!(
+            protect("On \\textsc{Voronoi} and \\emph{Lipschitz} Maps"),
+            "On \\textsc{Voronoi} and \\emph{Lipschitz} Maps"
+        );
+        assert_eq!(
+            protect("On \\LaTeX{} and Lipschitz Maps"),
+            "On \\LaTeX{} and {Lipschitz} Maps"
+        );
+    }
+
+    #[test]
+    fn letter_accents_still_work_when_terminated() {
+        // `\v{S}` ends the control word at the brace, `\v S` at the space,
+        // and `\'e` is a control symbol: all still make one word.
+        assert_eq!(
+            protect("On the \\v{S}imek method and \\v S\\'ao results"),
+            "On the {\\v{S}imek} method and {\\v S\\'ao} results"
+        );
+        let texts: Vec<Option<String>> = title_words("Caf\\'e \\v{S}imek")
+            .into_iter()
+            .map(|w| w.text)
+            .collect();
+        assert_eq!(
+            texts,
+            vec![Some("Café".to_string()), Some("Šimek".to_string())]
+        );
     }
 }
