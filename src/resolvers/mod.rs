@@ -13,6 +13,7 @@ pub mod openalex;
 pub mod openlibrary;
 pub mod semanticscholar;
 pub mod shortcut_registry;
+pub(crate) mod tier1;
 pub mod web_search;
 pub mod wikipedia;
 pub mod zbmath;
@@ -503,7 +504,7 @@ impl DblpResolver {
             None => return Vec::new(),
         };
 
-        let local_matches = Self::resolve_local(entry, title);
+        let local_matches = Self::resolve_local(entry, title).await;
         if !local_matches.is_empty() {
             return local_matches;
         }
@@ -526,13 +527,22 @@ impl DblpResolver {
         Self::resolve_publ_url(client, &url).await
     }
 
-    fn resolve_local(entry: &BibEntry, title: &str) -> Vec<Candidate> {
+    /// Queries the local DBLP database on the blocking pool: the SQLite query
+    /// is synchronous and would otherwise stall the Tier 1 providers that run
+    /// concurrently with it on the same task.
+    async fn resolve_local(entry: &BibEntry, title: &str) -> Vec<Candidate> {
         if crate::config::is_nocfg() {
             return Vec::new();
         }
         let db_path = crate::dblp_local::dblp_db_path();
-        let author = entry.fields.get("author").map(|s| s.as_str());
-        crate::dblp_local::query_local_dblp(&db_path, title, author, 10).unwrap_or_default()
+        let title = title.to_string();
+        let author = entry.fields.get("author").cloned();
+        tokio::task::spawn_blocking(move || {
+            crate::dblp_local::query_local_dblp(&db_path, &title, author.as_deref(), 10)
+                .unwrap_or_default()
+        })
+        .await
+        .unwrap_or_default()
     }
 
     pub async fn resolve_publ_url(client: &Client, url: &str) -> Vec<Candidate> {

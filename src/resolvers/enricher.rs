@@ -1,7 +1,7 @@
 use crate::config::Config;
 use crate::matcher::Matcher;
 use crate::models::{BibDatabase, BibEntry};
-use crate::resolvers::{Candidate, CrossrefResolver, DblpResolver};
+use crate::resolvers::Candidate;
 use crate::shortcut_registry::ShortcutRegistry;
 use colored::Colorize;
 use reqwest::Client;
@@ -86,13 +86,13 @@ pub struct EnrichmentSummary {
 /// Best candidate so far plus every candidate plausible enough to be
 /// recorded as an alternative (see [`super::alternatives`]).
 #[derive(Default)]
-struct Ranking {
-    best: Option<(Candidate, f64)>,
-    considered: Vec<(Candidate, f64)>,
+pub(crate) struct Ranking {
+    pub(crate) best: Option<(Candidate, f64)>,
+    pub(crate) considered: Vec<(Candidate, f64)>,
 }
 
 impl Ranking {
-    fn offer(&mut self, candidate: Candidate, score: f64, min_score: f64) {
+    pub(crate) fn offer(&mut self, candidate: Candidate, score: f64, min_score: f64) {
         if score >= super::alternatives::plausible_floor(min_score) {
             self.considered.push((candidate.clone(), score));
         }
@@ -642,6 +642,8 @@ impl Enricher {
         (score >= min_score).then_some((candidate, score))
     }
 
+    /// Tier 1: queries the direct academic APIs concurrently and merges their
+    /// candidates in a fixed provider order (see [`super::tier1`]).
     async fn resolve_academic_apis(
         client: &Client,
         entry: &BibEntry,
@@ -650,67 +652,12 @@ impl Enricher {
         min_score: f64,
         ranking: &mut Ranking,
     ) {
-        if sources.iter().any(|s| s == "crossref") {
-            for c in CrossrefResolver::resolve(client, entry).await {
-                let score = Matcher::score_prepared(prepared, &c);
-                ranking.offer(c, score, min_score);
-            }
-        }
-        if sources.iter().any(|s| s == "dblp") {
-            for c in DblpResolver::resolve(client, entry).await {
-                let score = Matcher::score_prepared(prepared, &c);
-                ranking.offer(c, score, min_score);
-            }
-        }
-        if sources.iter().any(|s| s == "openalex")
-            && !crate::transport::global_registry().is_open(crate::transport::Upstream::OpenAlex)
-        {
-            for c in crate::resolvers::openalex::OpenAlexResolver::resolve(client, entry).await {
-                let score = Matcher::score_prepared(prepared, &c);
-                ranking.offer(c, score, min_score);
-            }
-        }
-        if sources.iter().any(|s| s == "semanticscholar" || s == "s2")
-            && !crate::transport::global_registry()
-                .is_open(crate::transport::Upstream::SemanticScholar)
-        {
-            for c in
-                crate::resolvers::semanticscholar::SemanticScholarResolver::resolve(client, entry)
-                    .await
-            {
-                let score = Matcher::score_prepared(prepared, &c);
-                ranking.offer(c, score, min_score);
-            }
-        }
-        if sources.iter().any(|s| s == "arxiv")
-            || entry.fields.contains_key("eprint")
-            || entry
-                .fields
-                .get("journal")
-                .is_some_and(|j| j.to_lowercase().contains("arxiv"))
-        {
-            for c in crate::resolvers::ArxivResolver::resolve(client, entry).await {
-                let score = Matcher::score_prepared(prepared, &c);
-                ranking.offer(c, score, min_score);
-            }
-        }
-        if entry.entry_type.eq_ignore_ascii_case("book")
-            || sources.iter().any(|s| s == "openlibrary")
-            || (ranking.best.is_none() && sources.iter().any(|s| s == "crossref" || s == "dblp"))
-        {
-            for c in crate::openlibrary::OpenLibraryResolver::resolve(client, entry).await {
-                let score = Matcher::score_prepared(prepared, &c);
-                ranking.offer(c, score, min_score);
-            }
-        }
-        if (sources.iter().any(|s| s == "zbmath" || s == "zbl") || entry.fields.contains_key("zbl"))
-            && !crate::transport::global_registry().is_open(crate::transport::Upstream::ZbMath)
-        {
-            for c in crate::resolvers::zbmath::ZbMathResolver::resolve(client, entry).await {
-                let score = Matcher::score_prepared(prepared, &c);
-                ranking.offer(c, score, min_score);
-            }
-        }
+        let registry = crate::transport::global_registry();
+        let plan = super::tier1::Tier1Plan::new(entry, sources, |u| registry.is_open(u));
+        super::tier1::resolve(&plan, prepared, min_score, ranking, |provider| {
+            super::tier1::query_provider(client, entry, provider)
+        })
+        .await;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -874,7 +821,7 @@ impl Enricher {
         Some((Some(cand), verified_score.max(score)))
     }
 
-    fn consider_best(
+    pub(crate) fn consider_best(
         best: &mut Option<(Candidate, f64)>,
         mut candidate: Candidate,
         score: f64,

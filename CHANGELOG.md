@@ -47,6 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `bibfile extract` backs up the target once per successful run (also when it only adds entries), instead of only when pruning; a failed run no longer touches the backup.
 - `dider bibfile import` writes LaTeX-safe text: `^`, `~` and a lone `\` become text commands, an unpaired `$` is escaped, and RIS `N1` notes are imported. `dider bibfile export` keeps `howpublished`, turns an arXiv `eprint` into its URL, and keeps math with sub- or superscripts as TeX so a round trip restores it.
 - `dider bibfile -h` omits the one-line description (still shown by `dider -h` and `dider bibfile -H`) to keep the short help within 21 lines with thirteen subcommands.
+- `dider enrich metadata` (and automatic enrichment) now queries the Tier 1 APIs for an entry concurrently instead of one after another, so an entry takes about as long as its slowest API. Results are still merged in a fixed provider order, so the output is identical to the sequential version. A failing or slow API no longer delays the others. Local DBLP lookups run on a blocking thread so they do not stall the network requests.
 
 ### Fixed
 - `dider latex extract` honors `\nocite{*}`: every entry of the source bibliography is extracted, as BibTeX would print it. `dider latex preflight` treats such entries as cited (none are reported unused).

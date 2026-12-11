@@ -253,6 +253,7 @@ async fn test_nocfg_disables_local_dblp_queries_and_status() {
         .insert("author".to_string(), "Vaswani".to_string());
     assert!(
         crate::resolvers::DblpResolver::resolve_local(&entry, "Attention is all you need")
+            .await
             .is_empty()
     );
 }
