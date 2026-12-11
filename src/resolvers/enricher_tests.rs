@@ -343,54 +343,6 @@ fn test_enricher_user_agent_tracks_crate_version() {
     assert!(!ua.contains("0.2.6"));
 }
 
-#[tokio::test]
-async fn test_doi_cache_coalescing_and_reuse() {
-    let cache = DoiCache::new();
-    let client = Client::new();
-
-    assert!(cache.get_or_fetch(&client, "invalid-doi").await.is_none());
-    assert!(cache.get_or_fetch(&client, "").await.is_none());
-
-    let test_doi = "10.1000/182";
-    let clean = Matcher::clean_doi(test_doi);
-    let cell = Arc::new(OnceCell::new());
-    let mut sample_entry = BibEntry::new("sample_key", "article");
-    sample_entry
-        .fields
-        .insert("title".to_string(), "Cached DOI Title".to_string());
-    cell.set(Some(sample_entry)).unwrap();
-    cache.entries.lock().await.insert(clean.clone(), cell);
-
-    let fetched = cache.get_or_fetch(&client, test_doi).await;
-    assert!(fetched.is_some());
-    assert_eq!(
-        fetched.unwrap().fields.get("title").unwrap(),
-        "Cached DOI Title"
-    );
-}
-
-#[tokio::test]
-async fn test_doi_cache_eviction_on_transient_error() {
-    let cache = DoiCache::new();
-    // Client configured with immediate 1ms timeout so fetch_doi_with_client fails immediately
-    let failing_client = Client::builder()
-        .timeout(Duration::from_millis(1))
-        .build()
-        .unwrap();
-
-    let doi = "10.1000/182";
-    let clean = Matcher::clean_doi(doi);
-
-    let res = cache.get_or_fetch(&failing_client, doi).await;
-    assert!(res.is_none());
-
-    // Invariant: The failed DOI lookup must be evicted from the cache map so future attempts can retry
-    assert!(
-        !cache.entries.lock().await.contains_key(&clean),
-        "Failed DOI lookup must be evicted from cache map so future attempts can retry"
-    );
-}
-
 #[test]
 fn test_auto_sources_list() {
     assert_eq!(AUTO_SOURCES.len(), 6);
@@ -789,4 +741,107 @@ fn test_overwrite_never_replaces_macro_reference() {
     let changes = Enricher::apply_candidate(&mut entry, &cand, true);
     assert_eq!(changes, vec!["pages"]);
     assert!(entry.is_macro_reference("journal"));
+}
+
+/// An accepted candidate with another DOI than the entry's kept but doubtful
+/// DOI may be another work (say, the conference version): its url, pages
+/// and volume must not be mixed into the entry; its values only become
+/// alternatives. A candidate sharing the DOI fills the gaps as usual.
+#[test]
+fn test_doubtful_doi_never_fills_gaps_from_a_different_doi() {
+    let own = "10.1093/comjnl/27.2.97";
+    let mut entry = knuth_cited();
+    entry.fields.remove("pages");
+    entry.fields.remove("volume");
+    let other = Candidate {
+        source: "crossref".to_string(),
+        title: Some("Literate Programming".to_string()),
+        authors: vec!["Donald E. Knuth".to_string()],
+        doi: Some("10.1145/999.1000".to_string()),
+        url: Some("https://doi.org/10.1145/999.1000".to_string()),
+        pages: Some("1--20".to_string()),
+        volume: Some("3".to_string()),
+        ..Default::default()
+    };
+    let mut considered = Vec::new();
+    let (changes, chosen) = Enricher::settle_candidate(
+        &mut entry,
+        other.clone(),
+        0.9,
+        (false, true),
+        false,
+        &mut considered,
+    );
+    assert!(changes.is_empty() && chosen.is_none());
+    assert_eq!(entry.fields["doi"], own);
+    for field in ["url", "pages", "volume"] {
+        assert!(!entry.fields.contains_key(field), "{field} not from Y");
+    }
+    super::super::alternatives::record_alternatives(&mut entry, &considered, 0.82);
+    assert_eq!(entry.fields["doi_alt"], "10.1145/999.1000");
+    assert_eq!(entry.fields["doi"], own);
+
+    let mut same = other;
+    same.doi = Some(format!("https://doi.org/{}", own.to_uppercase()));
+    same.url = None;
+    let mut entry = knuth_cited();
+    entry.fields.remove("pages");
+    let (changes, chosen) =
+        Enricher::settle_candidate(&mut entry, same, 0.9, (false, true), false, &mut Vec::new());
+    assert_eq!(changes, vec!["pages"]);
+    assert!(chosen.is_some());
+    assert_eq!(entry.fields["pages"], "1--20");
+}
+
+/// A best candidate whose DOI failed verification (404) is dropped from the
+/// alternatives entirely; other candidates lose DOIs doi.org does not
+/// resolve but keep their other values.
+#[tokio::test]
+async fn test_screen_considered_drops_rejected_and_dead_dois() {
+    let doi_cache = DoiCache::new();
+    doi_cache.seed("10.1000/rejected", None).await;
+    doi_cache.seed("10.1000/dead", None).await;
+    doi_cache
+        .seed(
+            "10.1000/live",
+            Some(knuth_record("97--111", "Literate Programming")),
+        )
+        .await;
+    let cand = |source: &str, doi: Option<&str>| Candidate {
+        source: source.to_string(),
+        title: Some("Literate Programming".to_string()),
+        pages: Some("97--112".to_string()),
+        doi: doi.map(str::to_string),
+        ..Default::default()
+    };
+    let considered = vec![
+        (
+            cand("crossref", Some("https://doi.org/10.1000/REJECTED")),
+            0.9,
+        ),
+        (cand("openalex", Some("10.1000/rejected")), 0.85),
+        (cand("dblp", Some("10.1000/live")), 0.88),
+        (cand("semanticscholar", Some("10.1000/dead")), 0.86),
+        (cand("zbmath", None), 0.84),
+    ];
+    let kept = Enricher::screen_considered(
+        &unreachable_client(),
+        &doi_cache,
+        Some("10.1000/rejected".to_string()),
+        considered,
+    )
+    .await;
+    let summary: Vec<(&str, Option<&str>)> = kept
+        .iter()
+        .map(|(c, _)| (c.source.as_str(), c.doi.as_deref()))
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("dblp", Some("10.1000/live")),
+            ("semanticscholar", None),
+            ("zbmath", None),
+        ]
+    );
+    assert!(kept.iter().all(|(c, _)| c.pages.is_some()));
 }

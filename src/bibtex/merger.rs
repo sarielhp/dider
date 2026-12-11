@@ -223,8 +223,18 @@ impl Merger {
 
         let matched_key = matched_key.to_string();
         if !Self::is_entry_verified(source_entry) {
+            // Unresolved `*_alt` alternatives are kept even from an
+            // unverified duplicate: they are open questions, not values.
+            let united = target_bib
+                .get_mut(&matched_key)
+                .is_some_and(|target| crate::alt_fields::absorb_entry(target, source_entry));
+            let what = if united {
+                "Skipping (kept its *_alt alternatives)"
+            } else {
+                "Skipping"
+            };
             println!(
-                "Duplicate found for [{}] -> [{}]. Skipping.",
+                "Duplicate found for [{}] -> [{}]. {what}.",
                 source_entry.key, matched_key
             );
             return;

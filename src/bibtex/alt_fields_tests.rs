@@ -251,3 +251,53 @@ fn test_merger_fill_unites_alternatives_instead_of_copying() {
     crate::merger::Merger::fill_entry(&mut target, &source);
     assert_eq!(target.fields, once.fields);
 }
+
+/// `bibfile merge` skips an unverified duplicate, but still unites its
+/// `*_alt` alternatives (and their sources) into the target entry.
+#[test]
+fn test_merge_keeps_alternatives_of_skipped_unverified_duplicate() {
+    let fields = [
+        ("title", "Literate Programming"),
+        ("year", "1984"),
+        ("pages", "97--111"),
+    ];
+    let mut target_entry = entry_with(&fields);
+    target_entry.key = "knuth1984".to_string();
+    target_entry.set_field("pages_alt", "97--112");
+    target_entry
+        .leading_comments
+        .push("%% dider-enrich: pages_alt from crossref".to_string());
+    let mut target = crate::models::BibDatabase::new();
+    target.insert(target_entry);
+
+    let mut dup = entry_with(&fields);
+    dup.key = "knuth1984b".to_string();
+    dup.set_field("pages_alt", "97-112");
+    dup.set_field("year_alt", "1985");
+    dup.set_field("note", "not copied from an unverified duplicate");
+    dup.leading_comments = vec![
+        "%% dider-enrich: pages_alt from dblp".to_string(),
+        "%% dider-enrich: year_alt from openalex".to_string(),
+    ];
+    let mut source = crate::models::BibDatabase::new();
+    source.insert(dup);
+
+    let merged = crate::merger::Merger::merge(&source, target);
+    assert!(merged.get("knuth1984b").is_none(), "duplicate is skipped");
+    let entry = merged.get("knuth1984").unwrap().clone();
+    assert_eq!(entry.fields["pages_alt"], "97--112");
+    assert_eq!(entry.fields["year_alt"], "1985");
+    assert!(!entry.fields.contains_key("pages_alt2"));
+    assert!(!entry.fields.contains_key("note"), "only alternatives kept");
+    assert!(
+        entry
+            .leading_comments
+            .contains(&"%% dider-enrich: pages_alt from crossref, dblp".to_string()),
+        "{:?}",
+        entry.leading_comments
+    );
+    let again = crate::merger::Merger::merge(&source, merged);
+    let entry_again = again.get("knuth1984").unwrap();
+    assert_eq!(entry_again.fields, entry.fields, "idempotent");
+    assert_eq!(entry_again.leading_comments, entry.leading_comments);
+}

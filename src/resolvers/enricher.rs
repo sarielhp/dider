@@ -7,7 +7,9 @@ use colored::Colorize;
 use reqwest::Client;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
-use tokio::sync::{Mutex, OnceCell};
+use tokio::sync::Mutex;
+
+pub use super::doi_cache::{DoiCache, DoiLookup};
 
 pub const ENRICHED_FIELD: &str = "dider_en";
 pub const LEGACY_ENRICHED_FIELD: &str = "dider_enriched";
@@ -50,85 +52,6 @@ pub fn clean_doi_preserving_case(doi: &str) -> String {
         }
     }
     s.trim().to_string()
-}
-
-/// Outcome of a DOI resolution against doi.org. Only `NotFound` is a
-/// definitive answer (HTTP 404); `Unreachable` covers offline mode, timeouts,
-/// rate limiting and upstream errors and must never be treated as evidence
-/// that the DOI is fabricated.
-#[derive(Debug, Clone)]
-pub enum DoiLookup {
-    Found(BibEntry),
-    NotFound,
-    Unreachable,
-    Malformed,
-}
-
-impl DoiLookup {
-    pub fn into_found(self) -> Option<BibEntry> {
-        match self {
-            DoiLookup::Found(entry) => Some(entry),
-            _ => None,
-        }
-    }
-}
-
-type CacheCell = Arc<OnceCell<Option<BibEntry>>>;
-
-#[derive(Clone, Default)]
-pub struct DoiCache {
-    entries: Arc<Mutex<HashMap<String, CacheCell>>>,
-}
-
-impl DoiCache {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub async fn get_or_fetch(&self, client: &Client, doi: &str) -> Option<BibEntry> {
-        self.lookup(client, doi).await.into_found()
-    }
-
-    pub async fn lookup(&self, client: &Client, doi: &str) -> DoiLookup {
-        let clean = Matcher::clean_doi(doi);
-        if clean.is_empty() || !crate::matcher::DOI_OK.is_match(&clean) {
-            return DoiLookup::Malformed;
-        }
-
-        let cell = {
-            let mut map = self.entries.lock().await;
-            map.entry(clean.clone())
-                .or_insert_with(|| Arc::new(OnceCell::new()))
-                .clone()
-        };
-
-        let result = cell
-            .get_or_try_init(|| async {
-                crate::fetcher::Fetcher::fetch_doi_with_client(client, &clean).await
-            })
-            .await;
-
-        match result {
-            Ok(Some(entry)) => DoiLookup::Found(entry.clone()),
-            Ok(None) => DoiLookup::NotFound,
-            Err(e) => {
-                eprintln!("  [WARN] Failed to fetch canonical metadata for DOI {clean}: {e:#}");
-                let mut map = self.entries.lock().await;
-                map.remove(&clean);
-                DoiLookup::Unreachable
-            }
-        }
-    }
-
-    /// Pre-seeds a definitive answer (`None` = HTTP 404) for tests, so that
-    /// resolution paths can be exercised without network access.
-    #[cfg(test)]
-    pub(crate) async fn seed(&self, doi: &str, value: Option<BibEntry>) {
-        let clean = Matcher::clean_doi(doi);
-        let cell = Arc::new(OnceCell::new());
-        cell.set(value).expect("fresh cell");
-        self.entries.lock().await.insert(clean, cell);
-    }
 }
 
 static SHARED_CLIENT: LazyLock<Arc<Client>> =
@@ -411,13 +334,17 @@ impl Enricher {
             considered.extend(plausible);
             if let Some(cand) = cand_opt {
                 best_score = score;
-                let cand_to_apply = Self::prepare_candidate_for_enrichment(client, cand).await;
-                if dead_doi && cand_to_apply.doi.is_some() {
-                    entry.fields.remove("doi");
-                }
-                changes.extend(Self::apply_candidate(entry, &cand_to_apply, overwrite));
-                considered.push((cand_to_apply.clone(), score));
-                best_cand = Some(cand_to_apply);
+                let cand = Self::prepare_candidate_for_enrichment(client, cand).await;
+                let (applied, chosen) = Self::settle_candidate(
+                    entry,
+                    cand,
+                    score,
+                    (dead_doi, doubtful_doi),
+                    overwrite,
+                    &mut considered,
+                );
+                changes.extend(applied);
+                best_cand = chosen.or(best_cand);
             }
         }
 
@@ -429,6 +356,44 @@ impl Enricher {
         changes.sort();
         changes.dedup();
         (changes, best_cand, best_score)
+    }
+
+    /// Applies the accepted candidate and adds it to `considered`. When the
+    /// entry keeps a doubtful DOI (`doi_state.1`) that the candidate does not
+    /// share, the candidate may describe a different work: filling the
+    /// entry's gaps from it would mix two records, so its values are only
+    /// recorded as alternatives. A dead DOI (`doi_state.0`) gives way to the
+    /// candidate's DOI. Returns the changed fields and the applied candidate.
+    fn settle_candidate(
+        entry: &mut BibEntry,
+        cand: Candidate,
+        score: f64,
+        doi_state: (bool, bool),
+        overwrite: bool,
+        considered: &mut Vec<(Candidate, f64)>,
+    ) -> (Vec<String>, Option<Candidate>) {
+        let (dead_doi, doubtful_doi) = doi_state;
+        if doubtful_doi && !Self::shares_own_doi(entry, &cand) {
+            eprintln!(
+                "  [UNSURE] Best match for entry '{}' ({}) does not share its doubtful DOI; recording its values as *_alt fields only.",
+                entry.key, cand.source
+            );
+            considered.push((cand, score));
+            return (Vec::new(), None);
+        }
+        if dead_doi && cand.doi.is_some() {
+            entry.fields.remove("doi");
+        }
+        let changes = Self::apply_candidate(entry, &cand, overwrite);
+        considered.push((cand.clone(), score));
+        (changes, Some(cand))
+    }
+
+    /// Whether the candidate carries the same DOI as the entry.
+    fn shares_own_doi(entry: &BibEntry, cand: &Candidate) -> bool {
+        let own = entry.fields.get("doi").map(|d| Matcher::clean_doi(d));
+        let theirs = cand.doi.as_deref().map(Matcher::clean_doi);
+        matches!((own, theirs), (Some(a), Some(b)) if !a.is_empty() && a == b)
     }
 
     fn demote_doi(entry: &mut BibEntry, doi: String, why: &str) {
@@ -817,24 +782,66 @@ impl Enricher {
             ranking.offer(verified, score, min_score);
         }
 
+        let best_doi = ranking
+            .best
+            .as_ref()
+            .and_then(|(c, _)| c.doi.as_deref())
+            .map(Matcher::clean_doi);
         let verified = match ranking.best {
             Some((cand, score)) => {
                 Self::verify_best(client, doi_cache, entry, &prepared, cand, score, min_score).await
             }
             None => Some((None, 0.0)),
         };
-        match verified {
-            Some((chosen, score)) => (chosen, score, ranking.considered),
-            // doi.org unreachable: record no alternatives either.
-            None => (None, 0.0, Vec::new()),
+        // doi.org unreachable: record no alternatives either.
+        let Some((chosen, score)) = verified else {
+            return (None, 0.0, Vec::new());
+        };
+        let rejected_doi = if chosen.is_none() { best_doi } else { None };
+        let considered =
+            Self::screen_considered(client, doi_cache, rejected_doi, ranking.considered).await;
+        (chosen, score, considered)
+    }
+
+    /// Keeps only trustworthy alternatives: drops every candidate carrying
+    /// the DOI that failed verification (`rejected_doi`: a 404 or a record of
+    /// another work), and strips the DOI of any other candidate whose DOI
+    /// doi.org does not resolve. Each distinct DOI is looked up once.
+    async fn screen_considered(
+        client: &Client,
+        doi_cache: &DoiCache,
+        rejected_doi: Option<String>,
+        mut considered: Vec<(Candidate, f64)>,
+    ) -> Vec<(Candidate, f64)> {
+        let doi_of = |c: &Candidate| c.doi.as_deref().map(Matcher::clean_doi);
+        if let Some(rejected) = rejected_doi {
+            considered.retain(|(c, _)| doi_of(c).as_deref() != Some(rejected.as_str()));
         }
+        let mut resolves: HashMap<String, bool> = HashMap::new();
+        for (cand, _) in &mut considered {
+            let Some(doi) = doi_of(cand) else {
+                continue;
+            };
+            let ok = match resolves.get(&doi) {
+                Some(&ok) => ok,
+                None => {
+                    let found = matches!(doi_cache.lookup(client, &doi).await, DoiLookup::Found(_));
+                    resolves.insert(doi, found);
+                    found
+                }
+            };
+            if !ok {
+                cand.doi = None;
+            }
+        }
+        considered
     }
 
     /// Verifies the best candidate's DOI against doi.org and fills gaps from
     /// the record it resolves to. A DOI that fails verification rejects the
-    /// candidate; it stays among the considered ones and may be recorded as
-    /// an alternative. `None` means doi.org could not be reached: nothing is
-    /// decided, so a later run can retry.
+    /// candidate, which is then dropped from the alternatives as well. `None`
+    /// means doi.org could not be reached: nothing is decided, so a later run
+    /// can retry.
     async fn verify_best(
         client: &Client,
         doi_cache: &DoiCache,
