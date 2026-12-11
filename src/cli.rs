@@ -338,5 +338,17 @@ async fn dispatch_command(cmd: Commands) -> anyhow::Result<()> {
 mod tests;
 
 #[cfg(test)]
+#[path = "cli_examples_tests.rs"]
+mod examples_tests;
+
+#[cfg(test)]
+#[path = "cli_help_tests.rs"]
+mod help_tests;
+
+#[cfg(test)]
+#[path = "cli_flags_tests.rs"]
+mod flags_tests;
+
+#[cfg(test)]
 #[path = "cli_invariants_tests.rs"]
 mod invariants_tests;
