@@ -730,3 +730,14 @@ fn test_design_question_cited_key_differing_only_in_case_counts_as_found() {
     let check = check_citations(&tex, std::slice::from_ref(&bib)).unwrap();
     assert!(check.ok, "{check:?}");
 }
+
+#[test]
+fn test_identical_copies_of_an_entry_are_not_conflicts() {
+    let mut a = BibEntry::new("alpha", "article");
+    a.fields.insert("title".into(), "On  the\n  Plane".into());
+    let mut b = BibEntry::new("alpha", "Article");
+    b.fields.insert("title".into(), "On the Plane".into());
+    assert!(super::same_entry(&a, &b));
+    b.fields.insert("year".into(), "2020".into());
+    assert!(!super::same_entry(&a, &b));
+}

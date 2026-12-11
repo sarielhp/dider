@@ -1,7 +1,7 @@
 use crate::commands::extract;
 use crate::config::Config;
 use crate::latex_parser::LatexParser;
-use crate::models::BibDatabase;
+use crate::models::{BibDatabase, BibEntry};
 
 use regex::Regex;
 use std::collections::hash_map::Entry;
@@ -557,12 +557,27 @@ pub(crate) fn load_source_bibs(paths: &[PathBuf]) -> anyhow::Result<BibDatabase>
     stack_source_bibs(paths)
 }
 
+/// Whether two entries say the same thing (type and fields, ignoring case of
+/// the type and runs of whitespace), so identical copies of one entry in a
+/// paper bib and the main bib are not reported as conflicts.
+fn same_entry(a: &BibEntry, b: &BibEntry) -> bool {
+    let squash = |v: &str| v.split_whitespace().collect::<Vec<_>>().join(" ");
+    a.entry_type.eq_ignore_ascii_case(&b.entry_type)
+        && a.fields.len() == b.fields.len()
+        && a.fields.iter().all(|(name, value)| {
+            b.fields
+                .get(name)
+                .is_some_and(|other| squash(value) == squash(other))
+        })
+}
+
 /// Stacks several bibliography files in order (see [`load_source_bibs`]),
-/// warning about each key defined by more than one of them.
+/// warning about each key that two of them define differently.
 fn stack_source_bibs(paths: &[PathBuf]) -> anyhow::Result<BibDatabase> {
     let mut combined = BibDatabase::new();
-    let mut first_file: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    let mut warned: HashSet<String> = HashSet::new();
+    let mut first_file: HashMap<String, (usize, usize)> = HashMap::new();
+    let mut conflicts: std::collections::BTreeMap<(usize, usize), Vec<String>> =
+        std::collections::BTreeMap::new();
     for (index, path) in paths.iter().enumerate() {
         let db = crate::parser::load_bib_file(path)
             .map_err(|e| anyhow::anyhow!("Failed to parse bib file {}: {:#}", path.display(), e))?;
@@ -570,24 +585,45 @@ fn stack_source_bibs(paths: &[PathBuf]) -> anyhow::Result<BibDatabase> {
         for entry in db.entries {
             match first_file.entry(entry.key.clone()) {
                 Entry::Vacant(slot) => {
-                    slot.insert(index);
+                    slot.insert((index, combined.entries.len()));
                     combined.entries.push(entry);
                 }
                 Entry::Occupied(slot) => {
-                    let first = *slot.get();
-                    if first != index && warned.insert(entry.key.clone()) {
-                        eprintln!(
-                            "Warning: duplicate citation key '{}' detected in bibliographies {} and {}",
-                            entry.key,
-                            paths[first].display(),
-                            path.display()
-                        );
+                    let (first, position) = *slot.get();
+                    if first != index && !same_entry(&combined.entries[position], &entry) {
+                        conflicts.entry((first, index)).or_default().push(entry.key);
                     }
                 }
             }
         }
     }
+    for ((first, later), keys) in &conflicts {
+        warn_conflicting_keys(&paths[*first], &paths[*later], keys);
+    }
     Ok(combined)
+}
+
+/// One warning per pair of files that define some keys differently; the
+/// entry from the earlier file is the one used.
+fn warn_conflicting_keys(first: &Path, later: &Path, keys: &[String]) {
+    const SHOWN: usize = 5;
+    let mut list = keys
+        .iter()
+        .take(SHOWN)
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if keys.len() > SHOWN {
+        list.push_str(&format!(", ... ({} more)", keys.len() - SHOWN));
+    }
+    eprintln!(
+        "Warning: {} key(s) defined differently in {} and {} (using the entry from {}): {}",
+        keys.len(),
+        first.display(),
+        later.display(),
+        first.display(),
+        list
+    );
 }
 
 /// The configured bibliography the `latex` checks fall back to: the explicit
