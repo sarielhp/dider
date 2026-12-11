@@ -386,3 +386,29 @@ fn test_fix_keys_backup_replaces_older_bak_so_undo_reverts_this_run() {
     assert_eq!(read(&refs), rekeyed);
     assert_eq!(read(&bak), original);
 }
+
+#[test]
+fn test_fix_keys_failed_run_keeps_the_earlier_backup() {
+    // A failing run restores every file and must not overwrite the undo
+    // state of an earlier write.
+    let dir = tempfile::tempdir().unwrap();
+    let original_bib = format!("{KNUTH}\n{LAMPORT}");
+    let (main, refs, _intro) = paper(dir.path(), &original_bib);
+    let bak = dir.path().join("refs.bib.bak");
+    fs::write(&bak, "OLDER STATE\n").unwrap();
+    let mut calls = 0;
+    let mut failing = |temp: tempfile::NamedTempFile, path: &Path| {
+        calls += 1;
+        anyhow::ensure!(calls < 2, "simulated disk failure");
+        crate::fs_utils::persist_staged(temp, path)
+    };
+    let mut env = RunEnv {
+        protected_bib: None,
+        swap: &mut failing,
+    };
+    run_with(main.to_str().unwrap(), &opts(), &mut env).unwrap_err();
+    assert_eq!(read(&refs), original_bib);
+    assert_eq!(read(&bak), "OLDER STATE\n");
+    assert!(!dir.path().join("main.tex.bak").exists());
+    assert!(!dir.path().join("chapters/intro.tex.bak").exists());
+}

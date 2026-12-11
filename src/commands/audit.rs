@@ -906,7 +906,7 @@ mod output;
 use output::{format_hallucination_banner, partition_and_format_bibliography};
 
 #[path = "audit_updates.rs"]
-mod updates;
+pub(crate) mod updates;
 pub use updates::UpdateCheck;
 
 #[cfg(test)]

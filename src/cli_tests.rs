@@ -1111,12 +1111,10 @@ fn test_all_subcommand_short_help_line_counts_le_21() {
     }
 
     // `build()` propagates global flags so the count matches real `-h` output.
+    // The walk starts at the root, so `dider -h` itself is checked too.
     let mut cmd = Cli::command();
     cmd.build();
-    for sub in cmd.get_subcommands_mut() {
-        let sub_name = sub.get_name().to_string();
-        check_help_lines(sub, &format!("dider {sub_name}"));
-    }
+    check_help_lines(&mut cmd, "dider");
 }
 
 #[test]

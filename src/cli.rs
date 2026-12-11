@@ -16,9 +16,12 @@ pub fn cli_styles() -> Styles {
 
 #[derive(Parser, Debug)]
 #[command(name = "dider")]
+// The root short help puts the tagline directly above the usage line (no
+// blank line) to stay within 21 lines; -H prints the long description.
 #[command(
     about = "A unified CLI tool for BibTeX bibliographies",
-    long_about = "dider is a high-performance command-line utility for working with BibTeX bibliography files and LaTeX manuscripts.\n\nIt provides unified workflows for:\n  - Configuration management (default bibliography, shortcuts, API keys)\n  - Bibliography & entry management (adding, searching, merging, and entry stats)\n  - Indentation, column alignment, canonical field ordering, and deterministic key generation\n  - 3-tier progressive metadata enrichment and full-text PDF paper downloading\n  - LaTeX manuscript synchronization (citation checking, extraction, and key renaming)\n  - Strict syntactic, structural, and venue macro linting"
+    long_about = "dider is a high-performance command-line utility for working with BibTeX bibliography files and LaTeX manuscripts.\n\nIt provides unified workflows for:\n  - Configuration management (default bibliography, shortcuts, API keys)\n  - Bibliography & entry management (adding, searching, merging, and entry stats)\n  - Indentation, column alignment, canonical field ordering, and deterministic key generation\n  - 3-tier progressive metadata enrichment and full-text PDF paper downloading\n  - LaTeX manuscript synchronization (citation checking, extraction, and key renaming)\n  - Strict syntactic, structural, and venue macro linting\n",
+    help_template = "{before-help}{about-with-newline}{usage-heading} {usage}\n\n{all-args}{after-help}"
 )]
 #[command(version, disable_help_subcommand = true, disable_help_flag = true)]
 #[command(styles = cli_styles())]

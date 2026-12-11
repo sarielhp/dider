@@ -295,6 +295,7 @@ impl Merger {
             changed = true;
         }
         changed |= Self::fill_missing_fields(target, source);
+        changed |= Self::absorb_update_notices(target, source);
         changed |= Self::record_provenance(target, source);
         for comment in &source.leading_comments {
             if !crate::alt_fields::is_alt_comment(comment)
@@ -307,6 +308,25 @@ impl Merger {
         // `*_alt` fields and their source comments are united, not copied.
         changed |= crate::alt_fields::absorb_entry(target, source);
         changed
+    }
+
+    /// Carries the duplicate's publisher update notices (`dider_update`,
+    /// e.g. a retraction) recorded for the target's DOI, so merging never
+    /// erases a serious flag. Runs after the DOI itself may have been filled.
+    fn absorb_update_notices(target: &mut BibEntry, source: &BibEntry) -> bool {
+        use crate::resolvers::crossref_updates::{UPDATE_FIELD, united_update_field};
+        let (Some(incoming), Some(doi)) =
+            (source.fields.get(UPDATE_FIELD), target.fields.get("doi"))
+        else {
+            return false;
+        };
+        let own = target.fields.get(UPDATE_FIELD).map(String::as_str);
+        let Some(united) = united_update_field(own, incoming, doi) else {
+            return false;
+        };
+        target.fields.insert(UPDATE_FIELD.to_string(), united);
+        target.macro_refs.remove(UPDATE_FIELD);
+        true
     }
 
     /// Copies fields the target lacks, carrying the macro-reference marker

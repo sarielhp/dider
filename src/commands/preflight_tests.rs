@@ -262,6 +262,7 @@ async fn test_fabricated_doi_fails_preflight() {
         unreachable_client(),
         sources,
         &cache,
+        &CrossrefWorks::new(),
     )
     .await;
 
@@ -285,6 +286,7 @@ async fn test_unreachable_registries_pass_with_note() {
         unreachable_client(),
         sources,
         &DoiCache::new(),
+        &CrossrefWorks::new(),
     )
     .await;
 
@@ -418,6 +420,91 @@ fn test_wrong_doi_of_verified_entry_fails_preflight() {
 }
 
 #[tokio::test]
+async fn test_recorded_retraction_fails_preflight_without_crossref() {
+    // An earlier `dider audit` recorded a retraction; Crossref is not
+    // queried this run (no registries), so the notice is carried over. The
+    // DOI resolves from the seeded cache, so no request is sent.
+    let mut entry = entry_with_doi("retracted24");
+    let cache = DoiCache::new();
+    cache.seed(DEAD_DOI, Some(entry.clone())).await;
+    entry.fields.insert(
+        "dider_update".to_string(),
+        format!("RETRACTION doi:10.1000/ret via:crossref; for:{DEAD_DOI}"),
+    );
+    let outcome = audit_entries(
+        &[entry],
+        unreachable_client(),
+        no_registries(),
+        &cache,
+        &CrossrefWorks::new(),
+    )
+    .await;
+    let report = report_with(outcome);
+    let text = report.render();
+    assert!(
+        text.contains("[ERROR] [retracted24] RETRACTION notice 10.1000/ret"),
+        "{text}"
+    );
+    assert!(text.contains("not re-checked this run"), "{text}");
+    assert!(
+        text.contains("0 verified, 0 unverified, 1 flagged"),
+        "{text}"
+    );
+    assert_eq!(report.failures(), ["1 audit finding(s)"]);
+}
+
+fn crossref_message(fixture: &str) -> serde_json::Value {
+    let doc: serde_json::Value = serde_json::from_str(fixture).unwrap();
+    doc["message"].clone()
+}
+
+#[tokio::test]
+async fn test_crossref_retraction_fails_and_correction_is_a_note() {
+    const RETRACTED: &str =
+        include_str!("../../test_fixtures/crossref/retracted_with_correction.json");
+    const NOTICE: &str = include_str!("../../test_fixtures/crossref/retraction_notice.json");
+    let works = CrossrefWorks::new();
+    let (retracted_doi, notice_doi) = (
+        "10.1016/s0140-6736(97)11096-0",
+        "10.1016/s0140-6736(10)60175-4",
+    );
+    works
+        .seed(retracted_doi, Some(crossref_message(RETRACTED)))
+        .await;
+    works.seed(notice_doi, Some(crossref_message(NOTICE))).await;
+    let item = |key: &str, doi: &str| {
+        let mut entry = entry_with_doi(key);
+        entry.fields.insert("doi".to_string(), doi.to_string());
+        verified_item(entry, None)
+    };
+    let mut items = vec![item("wakefield", retracted_doi), item("notice", notice_doi)];
+    // Seeded answers: the check sends no request.
+    audit::updates::check_publisher_updates(&mut items, unreachable_client(), &works, 2, true)
+        .await;
+
+    let report = report_with(AuditOutcome::Done {
+        items,
+        wrong_dois: Vec::new(),
+        notes: Vec::new(),
+    });
+    let text = report.render();
+    assert!(
+        text.contains("[ERROR] [wakefield] RETRACTION notice 10.1016/s0140-6736(10)60175-4"),
+        "{text}"
+    );
+    assert!(text.contains("CORRECTION notice"), "{text}");
+    assert!(
+        text.contains("Note: [notice] this DOI is itself a RETRACTION notice"),
+        "{text}"
+    );
+    assert!(
+        text.contains("1 verified, 0 unverified, 1 flagged"),
+        "{text}"
+    );
+    assert_eq!(report.failures(), ["1 audit finding(s)"]);
+}
+
+#[tokio::test]
 async fn test_audit_without_any_verification_is_noted_inconclusive() {
     let mut entry = entry_with_doi("nodoi24");
     entry.fields.remove("doi");
@@ -426,6 +513,7 @@ async fn test_audit_without_any_verification_is_noted_inconclusive() {
         unreachable_client(),
         no_registries(),
         &DoiCache::new(),
+        &CrossrefWorks::new(),
     )
     .await;
     let report = report_with(outcome);
@@ -448,7 +536,14 @@ async fn test_nocfg_audit_notes_degraded_sources() {
     let _lock = TEST_ENV_MUTEX.lock().await;
     let _nocfg = crate::config::TestNocfgGuard::set(true);
     assert!(!audit::audit_sources(None).iter().any(|s| s == "gemini_ai"));
-    let outcome = audit_entries(&[], unreachable_client(), no_registries(), &DoiCache::new()).await;
+    let outcome = audit_entries(
+        &[],
+        unreachable_client(),
+        no_registries(),
+        &DoiCache::new(),
+        &CrossrefWorks::new(),
+    )
+    .await;
     let AuditOutcome::Done { notes, .. } = outcome else {
         panic!("audit of no entries must complete");
     };

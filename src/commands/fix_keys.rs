@@ -121,12 +121,16 @@ pub(crate) fn run_with(
         println!("No changes: bibliography keys and \\cite commands are already up to date.");
         return Ok(());
     }
+    commit_writes(&writes, env.swap)?;
+    // Backups are written only once every file is in place, so a failed run
+    // leaves the earlier undo state (`<file>.bak`) untouched.
     if !opts.no_backup {
         for w in &writes {
-            write_backup(&w.path, w.original.as_bytes())?;
+            write_backup(&w.path, w.original.as_bytes()).map_err(|e| {
+                e.context("the files were rewritten, but an undo backup could not be written")
+            })?;
         }
     }
-    commit_writes(&writes, env.swap)?;
     report_written(&writes, &plans);
     Ok(())
 }

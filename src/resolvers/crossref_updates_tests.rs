@@ -160,6 +160,31 @@ fn test_update_field_round_trip() {
 }
 
 #[test]
+fn test_united_update_field() {
+    let doi = "10.1000/ABC";
+    let ret = "RETRACTION doi:10.1000/ret; for:10.1000/abc";
+    let cor = "CORRECTION doi:10.1000/cor; for:10.1000/abc";
+    let stale = "ERRATUM doi:10.1000/err; for:10.1000/old";
+    // Missing or stale own field: the incoming one is taken as is.
+    assert_eq!(united_update_field(None, ret, doi).as_deref(), Some(ret));
+    assert_eq!(
+        united_update_field(Some(stale), ret, doi).as_deref(),
+        Some(ret)
+    );
+    // Incoming field for another DOI, or nothing new: no change.
+    assert_eq!(united_update_field(None, stale, doi), None);
+    assert_eq!(united_update_field(Some(ret), ret, doi), None);
+    // Both current: notices united, own first, re-encoded for the DOI.
+    let united = united_update_field(Some(cor), ret, doi).unwrap();
+    let kinds: Vec<_> = decode_update_field(&united)
+        .into_iter()
+        .map(|n| n.kind)
+        .collect();
+    assert_eq!(kinds, vec![UpdateKind::Correction, UpdateKind::Retraction]);
+    assert!(update_field_is_for(&united, doi));
+}
+
+#[test]
 fn test_update_kind_mapping() {
     assert_eq!(
         UpdateKind::from_crossref("expression_of_concern"),

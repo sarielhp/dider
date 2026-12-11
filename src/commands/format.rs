@@ -78,7 +78,7 @@ pub enum FormatAction {
 #[derive(Debug, Clone)]
 pub enum FormatDestination {
     InPlace { no_backup: bool },
-    OutputFile(String),
+    OutputFile { path: String, no_backup: bool },
     Stdout,
 }
 
@@ -137,7 +137,10 @@ async fn handle_format_file(
     let destination = if dry_run {
         FormatDestination::Stdout
     } else if let Some(out) = output {
-        FormatDestination::OutputFile(out)
+        FormatDestination::OutputFile {
+            path: out,
+            no_backup,
+        }
     } else if in_place {
         FormatDestination::InPlace { no_backup }
     } else {
@@ -213,9 +216,14 @@ pub async fn run_format_file_dest(
             }
             write_in_place_formatted(file_path, &resolved_path, &formatted, &fix_log)?;
         }
-        FormatDestination::OutputFile(out_file) => {
+        FormatDestination::OutputFile {
+            path: out_file,
+            no_backup,
+        } => {
             let out_target = crate::fs_utils::resolved_write_target(Path::new(&out_file))?;
-            crate::fs_utils::backup_before_rewrite(&out_target, formatted.as_bytes())?;
+            if !no_backup {
+                crate::fs_utils::backup_before_rewrite(&out_target, formatted.as_bytes())?;
+            }
             crate::fs_utils::replace_atomically(&out_target, formatted.as_bytes())?;
             println!(
                 "Formatted {} into {}.",
@@ -350,6 +358,39 @@ mod tests {
             content_after, initial_content,
             "formatting without -i should not overwrite the file"
         );
+    }
+
+    async fn format_to_output(src: &Path, out: &Path, no_backup: bool) {
+        let dest = FormatDestination::OutputFile {
+            path: out.to_str().unwrap().to_string(),
+            no_backup,
+        };
+        run_format_file_dest(src.to_str().unwrap(), dest, Some(false), None)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn test_format_file_output_backup_respects_no_backup() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let src = temp_dir.path().join("refs.bib");
+        std::fs::write(&src, "@article{k,\n  title = {T},\n  year = {1984}\n}\n").unwrap();
+
+        let out = temp_dir.path().join("out.bib");
+        std::fs::write(&out, "old\n").unwrap();
+        format_to_output(&src, &out, true).await;
+        assert!(
+            std::fs::read_to_string(&out)
+                .unwrap()
+                .contains("@article{k,")
+        );
+        assert!(!temp_dir.path().join("out.bib.bak").exists());
+
+        let out2 = temp_dir.path().join("out2.bib");
+        std::fs::write(&out2, "old\n").unwrap();
+        format_to_output(&src, &out2, false).await;
+        let bak = std::fs::read_to_string(temp_dir.path().join("out2.bib.bak")).unwrap();
+        assert_eq!(bak, "old\n");
     }
 
     #[test]

@@ -12,8 +12,9 @@ use crate::enricher::DoiCache;
 use crate::latex_parser::LatexParser;
 use crate::linter::LintResult;
 use crate::models::BibDatabase;
+use crate::resolvers::crossref_updates::CrossrefWorks;
 use clap::Args;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -266,22 +267,30 @@ async fn run_registry_audit(db: &BibDatabase) -> AuditOutcome {
         Err(e) => return AuditOutcome::Skipped(format!("skipped (HTTP client unavailable: {e})")),
     };
     let sources = Arc::new(audit::audit_sources(None));
-    audit_entries(&db.entries, client, sources, &DoiCache::new()).await
+    let works = CrossrefWorks::global();
+    audit_entries(&db.entries, client, sources, &DoiCache::new(), works).await
 }
 
-/// The `dider audit` registry verification of `entries`, read-only: the
-/// verdicts are reported, nothing is stamped or rewritten.
+/// The `dider audit` registry verification of `entries`, plus its publisher
+/// update check (retractions, corrections; notices an earlier audit recorded
+/// in `dider_update` are carried over), read-only: the verdicts are
+/// reported, nothing is stamped or rewritten.
 pub(crate) async fn audit_entries(
     entries: &[crate::models::BibEntry],
     client: Arc<reqwest::Client>,
     sources: Arc<Vec<String>>,
     doi_cache: &DoiCache,
+    works: &CrossrefWorks,
 ) -> AuditOutcome {
-    let items =
-        match audit::verify_all_entries(entries, client, sources, AUDIT_THREADS, doi_cache).await {
-            Ok(items) => items,
-            Err(e) => return AuditOutcome::Skipped(format!("not completed ({e:#})")),
-        };
+    let crossref = audit::updates::crossref_requested(Some(&sources.join(",")));
+    let verified =
+        audit::verify_all_entries(entries, client.clone(), sources, AUDIT_THREADS, doi_cache).await;
+    let mut items = match verified {
+        Ok(items) => items,
+        Err(e) => return AuditOutcome::Skipped(format!("not completed ({e:#})")),
+    };
+    audit::updates::check_publisher_updates(&mut items, client, works, AUDIT_THREADS, crossref)
+        .await;
     let wrong_dois = entries
         .iter()
         .zip(&items)
@@ -341,6 +350,7 @@ fn audit_notes(items: &[AuditedItem]) -> Vec<String> {
                 .to_string(),
         );
     }
+    notes.extend(audit::updates::unavailable_summary(items));
     notes
 }
 
@@ -371,11 +381,20 @@ impl Report {
         if !self.lint.errors.is_empty() {
             out.push(format!("{} lint error(s)", self.lint.errors.len()));
         }
-        let flagged = self.hallucinations().count() + self.wrong_dois().len();
-        if flagged > 0 {
-            out.push(format!("{flagged} audit finding(s)"));
+        let findings = self.hallucinations().count()
+            + self.wrong_dois().len()
+            + self.serious_notices().count();
+        if findings > 0 {
+            out.push(format!("{findings} audit finding(s)"));
         }
         out
+    }
+
+    fn audited_items(&self) -> &[AuditedItem] {
+        match &self.audit {
+            AuditOutcome::Done { items, .. } => items,
+            AuditOutcome::Skipped(_) => &[],
+        }
     }
 
     fn wrong_dois(&self) -> &[WrongDoi] {
@@ -386,14 +405,33 @@ impl Report {
     }
 
     fn hallucinations(&self) -> impl Iterator<Item = (&str, &HallucinationReason)> {
-        let items: &[AuditedItem] = match &self.audit {
-            AuditOutcome::Done { items, .. } => items,
-            AuditOutcome::Skipped(_) => &[],
-        };
-        items.iter().filter_map(|i| match &i.status {
+        self.audited_items().iter().filter_map(|i| match &i.status {
             AuditStatus::Hallucination(r) => Some((i.entry.key.as_str(), r)),
             _ => None,
         })
+    }
+
+    /// Entries with a publisher update notice, found now or carried over
+    /// from an earlier `dider audit`, paired with whether one is serious
+    /// (retraction, withdrawal, expression of concern).
+    fn noticed(&self) -> impl Iterator<Item = (&AuditedItem, bool)> {
+        self.audited_items()
+            .iter()
+            .filter(|i| !i.updates.notices().is_empty())
+            .map(|i| (i, i.updates.has_serious()))
+    }
+
+    fn serious_notices(&self) -> impl Iterator<Item = &AuditedItem> {
+        self.noticed()
+            .filter_map(|(item, serious)| serious.then_some(item))
+    }
+
+    /// Keys with at least one audit finding (each counted once).
+    fn flagged_keys(&self) -> BTreeSet<&str> {
+        let mut keys: BTreeSet<&str> = self.hallucinations().map(|(k, _)| k).collect();
+        keys.extend(self.wrong_dois().iter().map(|w| w.key.as_str()));
+        keys.extend(self.serious_notices().map(|i| i.entry.key.as_str()));
+        keys
     }
 
     /// The sectioned report, ending with the `Result:` line.
@@ -470,17 +508,18 @@ impl Report {
             }
             AuditOutcome::Done { items, notes, .. } => (items, notes),
         };
+        let flagged = self.flagged_keys();
         let unverified: Vec<&str> = items
             .iter()
             .filter(|i| matches!(i.status, AuditStatus::Unverified { .. }))
             .map(|i| i.entry.key.as_str())
+            .filter(|k| !flagged.contains(k))
             .collect();
-        let flagged = self.hallucinations().count() + self.wrong_dois().len();
         out.push_str(&format!(
             "  {} verified, {} unverified, {} flagged\n",
-            items.len() - unverified.len() - flagged,
+            items.len() - unverified.len() - flagged.len(),
             unverified.len(),
-            flagged
+            flagged.len()
         ));
         for (key, reason) in self.hallucinations() {
             out.push_str(&format!("  [ERROR] [{key}] {}\n", describe_finding(reason)));
@@ -491,6 +530,9 @@ impl Report {
                 w.key, w.declared, w.registered
             ));
         }
+        for (item, serious) in self.noticed() {
+            out.push_str(&describe_notices(item, serious));
+        }
         if !unverified.is_empty() {
             out.push_str(&format!(
                 "  [WARN]  unverified: {}\n",
@@ -500,6 +542,27 @@ impl Report {
         for note in notes {
             out.push_str(&format!("  Note: {note}\n"));
         }
+    }
+}
+
+/// Report lines for an entry's publisher update notices: an error when one
+/// is serious (the work should not be cited as valid), else a note.
+fn describe_notices(item: &AuditedItem, serious: bool) -> String {
+    let notices: Vec<String> = item
+        .updates
+        .notices()
+        .iter()
+        .map(|n| n.describe())
+        .collect();
+    let carried = item
+        .updates
+        .carry_note()
+        .map_or(String::new(), |n| format!(" ({n})"));
+    let line = format!("[{}] {}{carried}", item.entry.key, notices.join("; "));
+    if serious {
+        format!("  [ERROR] {line}; do not cite as valid work\n")
+    } else {
+        format!("  Note: {line}\n")
     }
 }
 

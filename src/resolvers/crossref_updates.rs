@@ -346,6 +346,28 @@ pub fn decode_update_field(value: &str) -> Vec<UpdateNotice> {
     notices
 }
 
+/// The `dider_update` value an entry with DOI `doi` should carry after
+/// absorbing a duplicate whose field is `incoming`. Returns `None` when
+/// nothing changes: `incoming` was recorded for another DOI, or `own`
+/// already holds all of its notices. A missing or stale `own` field is
+/// replaced by `incoming`; otherwise the notices are united, `own`'s first.
+pub fn united_update_field(own: Option<&str>, incoming: &str, doi: &str) -> Option<String> {
+    if !update_field_is_for(incoming, doi) {
+        return None;
+    }
+    let Some(own) = own.filter(|v| update_field_is_for(v, doi)) else {
+        return Some(incoming.to_string());
+    };
+    let mut notices = decode_update_field(own);
+    let before = notices.len();
+    for n in decode_update_field(incoming) {
+        if !notices.contains(&n) {
+            notices.push(n);
+        }
+    }
+    (notices.len() > before).then(|| encode_update_field(doi, &notices))
+}
+
 fn decode_update_head(head: &str) -> Option<UpdateNotice> {
     let (kind_token, relation) = match head.strip_suffix(NOTICE_FOR_SUFFIX) {
         Some(k) => (k, UpdateRelation::NoticeFor),

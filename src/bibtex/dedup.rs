@@ -16,6 +16,7 @@
 use crate::matcher::Matcher;
 use crate::merger::Merger;
 use crate::models::{BibDatabase, BibEntry};
+use crate::resolvers::crossref_updates::{UPDATE_FIELD, update_field_is_for};
 use std::collections::{BTreeSet, HashMap};
 
 /// An entry folded into an earlier one.
@@ -321,9 +322,14 @@ fn absorb(
     if duplicate.is_manually_verified() && !survivor.is_manually_verified() {
         std::mem::swap(survivor, &mut duplicate);
     }
-    let (filled, differing) = field_differences(survivor, &duplicate);
+    let (mut filled, differing) = field_differences(survivor, &duplicate);
+    let own_update = survivor.fields.get(UPDATE_FIELD).cloned();
     Merger::absorb_duplicate(survivor, &duplicate);
     merge_keywords(survivor, &duplicate);
+    if survivor.fields.get(UPDATE_FIELD) != own_update.as_ref() {
+        filled.push(UPDATE_FIELD.to_string());
+    }
+    keep_foreign_update_notice(survivor, &duplicate);
     // Nothing is lost: values the kept entry overrides stay as comments.
     for name in &differing {
         // One line: a line break would end the comment.
@@ -347,6 +353,27 @@ fn absorb(
         reason,
         filled,
         differing,
+    }
+}
+
+/// A duplicate's `dider_update` recorded for a DOI other than the
+/// survivor's is not merged into the field; it stays as a comment so a
+/// retraction flag is never dropped silently.
+fn keep_foreign_update_notice(survivor: &mut BibEntry, duplicate: &BibEntry) {
+    let Some(value) = duplicate.fields.get(UPDATE_FIELD) else {
+        return;
+    };
+    let doi = survivor.fields.get("doi").map_or("", String::as_str);
+    if update_field_is_for(value, doi) {
+        return;
+    }
+    let line = format!(
+        "% dider: merged [{}] had {UPDATE_FIELD} = {{{}}}",
+        duplicate.key,
+        squash(value)
+    );
+    if !survivor.leading_comments.contains(&line) {
+        survivor.leading_comments.push(line);
     }
 }
 
@@ -876,5 +903,61 @@ mod tests {
         let kept = db.get("b").unwrap();
         assert_eq!(kept.fields.get("note").map(String::as_str), Some("x"));
         assert!(kept.former_keys.contains(&"a".to_string()));
+    }
+
+    const RETRACTION: &str = "RETRACTION doi:10.1000/ret via:crossref; for:10.1000/abc";
+
+    fn paper(key: &str, extra: &[(&str, &str)]) -> BibEntry {
+        let mut fields = vec![("title", "Foo"), ("author", "X"), ("doi", "10.1000/abc")];
+        fields.extend_from_slice(extra);
+        entry(key, "article", &fields)
+    }
+
+    #[test]
+    fn removed_duplicate_keeps_its_retraction_notice() {
+        let mut db = db_of(vec![
+            paper("keep", &[]),
+            paper("dupe", &[(UPDATE_FIELD, RETRACTION)]),
+        ]);
+        let report = remove_duplicates(&mut db);
+        assert_eq!(keys(&db), vec!["keep"]);
+        assert_eq!(report.removed[0].filled, vec![UPDATE_FIELD]);
+        let kept = db.get("keep").unwrap();
+        assert_eq!(
+            kept.fields.get(UPDATE_FIELD).map(String::as_str),
+            Some(RETRACTION)
+        );
+    }
+
+    #[test]
+    fn duplicate_update_notices_are_united() {
+        let correction = "CORRECTION doi:10.1000/cor; for:10.1000/abc";
+        let mut db = db_of(vec![
+            paper("keep", &[(UPDATE_FIELD, correction)]),
+            paper("dupe", &[(UPDATE_FIELD, RETRACTION)]),
+        ]);
+        remove_duplicates(&mut db);
+        let value = &db.get("keep").unwrap().fields[UPDATE_FIELD];
+        let kinds: Vec<_> = crate::resolvers::crossref_updates::decode_update_field(value)
+            .into_iter()
+            .map(|n| n.kind)
+            .collect();
+        use crate::resolvers::crossref_updates::UpdateKind;
+        assert_eq!(kinds, vec![UpdateKind::Correction, UpdateKind::Retraction]);
+        assert!(update_field_is_for(value, "10.1000/abc"));
+    }
+
+    #[test]
+    fn update_notice_for_another_doi_stays_as_a_comment() {
+        let other = "RETRACTION doi:10.1000/ret; for:10.1000/other";
+        let mut db = db_of(vec![
+            paper("keep", &[]),
+            paper("dupe", &[(UPDATE_FIELD, other)]),
+        ]);
+        remove_duplicates(&mut db);
+        let kept = db.get("keep").unwrap();
+        assert!(!kept.fields.contains_key(UPDATE_FIELD));
+        let line = format!("% dider: merged [dupe] had {UPDATE_FIELD} = {{{other}}}");
+        assert!(kept.leading_comments.contains(&line), "{kept:?}");
     }
 }

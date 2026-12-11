@@ -78,7 +78,7 @@ const NON_CROSSREF_PREFIXES: &[&str] = &["10.48550/", "10.5281/"];
 
 /// The check runs when Crossref is among the requested sources (it is in
 /// the default list).
-pub(super) fn crossref_requested(sources: Option<&str>) -> bool {
+pub(crate) fn crossref_requested(sources: Option<&str>) -> bool {
     sources.is_none_or(|s| {
         s.split(',')
             .any(|x| x.trim().eq_ignore_ascii_case("crossref"))
@@ -113,7 +113,7 @@ fn initial_check(item: &AuditedItem) -> UpdateCheck {
 /// Looks up the Crossref works record of every verified DOI (one memoized
 /// request per DOI, shared with the Crossref resolver) and records its
 /// update notices on the item.
-pub(super) async fn check_publisher_updates(
+pub(crate) async fn check_publisher_updates(
     items: &mut [AuditedItem],
     client: Arc<reqwest::Client>,
     works: &CrossrefWorks,
@@ -167,7 +167,7 @@ pub(super) fn stamp_update_field(item: &mut AuditedItem) {
 
 /// Report line for verified DOIs whose Crossref lookup failed this run, so
 /// an unchecked entry is not mistaken for one without notices.
-pub(super) fn unavailable_summary(items: &[AuditedItem]) -> Option<String> {
+pub(crate) fn unavailable_summary(items: &[AuditedItem]) -> Option<String> {
     let failed = items.iter().filter(|a| a.updates.lookup_failed()).count();
     (failed > 0).then(|| {
         let (noun, verb) = if failed == 1 {
