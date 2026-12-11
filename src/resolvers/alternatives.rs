@@ -11,9 +11,12 @@
 //! Values are never written over the entry's own fields.
 
 use crate::alt_fields::{self, AltBook};
+use crate::matcher::Matcher;
 use crate::models::BibEntry;
 use crate::resolvers::Candidate;
-use crate::resolvers::enricher::Enricher;
+use crate::resolvers::enricher::{DoiCache, DoiLookup, Enricher};
+use reqwest::Client;
+use std::collections::HashMap;
 
 /// How far below the acceptance threshold a candidate may score and still
 /// count as a plausible (uncertain) alternative.
@@ -164,6 +167,45 @@ pub fn record_alternatives(
     book.prune(entry);
     book.write(entry);
     alt_fields::changed_names(&before, entry)
+}
+
+/// Keeps only trustworthy alternatives: drops every candidate carrying
+/// the DOI that failed verification (`rejected_doi`: a 404 or a record of
+/// another work), strips the DOI of any other candidate whose DOI doi.org
+/// does not resolve, and drops a candidate whose DOI could not be checked
+/// (doi.org unreachable), so a later run decides. Each distinct DOI is
+/// looked up once.
+pub(crate) async fn screen_considered(
+    client: &Client,
+    doi_cache: &DoiCache,
+    rejected_doi: Option<String>,
+    mut considered: Vec<(Candidate, f64)>,
+) -> Vec<(Candidate, f64)> {
+    let doi_of = |c: &Candidate| c.doi.as_deref().map(Matcher::clean_doi);
+    if let Some(rejected) = rejected_doi {
+        considered.retain(|(c, _)| doi_of(c).as_deref() != Some(rejected.as_str()));
+    }
+    // DOI -> Some(resolves) when doi.org answered, None when unreachable.
+    let mut status: HashMap<String, Option<bool>> = HashMap::new();
+    let dois: std::collections::BTreeSet<String> =
+        considered.iter().filter_map(|(c, _)| doi_of(c)).collect();
+    for doi in dois {
+        let answer = match doi_cache.lookup(client, &doi).await {
+            DoiLookup::Found(_) => Some(true),
+            DoiLookup::Unreachable => None,
+            DoiLookup::NotFound | DoiLookup::Malformed => Some(false),
+        };
+        status.insert(doi, answer);
+    }
+    considered.retain_mut(|(cand, _)| {
+        match doi_of(cand).map(|doi| status[&doi]) {
+            Some(None) => return false,
+            Some(Some(false)) => cand.doi = None,
+            _ => {}
+        }
+        true
+    });
+    considered
 }
 
 #[cfg(test)]

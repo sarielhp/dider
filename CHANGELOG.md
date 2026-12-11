@@ -13,8 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `bibfile format` places `*_alt` fields right after their base field, and writes `doi_alt`/`url_alt` verbatim like `doi`/`url`.
-- Merging duplicates (`bibfile merge`, `bibfile fix`, `latex extract`) unites their `*_alt` alternatives; `bibfile merge` keeps them even from an unverified duplicate it otherwise skips.
-- A DOI whose record nearly matches the entry (within 0.10 below `--min-score`) is kept and its differing values recorded as alternatives, instead of being moved to `doi_wrong`. While such a DOI is kept, a match carrying a different DOI fills no missing fields (it may be another version of the work); its values are only recorded as alternatives. DOIs that fail verification or do not resolve (HTTP 404) are never recorded as `doi_alt`.
+- Merging duplicates (`bibfile merge`, `bibfile fix`, `latex extract`) unites their `*_alt` alternatives; `bibfile merge` keeps them even from an unverified duplicate it otherwise skips (not from one marked as a hallucination).
+- A DOI whose record nearly matches the entry (within 0.10 below `--min-score`) is kept and its differing values recorded as alternatives, instead of being moved to `doi_wrong`. While such a DOI is kept, a match that does not carry the same DOI fills no missing fields (it may be another version of the work); its values are only recorded as alternatives. DOIs that fail verification or do not resolve (HTTP 404) are never recorded as `doi_alt`.
 
 ### Fixed
 - `enrich metadata --overwrite` no longer replaces an `@string` macro reference (such as `journal = CJ`) with expanded text.

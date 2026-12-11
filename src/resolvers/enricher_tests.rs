@@ -795,7 +795,8 @@ fn test_doubtful_doi_never_fills_gaps_from_a_different_doi() {
 
 /// A best candidate whose DOI failed verification (404) is dropped from the
 /// alternatives entirely; other candidates lose DOIs doi.org does not
-/// resolve but keep their other values.
+/// resolve but keep their other values; a candidate whose DOI could not be
+/// checked (doi.org unreachable) is dropped, so a later run decides.
 #[tokio::test]
 async fn test_screen_considered_drops_rejected_and_dead_dois() {
     let doi_cache = DoiCache::new();
@@ -823,8 +824,10 @@ async fn test_screen_considered_drops_rejected_and_dead_dois() {
         (cand("dblp", Some("10.1000/live")), 0.88),
         (cand("semanticscholar", Some("10.1000/dead")), 0.86),
         (cand("zbmath", None), 0.84),
+        // Not seeded and the client is offline: doi.org unreachable.
+        (cand("arxiv", Some("10.1000/unchecked")), 0.83),
     ];
-    let kept = Enricher::screen_considered(
+    let kept = super::super::alternatives::screen_considered(
         &unreachable_client(),
         &doi_cache,
         Some("10.1000/rejected".to_string()),

@@ -5,7 +5,6 @@ use crate::resolvers::{Candidate, CrossrefResolver, DblpResolver};
 use crate::shortcut_registry::ShortcutRegistry;
 use colored::Colorize;
 use reqwest::Client;
-use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 use tokio::sync::Mutex;
 
@@ -798,43 +797,14 @@ impl Enricher {
             return (None, 0.0, Vec::new());
         };
         let rejected_doi = if chosen.is_none() { best_doi } else { None };
-        let considered =
-            Self::screen_considered(client, doi_cache, rejected_doi, ranking.considered).await;
+        let considered = super::alternatives::screen_considered(
+            client,
+            doi_cache,
+            rejected_doi,
+            ranking.considered,
+        )
+        .await;
         (chosen, score, considered)
-    }
-
-    /// Keeps only trustworthy alternatives: drops every candidate carrying
-    /// the DOI that failed verification (`rejected_doi`: a 404 or a record of
-    /// another work), and strips the DOI of any other candidate whose DOI
-    /// doi.org does not resolve. Each distinct DOI is looked up once.
-    async fn screen_considered(
-        client: &Client,
-        doi_cache: &DoiCache,
-        rejected_doi: Option<String>,
-        mut considered: Vec<(Candidate, f64)>,
-    ) -> Vec<(Candidate, f64)> {
-        let doi_of = |c: &Candidate| c.doi.as_deref().map(Matcher::clean_doi);
-        if let Some(rejected) = rejected_doi {
-            considered.retain(|(c, _)| doi_of(c).as_deref() != Some(rejected.as_str()));
-        }
-        let mut resolves: HashMap<String, bool> = HashMap::new();
-        for (cand, _) in &mut considered {
-            let Some(doi) = doi_of(cand) else {
-                continue;
-            };
-            let ok = match resolves.get(&doi) {
-                Some(&ok) => ok,
-                None => {
-                    let found = matches!(doi_cache.lookup(client, &doi).await, DoiLookup::Found(_));
-                    resolves.insert(doi, found);
-                    found
-                }
-            };
-            if !ok {
-                cand.doi = None;
-            }
-        }
-        considered
     }
 
     /// Verifies the best candidate's DOI against doi.org and fills gaps from

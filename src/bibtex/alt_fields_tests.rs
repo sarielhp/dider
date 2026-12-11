@@ -300,4 +300,14 @@ fn test_merge_keeps_alternatives_of_skipped_unverified_duplicate() {
     let entry_again = again.get("knuth1984").unwrap();
     assert_eq!(entry_again.fields, entry.fields, "idempotent");
     assert_eq!(entry_again.leading_comments, entry.leading_comments);
+
+    // A duplicate marked as a hallucination contributes nothing.
+    let mut bogus = entry_with(&fields);
+    bogus.key = "knuth1984c".to_string();
+    bogus.set_field("dider_audit", "HALLUCINATION");
+    bogus.set_field("volume_alt", "99");
+    let mut source = crate::models::BibDatabase::new();
+    source.insert(bogus);
+    let after = crate::merger::Merger::merge(&source, again.clone());
+    assert_eq!(after.get("knuth1984").unwrap().fields, entry.fields);
 }
