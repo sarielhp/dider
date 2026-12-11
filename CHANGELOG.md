@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `--json` on `dider audit`, `dider bibfile lint`, `dider bibfile stats`, and `dider latex check`: prints one JSON document on stdout (fields documented in docs/guide.md, "Machine-Readable JSON Output"); human-readable output goes to stderr or is suppressed, and exit codes are unchanged. `audit --json` writes the same bibliography as without `--json`; with `--dry-run` it prints no BibTeX preview.
+
 ## [0.2.38] - 2026-12-02
 
 ## [0.2.37] - 2026-11-19

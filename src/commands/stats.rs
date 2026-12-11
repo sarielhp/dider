@@ -1,15 +1,16 @@
 use comfy_table::Table;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 /// Coverage figures for one bibliography; percentages are computed only
 /// when `total > 0`.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq, serde::Serialize)]
 pub(crate) struct BibStats {
     pub total: usize,
     pub with_doi: usize,
     pub with_url: usize,
-    pub types: HashMap<String, usize>,
+    /// Entry counts by lowercased entry type, in key order.
+    pub types: BTreeMap<String, usize>,
 }
 
 /// A field counts as present only when its value is not blank (`doi = {}`
@@ -39,13 +40,27 @@ pub(crate) fn collect_stats(bibliography: &crate::models::BibDatabase) -> BibSta
 
 /// Shares `find`'s path resolution, so a missing `main_bib` points the user
 /// to "dider config set main <path>" the same way.
-pub async fn run(target_file: Option<&str>) -> anyhow::Result<()> {
+pub async fn run(target_file: Option<&str>, json: bool) -> anyhow::Result<()> {
     let path = crate::commands::find::resolve_bib_path(target_file)?;
     let bibliography = crate::parser::load_bib_file(&path)
         .map_err(|e| anyhow::anyhow!("Failed to parse bib file: {:#}", e))?;
 
+    if json {
+        let stats = collect_stats(&bibliography);
+        let file = path.display().to_string();
+        return crate::ui::print_json(&StatsJson { file, stats });
+    }
     display_stats(&path, &bibliography);
     Ok(())
+}
+
+/// `bibfile stats --json` document: the resolved bibliography path plus
+/// [`BibStats`] flattened into the same object.
+#[derive(serde::Serialize)]
+struct StatsJson {
+    file: String,
+    #[serde(flatten)]
+    stats: BibStats,
 }
 
 fn display_stats(path: &Path, bibliography: &crate::models::BibDatabase) {
@@ -71,7 +86,7 @@ fn coverage_line(label: &str, count: usize, total: usize) -> String {
     format!("{label} Coverage: {percent:.1}% ({count}/{total})")
 }
 
-fn print_types_table(types_count: HashMap<String, usize>) {
+fn print_types_table(types_count: BTreeMap<String, usize>) {
     let mut table = Table::new();
     table.set_header(vec!["Type", "Count"]);
 
@@ -111,6 +126,22 @@ mod tests {
         assert_eq!(stats.types.get("article"), Some(&2));
         assert_eq!(stats.types.get("misc"), Some(&1));
         assert_eq!(stats.types.len(), 2);
+    }
+
+    #[test]
+    fn test_stats_json_flattens_stats_with_sorted_types() {
+        let mut db = BibDatabase::new();
+        db.insert(entry("z", "misc", &[]));
+        db.insert(entry("a", "Article", &[("doi", "10.1/x")]));
+        let doc = StatsJson {
+            file: "refs.bib".to_string(),
+            stats: collect_stats(&db),
+        };
+        let text = serde_json::to_string(&doc).unwrap();
+        assert_eq!(
+            text,
+            r#"{"file":"refs.bib","total":2,"with_doi":1,"with_url":0,"types":{"article":1,"misc":1}}"#
+        );
     }
 
     #[test]

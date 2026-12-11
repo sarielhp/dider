@@ -619,6 +619,7 @@ async fn test_enrich_verified_entries_leaves_stamped_entry_byte_identical() {
         keep_junk_fields: false,
         threads: 1,
         sources: Some("dblp".to_string()),
+        json: false,
     };
     enrich_verified_entries(&mut items, &args, Arc::new(unreachable_client())).await;
     assert_eq!(formatter::format_entry(&items[0].entry), before);
@@ -753,4 +754,141 @@ fn test_format_hallucination_banner_escapes_newlines() {
         );
     }
     assert!(!banner_doi.contains("\n@article"));
+}
+
+fn json_test_args() -> AuditArgs {
+    AuditArgs {
+        file: "refs.bib".to_string(),
+        dry_run: false,
+        reset: false,
+        output: None,
+        no_backup: false,
+        keep_junk_fields: false,
+        threads: 1,
+        sources: None,
+        json: true,
+    }
+}
+
+fn audited(key: &str, status: AuditStatus) -> AuditedItem {
+    let mut entry = BibEntry::new(key, "article");
+    entry
+        .fields
+        .insert("title".to_string(), format!("Title {key}"));
+    AuditedItem {
+        entry,
+        status,
+        banner: None,
+    }
+}
+
+#[test]
+fn test_audit_json_report_shape_for_every_status() {
+    let items = vec![
+        audited(
+            "ok",
+            AuditStatus::Verified {
+                source: "doi".to_string(),
+                resolved_title: "Title ok".to_string(),
+                fixed_doi: Some("10.1/x".to_string()),
+            },
+        ),
+        audited(
+            "old",
+            AuditStatus::Unverified {
+                reason: "HISTORICAL_INSUFFICIENT_CONSENSUS".to_string(),
+            },
+        ),
+        audited(
+            "fake",
+            AuditStatus::Hallucination(HallucinationReason::FabricatedDOI {
+                doi: DEAD_DOI.to_string(),
+                status_code: Some(404),
+            }),
+        ),
+        audited(
+            "swap",
+            AuditStatus::Hallucination(HallucinationReason::SemanticMismatch {
+                identifier: "10.2/y".to_string(),
+                cited_title: "Title swap".to_string(),
+                resolved_title: "Other".to_string(),
+                resolved_venue: None,
+            }),
+        ),
+    ];
+    let outcome = AuditOutcome {
+        content: String::new(),
+        items,
+        dedup: crate::dedup::DedupReport::default(),
+    };
+    let args = json_test_args();
+    let backup = Destination::InPlace {
+        backup: Some(std::path::PathBuf::from("refs.bib.bak")),
+    };
+    let doc = report::build_json_report(&args, &outcome, &backup);
+    let v = serde_json::to_value(&doc).unwrap();
+
+    assert_eq!(v["mode"], "in_place");
+    assert_eq!(v["written_to"], "refs.bib");
+    assert_eq!(v["backup"], "refs.bib.bak");
+    let s = &v["summary"];
+    assert_eq!(s["total"], 4);
+    assert_eq!(s["verified"], 1);
+    assert_eq!(s["historical_unverified"], 1);
+    assert_eq!(s["modern_unverified"], 0);
+    assert_eq!(s["hallucinations"], 2);
+    assert_eq!(s["integrity_score"], 25.0);
+    assert_eq!(s["risk"], "HIGH");
+    assert_eq!(
+        s["verdict"],
+        "Strong evidence of unvetted LLM reference generation."
+    );
+
+    let e = &v["entries"];
+    assert_eq!(
+        e[0],
+        serde_json::json!({"key": "ok", "entry_type": "article", "title": "Title ok",
+            "status": "verified", "source": "doi", "resolved_title": "Title ok",
+            "fixed_doi": "10.1/x"})
+    );
+    assert_eq!(e[1]["status"], "unverified");
+    assert_eq!(e[1]["reason"], "HISTORICAL_INSUFFICIENT_CONSENSUS");
+    assert_eq!(
+        e[2],
+        serde_json::json!({"key": "fake", "entry_type": "article", "title": "Title fake",
+            "status": "hallucination", "kind": "fabricated_doi", "doi": DEAD_DOI,
+            "status_code": 404})
+    );
+    assert_eq!(e[3]["kind"], "semantic_mismatch");
+    assert_eq!(e[3]["identifier"], "10.2/y");
+    assert!(e[3]["resolved_venue"].is_null());
+
+    let dry = report::build_json_report(&args, &outcome, &Destination::DryRun);
+    let v = serde_json::to_value(&dry).unwrap();
+    assert_eq!(v["mode"], "dry_run");
+    assert!(v["written_to"].is_null() && v["backup"].is_null());
+}
+
+#[test]
+fn test_audit_summary_of_empty_bibliography_is_clean() {
+    let summary = report::AuditSummary::from_items(&[]);
+    assert_eq!(summary.total, 0);
+    assert_eq!(summary.integrity_score, 100.0);
+    assert_eq!(summary.risk, "LOW");
+    assert_eq!(
+        summary.verdict,
+        "Citations appear authentic and registry-verified."
+    );
+}
+
+#[test]
+fn test_audit_json_flag_parses() {
+    use clap::Parser;
+    #[derive(Parser)]
+    struct W {
+        #[command(flatten)]
+        a: AuditArgs,
+    }
+    let w = W::try_parse_from(["t", "refs.bib", "--json", "-c"]).unwrap();
+    assert!(w.a.json && w.a.dry_run);
 }

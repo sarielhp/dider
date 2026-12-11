@@ -19,7 +19,7 @@ use crate::models::{BibDatabase, BibEntry};
 use std::collections::{BTreeSet, HashMap};
 
 /// An entry folded into an earlier one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct RemovedDuplicate {
     pub removed: String,
     pub kept: String,
@@ -32,7 +32,7 @@ pub struct RemovedDuplicate {
 }
 
 /// A likely duplicate that was not merged because the checks failed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SuspectedDuplicate {
     pub key: String,
     pub other: String,
@@ -40,7 +40,7 @@ pub struct SuspectedDuplicate {
     pub conflicts: Vec<String>,
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Debug, Default, Clone, serde::Serialize)]
 pub struct DedupReport {
     pub removed: Vec<RemovedDuplicate>,
     pub suspected: Vec<SuspectedDuplicate>,

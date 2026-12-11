@@ -39,6 +39,7 @@ fn forward_macro_uses(bib: &BibDatabase) -> Vec<String> {
     names
 }
 
+#[derive(Debug, Default, serde::Serialize)]
 pub struct LintResult {
     pub errors: Vec<String>,
     pub warnings: Vec<String>,

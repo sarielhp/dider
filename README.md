@@ -26,6 +26,7 @@
 - **Companion Versions Discovery (`dider enrich versions`)**: Scans existing `.bib` files and resolves missing publication manifestations across Crossref and DBLP.
 - **PDF Cited References & AI Hallucination Audit (`dider bibfile refs` / `dider audit`)**: Extracts cited references from paper PDFs, resolves metadata against registries, and audits citation authenticity with a 4-tier triage report.
 - **Linting (`dider bibfile lint`)**: Performs strict structural and semantic validation on BibTeX files.
+- **JSON Reports (`--json`)**: `audit`, `bibfile lint`, `bibfile stats`, and `latex check` can print one machine-readable JSON document on stdout for scripts and CI.
 
 ## Installation
 
@@ -184,6 +185,14 @@ dider latex fix-keys paper.tex
 ### 9. Audit LaTeX Manuscript Citations
 ```bash
 dider latex check paper.tex
+```
+
+### Machine-Readable Reports (`--json`)
+`dider audit`, `dider bibfile lint`, `dider bibfile stats`, and `dider latex check` accept `--json`: stdout then holds a single JSON document (field reference in the [guide](docs/guide.md#machine-readable-json-output---json)), human-readable lines go to stderr or are dropped, and exit codes are unchanged. `audit --json` writes the same bibliography as plain `audit`.
+```bash
+dider bibfile lint refs.bib --json | jq '.errors | length'
+dider latex check paper.tex --json | jq -r '.missing[]'
+dider audit refs.bib --dry-run --json > audit.json
 ```
 
 ### 10. Extract Cited References from PDF & Audit Hallucinations

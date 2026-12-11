@@ -11,9 +11,12 @@ use std::path::Path;
 pub struct LintArgs {
     #[arg(help = "Path to .bib file to validate")]
     pub file: String,
+    #[arg(long = "json", help = "Print findings as JSON on stdout")]
+    pub json: bool,
 }
 
-pub async fn run(file_path: &str) -> anyhow::Result<()> {
+pub async fn run(args: &LintArgs) -> anyhow::Result<()> {
+    let file_path = args.file.as_str();
     if file_path.is_empty() {
         eprintln!("Usage: dider bibfile lint <file.bib>");
         std::process::exit(1);
@@ -38,7 +41,29 @@ pub async fn run(file_path: &str) -> anyhow::Result<()> {
     let mut results = Linter::lint(&bib, Some(&shortcuts));
     add_source_findings(&source, &mut results);
 
+    if args.json {
+        return report_lint_json(file_path, &results);
+    }
     report_lint_results(&results)
+}
+
+/// `bibfile lint --json` document: the file name plus the linter findings,
+/// verbatim. `ok` is false exactly when the exit status is 1.
+#[derive(serde::Serialize)]
+struct LintJson<'a> {
+    file: &'a str,
+    ok: bool,
+    #[serde(flatten)]
+    results: &'a crate::linter::LintResult,
+}
+
+fn report_lint_json(file: &str, results: &crate::linter::LintResult) -> anyhow::Result<()> {
+    let ok = results.errors.is_empty();
+    crate::ui::print_json(&LintJson { file, ok, results })?;
+    if !ok {
+        std::process::exit(1);
+    }
+    Ok(())
 }
 
 /// Problems that make BibTeX itself fail are errors; repeats with the

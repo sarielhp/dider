@@ -42,6 +42,7 @@ A comprehensive, task-oriented guide with real-world examples for managing BibTe
 8. [CLI Ergonomics & Productivity Shortcuts](#8-cli-ergonomics--productivity-shortcuts)
    - [Interactive Usage Examples (`-E`)](#interactive-usage-examples--e)
    - [Selecting the Parser Engine](#selecting-the-parser-engine)
+   - [Machine-Readable JSON Output (`--json`)](#machine-readable-json-output---json)
 
 ---
 
@@ -179,6 +180,9 @@ dider bibfile stats
 
 # Audit an explicit file:
 dider bibfile stats -f my_paper.bib
+
+# The same figures as one JSON document (see "Machine-Readable JSON Output"):
+dider bibfile stats -f my_paper.bib --json
 ```
 
 Output includes:
@@ -287,6 +291,9 @@ dider bibfile lint paper.bib
 
 # Or via the bibfile hierarchy:
 dider bibfile lint paper.bib
+
+# Findings as JSON for CI; exit status 1 on errors, as without --json:
+dider bibfile lint paper.bib --json
 ```
 
 What `dider bibfile lint` checks:
@@ -459,6 +466,9 @@ dider latex check paper.tex
 
 # Check paper.tex against an explicit project bibliography:
 dider latex check paper.tex -b references.bib
+
+# Missing keys as JSON (same exit status):
+dider latex check paper.tex -b references.bib --json
 ```
 
 If any `\cite{...}` key is missing, `dider` prints every missing key name, exiting with a non-zero exit code (ideal for CI pipelines).
@@ -583,6 +593,9 @@ dider audit manuscript.bib --dry-run
 
 # Force fresh queries bypassing local network caches:
 dider --refresh-cache audit manuscript.bib
+
+# Machine-readable report on stdout; the file is written exactly as without --json:
+dider audit manuscript.bib --json
 ```
 
 **4-Block Triage Output**:
@@ -639,3 +652,61 @@ dider --parser biblatex bibfile lint paper.bib
 # Or set globally:
 export DIDER_PARSER=nom
 ```
+
+### Machine-Readable JSON Output (`--json`)
+Four reporting commands accept `--json`: `dider audit`, `dider bibfile lint`, `dider bibfile stats`, and `dider latex check`. With it the command prints exactly one pretty-printed JSON document on stdout; warnings and progress lines stay on stderr, and the human text report is not printed. The exit status is the same as without `--json`, so CI scripts can both test the status and parse the details:
+
+```bash
+dider bibfile lint refs.bib --json | jq '.errors | length'
+dider bibfile stats -f refs.bib --json | jq .with_doi
+dider latex check paper.tex --bib refs.bib --json | jq -r '.missing[]'
+dider audit refs.bib --dry-run --json > audit.json
+```
+
+When a command fails before it has a report (file not found, unparsable file, `main_bib` not configured), stdout stays empty and the error goes to stderr with a non-zero status. Field names below are stable; new fields may be added.
+
+**`dider bibfile lint --json`** (exit status 1 when `errors` is non-empty):
+
+| Field | Type | Meaning |
+|-------|------|---------|
+| `file` | string | The file as given on the command line |
+| `ok` | bool | `true` when there are no errors (warnings allowed) |
+| `errors` | array of strings | Each error, worded as in the text report |
+| `warnings` | array of strings | Each warning, worded as in the text report |
+
+**`dider bibfile stats --json`**:
+
+| Field | Type | Meaning |
+|-------|------|---------|
+| `file` | string | Resolved bibliography path (`-f` or `main_bib`) |
+| `total` | number | Number of entries |
+| `with_doi` | number | Entries with a non-empty `doi` field |
+| `with_url` | number | Entries with a non-empty `url` field |
+| `types` | object | Entry count per lowercased entry type, keys sorted |
+
+**`dider latex check --json`** (exit status 1 when `ok` is `false`):
+
+| Field | Type | Meaning |
+|-------|------|---------|
+| `tex_file` | string | The LaTeX document as given |
+| `bib_file` | string | The bibliography checked (`--bib` or `main_bib`) |
+| `total_citations` | number | Distinct cited keys |
+| `missing` | array of strings | Cited keys absent from the bibliography, sorted |
+| `ok` | bool | `true` when `missing` is empty |
+
+**`dider audit --json`**: the audited bibliography is written exactly as without `--json` (in place with a `.bak`, to `-o <file>`, or not at all with `--dry-run`); only the report changes. With `--dry-run --json` no BibTeX preview is printed.
+
+| Field | Type | Meaning |
+|-------|------|---------|
+| `file` | string | The audited file as given |
+| `mode` | string | `in_place`, `output`, or `dry_run` |
+| `written_to` | string or null | Path written (the file itself or the `-o` path); `null` for a dry run |
+| `backup` | string or null | Backup copy created by this run, if any |
+| `summary` | object | `total`, `verified`, `historical_unverified`, `modern_unverified`, `hallucinations` (numbers), `integrity_score` (percent verified, 0-100, unrounded), `risk` (`LOW`, `MEDIUM`, `HIGH`), `verdict` (string) |
+| `duplicates` | object | `removed`: entries folded into an earlier copy (`removed`, `kept`, `reason`, `filled`, `differing`); `suspected`: likely duplicates left alone (`key`, `other`, `reason`, `conflicts`) |
+| `entries` | array | One object per audited entry, in file order (see below) |
+
+Each element of `entries` has `key`, `entry_type`, `title` (string or null) and a `status`:
+- `"verified"` with `source` (`manual`, `doi`, `arxiv`, `consensus(...)`, a registry name, or `gemini_ai`), `resolved_title`, and `fixed_doi` (string or null).
+- `"unverified"` with `reason` (for example `NOT_IN_REGISTRIES`, `INSUFFICIENT_CONSENSUS`, `DOI_UNREACHABLE` when doi.org could not be reached, or a reason starting with `HISTORICAL` for pre-1950 works).
+- `"hallucination"` with `kind`: `"fabricated_doi"` adds `doi` and `status_code` (HTTP status from doi.org, or null); `"semantic_mismatch"` adds `identifier`, `cited_title`, `resolved_title`, and `resolved_venue` (string or null).

@@ -55,10 +55,14 @@ pub struct AuditArgs {
         long_help = "Comma-separated sources (dblp,crossref,arxiv,openalex,semanticscholar)"
     )]
     pub sources: Option<String>,
+
+    #[arg(long = "json", help = "Print the audit report as JSON on stdout")]
+    pub json: bool,
 }
 
 #[allow(dead_code)]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
 pub enum AuditStatus {
     Verified {
         source: String,
@@ -72,7 +76,8 @@ pub enum AuditStatus {
 }
 
 #[allow(dead_code)]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HallucinationReason {
     SemanticMismatch {
         identifier: String,
@@ -80,6 +85,7 @@ pub enum HallucinationReason {
         resolved_title: String,
         resolved_venue: Option<String>,
     },
+    #[serde(rename = "fabricated_doi")]
     FabricatedDOI {
         doi: String,
         status_code: Option<u16>,
@@ -120,8 +126,8 @@ pub async fn run(args: AuditArgs) -> anyhow::Result<()> {
         content
     };
 
-    let (output_content, audited_items) = run_audit_pipeline(&args, &effective_content).await?;
-    write_or_print_results(&args, &target_path, &output_content, &audited_items)
+    let outcome = run_audit_pipeline(&args, &effective_content).await?;
+    write_or_print_results(&args, &target_path, &outcome)
 }
 
 pub fn clean_content_for_reset(content: &str, keep_junk: bool) -> anyhow::Result<String> {
@@ -229,10 +235,7 @@ pub(crate) fn reset_entry_dider_fields(entry: &mut BibEntry) {
     entry.fields.retain(|k, _| !k.starts_with("dider_"));
 }
 
-async fn run_audit_pipeline(
-    args: &AuditArgs,
-    content: &str,
-) -> anyhow::Result<(String, Vec<AuditedItem>)> {
+async fn run_audit_pipeline(args: &AuditArgs, content: &str) -> anyhow::Result<AuditOutcome> {
     // Stage 1: Syntax & entity normalization
     let (mut db, _fix_report) =
         crate::commands::fix::fix_and_parse(content, !args.keep_junk_fields)?;
@@ -283,7 +286,11 @@ async fn run_audit_pipeline(
         &mut db,
     );
 
-    Ok((output_content, audited_items))
+    Ok(AuditOutcome {
+        content: output_content,
+        items: audited_items,
+        dedup,
+    })
 }
 
 async fn verify_all_entries(
@@ -1058,42 +1065,33 @@ fn format_hallucination_block(
 fn write_or_print_results(
     args: &AuditArgs,
     target_path: &Path,
-    output_content: &str,
-    audited_items: &[AuditedItem],
+    outcome: &AuditOutcome,
 ) -> anyhow::Result<()> {
-    if args.dry_run {
-        formatter::print_bibtex(output_content);
-        print_citation_integrity_report(audited_items, None, Some("[Dry run: no files modified]"));
+    let destination = if args.dry_run {
+        // `--json` keeps stdout for the report alone, so no preview.
+        if !args.json {
+            formatter::print_bibtex(&outcome.content);
+        }
+        Destination::DryRun
     } else if let Some(out_path) = &args.output {
         let out_target = crate::fs_utils::resolved_write_target(Path::new(out_path))?;
-        crate::fs_utils::replace_atomically(&out_target, output_content.as_bytes())?;
-        print_citation_integrity_report(
-            audited_items,
-            None,
-            Some(&format!("Audited bibliography written to {out_path}.")),
-        );
+        crate::fs_utils::replace_atomically(&out_target, outcome.content.as_bytes())?;
+        Destination::Output(out_path.clone())
     } else {
-        let bak_path = if !args.no_backup {
+        let backup = if !args.no_backup {
             crate::fs_utils::ensure_backup_file(target_path)?
         } else {
             None
         };
-        crate::fs_utils::replace_atomically(target_path, output_content.as_bytes())?;
-        print_citation_integrity_report(
-            audited_items,
-            bak_path.as_deref(),
-            Some(&format!(
-                "Saved audited bibliography in place to {}.",
-                args.file
-            )),
-        );
-    }
-    Ok(())
+        crate::fs_utils::replace_atomically(target_path, outcome.content.as_bytes())?;
+        Destination::InPlace { backup }
+    };
+    report::emit_report(args, outcome, &destination)
 }
 
 #[path = "audit_report.rs"]
 mod report;
-use report::print_citation_integrity_report;
+use report::{AuditOutcome, Destination};
 
 #[cfg(test)]
 #[path = "audit_tests.rs"]
