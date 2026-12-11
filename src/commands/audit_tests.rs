@@ -790,6 +790,7 @@ fn audited(key: &str, status: AuditStatus) -> AuditedItem {
         entry,
         status,
         banner: None,
+        updates: Default::default(),
     }
 }
 
