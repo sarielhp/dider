@@ -3,7 +3,8 @@ use crate::models::{BibDatabase, BibEntry};
 use regex::Regex;
 use std::sync::LazyLock;
 
-static MATH_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\$[^$]*\$|\\\(.*?\\\)").unwrap());
+static MATH_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?s)\$\$.*?\$\$|\$[^$]*\$|\\\(.*?\\\)").unwrap());
 
 const STOP_WORDS: &[&str] = &[
     "of",
@@ -160,10 +161,19 @@ impl KeyGenerator {
                 b'{' => depth += 1,
                 b'}' => depth -= 1,
                 _ if depth == 0
-                    && (i == 0 || b[i - 1].is_ascii_whitespace())
+                    && (b[i] == b'a' || b[i] == b'A')
+                    && (i == 0
+                        || field[..i]
+                            .chars()
+                            .next_back()
+                            .is_some_and(|c| c.is_whitespace() || c == '~'))
                     && i + 3 <= b.len()
                     && b[i..i + 3].eq_ignore_ascii_case(b"and")
-                    && (i + 3 == b.len() || b[i + 3].is_ascii_whitespace()) =>
+                    && (i + 3 == b.len()
+                        || field[i + 3..]
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_whitespace() || c == '~')) =>
                 {
                     out.push(field[start..i].trim());
                     i += 3;
@@ -178,7 +188,7 @@ impl KeyGenerator {
         out.into_iter()
             .filter(|s| !s.is_empty())
             .filter(|s| {
-                let lower = s.to_ascii_lowercase();
+                let lower = s.to_ascii_lowercase().replace(['~', '\u{a0}'], " ");
                 let raw = lower
                     .trim_matches(|c: char| c == '{' || c == '}' || c == '.' || c.is_whitespace());
                 raw != "others" && raw != "et al" && raw != "et al."
@@ -243,22 +253,38 @@ impl KeyGenerator {
         let last = if let Some((pre_comma, _post_comma)) = trimmed.split_once(',') {
             pre_comma.trim().to_string()
         } else {
-            let tokens: Vec<&str> = trimmed.split_whitespace().collect();
+            let tokens: Vec<&str> = trimmed
+                .split(|c: char| c.is_whitespace() || c == '~')
+                .filter(|t| !t.is_empty())
+                .collect();
             Self::take_particle_aware_surname(&tokens)
         };
         Self::clean_name(&last)
     }
 
+    /// Last names from the first creator field (author, editor,
+    /// organization, then key) that yields any name; an empty or
+    /// contentless field does not block the fallback chain (SPECS 2.1).
+    fn creator_last_names(entry: &BibEntry) -> Vec<String> {
+        for field_name in ["author", "editor", "organization", "key"] {
+            if let Some(field) = entry.fields.get(field_name) {
+                let names: Vec<String> = Self::split_authors(field)
+                    .into_iter()
+                    .map(Self::extract_author_last_name)
+                    .filter(|n| !n.is_empty())
+                    .collect();
+                if !names.is_empty() {
+                    return names;
+                }
+            }
+        }
+        Vec::new()
+    }
+
     fn generate_authors(entry: &BibEntry) -> String {
-        let creator_field = entry
-            .fields
-            .get("author")
-            .or_else(|| entry.fields.get("editor"))
-            .or_else(|| entry.fields.get("organization"))
-            .or_else(|| entry.fields.get("key"));
-        if let Some(field) = creator_field {
+        let names = Self::creator_last_names(entry);
+        if !names.is_empty() {
             let mut initials = String::new();
-            let names = Self::split_authors(field);
             for name in names.iter().take(5) {
                 let clean = Self::extract_author_last_name(name);
                 if let Some(c) = clean.chars().next() {
@@ -278,7 +304,15 @@ impl KeyGenerator {
             let decoded = Self::safe_decode(title_str);
 
             let raw_words: Vec<&str> = decoded
-                .split(|c: char| c.is_whitespace() || c == '-' || c == '—' || c == '–')
+                .split(|c: char| {
+                    c.is_whitespace()
+                        || c == '-'
+                        || c == '\u{2010}'
+                        || c == '\u{2011}'
+                        || c == '\u{2212}'
+                        || c == '—'
+                        || c == '–'
+                })
                 .collect();
 
             let words: Vec<String> = raw_words
@@ -309,31 +343,35 @@ impl KeyGenerator {
 
     pub fn extract_years(entry: &BibEntry) -> (String, String) {
         static YEAR_4D: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
-            regex::Regex::new(r"(?:^|\D)(1[89]\d{2}|20\d{2})(?:\D|$)").unwrap()
+            regex::Regex::new(r"(?:^|\D)(1[89][0-9]{2}|20[0-9]{2})(?:\D|$)").unwrap()
         });
+        static YEAR_ANY4D: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| regex::Regex::new(r"(?:^|\D)([0-9]{4})(?:\D|$)").unwrap());
         static YEAR_2D: std::sync::LazyLock<regex::Regex> =
-            std::sync::LazyLock::new(|| regex::Regex::new(r"(?:^|\D)(\d{2})(?:\D|$)").unwrap());
+            std::sync::LazyLock::new(|| regex::Regex::new(r"(?:^|\D)([0-9]{2})(?:\D|$)").unwrap());
 
-        if let Some(val) = entry
-            .fields
-            .get("year")
-            .or_else(|| entry.fields.get("date"))
-        {
-            let trimmed = val.trim();
-            if let Some(cap) = YEAR_4D.captures(trimmed) {
-                let full = cap[1].to_string();
-                let two_d = full[2..4].to_string();
-                return (two_d, full);
-            }
-            if let Some(cap) = YEAR_2D.captures(trimmed) {
-                let suffix = cap[1].to_string();
-                let num: u32 = suffix.parse().unwrap_or(0);
-                let cur2 = (jiff::Timestamp::now()
-                    .to_zoned(jiff::tz::TimeZone::UTC)
-                    .year()
-                    % 100) as u32;
-                let century = if num > cur2 + 1 { "19" } else { "20" };
-                return (suffix, format!("{}{:02}", century, num));
+        for field_name in ["year", "date"] {
+            if let Some(val) = entry.fields.get(field_name) {
+                let trimmed = val.trim();
+                if let Some(cap) = YEAR_4D.captures(trimmed) {
+                    let full = cap[1].to_string();
+                    let two_d = full[2..4].to_string();
+                    return (two_d, full);
+                }
+                if let Some(cap) = YEAR_ANY4D.captures(trimmed) {
+                    let full = cap[1].to_string();
+                    return (full[2..4].to_string(), full);
+                }
+                if let Some(cap) = YEAR_2D.captures(trimmed) {
+                    let suffix = cap[1].to_string();
+                    let num: u32 = suffix.parse().unwrap_or(0);
+                    let cur2 = (jiff::Timestamp::now()
+                        .to_zoned(jiff::tz::TimeZone::UTC)
+                        .year()
+                        % 100) as u32;
+                    let century = if num > cur2 + 1 { "19" } else { "20" };
+                    return (suffix, format!("{}{:02}", century, num));
+                }
             }
         }
         ("00".to_string(), "2000".to_string())
@@ -358,33 +396,30 @@ impl KeyGenerator {
     /// Removes math and LaTeX markup (shared with the matcher) so that only
     /// the words a reader sees contribute letters to the key.
     fn safe_decode(s: &str) -> String {
-        let no_math = MATH_RE.replace_all(s, " ");
-        crate::matcher::Matcher::strip_latex(&no_math)
+        // `\$` is a literal dollar, not a math delimiter: protect it from
+        // MATH_RE behind a sentinel and restore it afterwards.
+        let protected = s.replace("\\$", "\u{E000}");
+        let no_math = MATH_RE.replace_all(&protected, " ");
+        crate::matcher::Matcher::strip_latex(&no_math).replace('\u{E000}', "$")
     }
 
     pub fn get_author_last_names(entry: &BibEntry) -> Vec<String> {
-        let creator_field = entry
-            .fields
-            .get("author")
-            .or_else(|| entry.fields.get("editor"))
-            .or_else(|| entry.fields.get("organization"))
-            .or_else(|| entry.fields.get("key"));
-        if let Some(field) = creator_field {
-            Self::split_authors(field)
-                .into_iter()
-                .map(Self::extract_author_last_name)
-                .filter(|n| !n.is_empty())
-                .collect()
-        } else {
-            Vec::new()
-        }
+        Self::creator_last_names(entry)
     }
 
     pub fn generate_first_title_word(entry: &BibEntry) -> String {
         if let Some(title_field) = entry.fields.get("title") {
             let decoded = Self::safe_decode(title_field);
             let words: Vec<&str> = decoded
-                .split(|c: char| c.is_whitespace() || c == '-' || c == '—' || c == '–')
+                .split(|c: char| {
+                    c.is_whitespace()
+                        || c == '-'
+                        || c == '\u{2010}'
+                        || c == '\u{2011}'
+                        || c == '\u{2212}'
+                        || c == '—'
+                        || c == '–'
+                })
                 .collect();
             for word in words {
                 let clean: String = word
@@ -465,6 +500,8 @@ impl KeyGenerator {
         let recognized = [
             "-arxiv",
             "-conf",
+            "-journal",
+            "-book",
             "-old",
             "-draft",
             "-orig",
@@ -499,8 +536,8 @@ impl KeyGenerator {
             .drain(..)
             .map(|entry| {
                 let tag = Self::extract_tag_suffix(&entry.key)
-                    .unwrap_or("")
-                    .to_string();
+                    .map(|t| t.to_lowercase())
+                    .unwrap_or_default();
                 let base = Self::generate_with_style(&entry, style);
                 (entry, base, tag)
             })
@@ -514,7 +551,7 @@ impl KeyGenerator {
             })
             .collect();
 
-        let mut counters: std::collections::HashMap<String, usize> =
+        let mut counters: std::collections::HashMap<(String, String), usize> =
             std::collections::HashMap::new();
         for ((mut entry, base, tag), keep) in planned.into_iter().zip(reserved) {
             let old_key = entry.key.clone();
@@ -565,13 +602,15 @@ impl KeyGenerator {
         base: &str,
         tag: &str,
         used_keys: &mut std::collections::HashSet<String>,
-        counters: &mut std::collections::HashMap<String, usize>,
+        counters: &mut std::collections::HashMap<(String, String), usize>,
     ) -> String {
         let plain = format!("{}{}", base, tag);
         if used_keys.insert(plain.clone()) {
             return plain;
         }
-        let counter = counters.entry(base.to_string()).or_insert(0);
+        let counter = counters
+            .entry((base.to_string(), tag.to_string()))
+            .or_insert(0);
         loop {
             let suffix = Self::generate_suffix(*counter);
             *counter += 1;
@@ -643,7 +682,7 @@ fn fold_latin_accent(c: char) -> char {
         'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' | 'Ø' | 'Ō' | 'Ŏ' | 'Ő' | 'Ǒ' | 'Œ' => 'O',
         'ŕ' | 'ŗ' | 'ř' => 'r',
         'Ŕ' | 'Ŗ' | 'Ř' => 'R',
-        'ś' | 'ŝ' | 'ş' | 'š' | 'ș' | 'ß' => 's',
+        'ś' | 'ŝ' | 'ş' | 'š' | 'ș' | 'ß' | 'ſ' => 's',
         'Ś' | 'Ŝ' | 'Ş' | 'Š' | 'Ș' => 'S',
         'ţ' | 'ť' | 'ŧ' | 'ț' => 't',
         'Ţ' | 'Ť' | 'Ŧ' | 'Ț' => 'T',
@@ -655,6 +694,12 @@ fn fold_latin_accent(c: char) -> char {
         'Ý' | 'Ÿ' | 'Ŷ' => 'Y',
         'ź' | 'ż' | 'ž' => 'z',
         'Ź' | 'Ż' | 'Ž' => 'Z',
+        'ð' => 'd',
+        'Ð' => 'D',
+        'þ' => 't',
+        'Þ' => 'T',
+        'ı' => 'i',
+        'ẞ' => 'S',
         other if other.is_ascii_alphanumeric() => other,
         _ => ' ',
     }

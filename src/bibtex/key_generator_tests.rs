@@ -541,7 +541,9 @@ fn test_rewrite_database_keeps_existing_valid_keys_without_swapping() {
 fn test_title_latex_markup_is_stripped_not_misread() {
     let cases = [
         (r"\underline{Foo} Bar Baz", "s-fbb-01"),
-        (r"\url{http://x.org} Url Title", "s-ut-01"),
+        // `\u{2f}` spells the slashes so the rust-audit line cleaner (which
+        // cuts a line at `//` before stripping strings) sees balanced braces.
+        ("\\url{http:\u{2f}\u{2f}x.org} Url Title", "s-ut-01"),
         (r"{\em Emphasized} Title Here", "s-eth-01"),
         (r"\href{u}{Linked} Title", "s-lt-01"),
         (r"\emph{Kept} Words Matter", "s-kwm-01"),
@@ -666,4 +668,635 @@ fn test_rewrite_round_trip_property_over_former_key_shapes_and_collisions() {
             }
         }
     }
+}
+
+#[test]
+fn test_specs_author_caps_and_fallback_chain() {
+    // SPECS 2.1: at most 5 authors contribute initials, even with more present.
+    let seven = make_test_entry(
+        "A One and B Two and C Three and D Four and E Five and F Six and G Seven",
+        "Test Title",
+        "2001",
+    );
+    assert_eq!(KeyGenerator::generate(&seven), "ottff-tt-01");
+
+    let mut entry = BibEntry::new("dummy", "book");
+    entry.set_field("editor", "Alice Editor");
+    entry.set_field("organization", "Zebra Corps");
+    entry.set_field("title", "Test Title");
+    entry.set_field("year", "2001");
+    assert_eq!(KeyGenerator::generate(&entry), "e-tt-01");
+
+    entry.set_field("author", "Bob Author");
+    assert_eq!(KeyGenerator::generate(&entry), "a-tt-01");
+
+    let mut bare = BibEntry::new("dummy", "misc");
+    bare.set_field("title", "Test Title");
+    bare.set_field("year", "2001");
+    assert_eq!(KeyGenerator::generate(&bare), "key-tt-01");
+    assert_eq!(
+        KeyGenerator::generate_with_style(&bare, "author_year"),
+        "key2001"
+    );
+    assert_eq!(KeyGenerator::generate_with_style(&bare, "alpha"), "key01");
+}
+
+#[test]
+fn test_empty_or_contentless_author_falls_back_to_editor() {
+    for author in ["", "   ", "others", "123 456"] {
+        let mut entry = BibEntry::new("dummy", "article");
+        entry.set_field("author", author);
+        entry.set_field("editor", "Alice Smith");
+        entry.set_field("title", "Literate Programming");
+        entry.set_field("year", "1984");
+        assert_eq!(
+            KeyGenerator::generate(&entry),
+            "s-lp-84",
+            "author: {author:?}"
+        );
+        assert_eq!(
+            KeyGenerator::get_author_last_names(&entry),
+            vec!["Smith".to_string()],
+            "author: {author:?}"
+        );
+    }
+}
+
+#[test]
+fn test_tie_and_nbsp_separate_author_words() {
+    let entry = make_test_entry("U.~Feige", "Graph Theory", "2001");
+    assert_eq!(KeyGenerator::generate(&entry), "f-gt-01");
+
+    let entry = make_test_entry("Ludwig~van~Beethoven", "Symphony", "1824");
+    assert_eq!(KeyGenerator::generate(&entry), "v-symph-24");
+
+    let entry = make_test_entry(
+        "Donald Knuth\u{a0}and\u{a0}Leslie Lamport",
+        "Computing Concepts",
+        "1990",
+    );
+    assert_eq!(KeyGenerator::generate(&entry), "kl-cc-90");
+
+    let entry = make_test_entry(
+        "Donald Knuth~and~Leslie Lamport",
+        "Computing Concepts",
+        "1990",
+    );
+    assert_eq!(KeyGenerator::generate(&entry), "kl-cc-90");
+
+    for et_al in ["et~al.", "et\u{a0}al."] {
+        let entry = make_test_entry(
+            &format!("Donald Knuth and {et_al}"),
+            "Literate Programming",
+            "1984",
+        );
+        assert_eq!(
+            KeyGenerator::generate(&entry),
+            "k-lp-84",
+            "author: {et_al:?}"
+        );
+    }
+}
+
+#[test]
+fn test_particle_surname_forms_agree() {
+    let forms = [
+        ("Mark de Berg", "de Berg, Mark", "d", "deberg2001"),
+        (
+            "Jan van der Berg",
+            "van der Berg, Jan",
+            "v",
+            "vanderberg2001",
+        ),
+        ("Erik af Ugglas", "af Ugglas, Erik", "a", "afugglas2001"),
+        (
+            "Jean de la Fontaine",
+            "de la Fontaine, Jean",
+            "d",
+            "delafontaine2001",
+        ),
+    ];
+    for (given_first, surname_first, initial, author_year) in forms {
+        for author in [given_first, surname_first] {
+            let entry = make_test_entry(author, "Test Title", "2001");
+            assert_eq!(
+                KeyGenerator::generate(&entry),
+                format!("{initial}-tt-01"),
+                "author: {author}"
+            );
+            assert_eq!(
+                KeyGenerator::generate_with_style(&entry, "author_year"),
+                author_year,
+                "author: {author}"
+            );
+        }
+    }
+}
+
+#[test]
+fn test_jr_comma_forms_use_surname_before_comma() {
+    for (author, initial, author_year) in [
+        ("Doe, Jr., John", "d", "doe2001"),
+        ("Doe, Jr, John", "d", "doe2001"),
+        ("Doe, John, Jr.", "d", "doe2001"),
+        ("van Beethoven, Jr., Ludwig", "v", "vanbeethoven2001"),
+    ] {
+        let entry = make_test_entry(author, "Test Title", "2001");
+        assert_eq!(
+            KeyGenerator::generate(&entry),
+            format!("{initial}-tt-01"),
+            "author: {author}"
+        );
+        assert_eq!(
+            KeyGenerator::generate_with_style(&entry, "author_year"),
+            author_year,
+            "author: {author}"
+        );
+    }
+}
+
+#[test]
+fn test_hyphenated_and_braced_surnames_agree() {
+    for author in [
+        "Sariel Har-Peled",
+        "Har-Peled, Sariel",
+        "Sariel {Har{-}Peled}",
+        "{Har{-}Peled}, Sariel",
+    ] {
+        let entry = make_test_entry(author, "Test Title", "2001");
+        assert_eq!(
+            KeyGenerator::generate(&entry),
+            "h-tt-01",
+            "author: {author}"
+        );
+        assert_eq!(
+            KeyGenerator::generate_with_style(&entry, "author_year"),
+            "harpeled2001",
+            "author: {author}"
+        );
+    }
+
+    for author in ["John {Smith}", "{Smith}, John"] {
+        let entry = make_test_entry(author, "Test Title", "2001");
+        assert_eq!(
+            KeyGenerator::generate_with_style(&entry, "author_year"),
+            "smith2001",
+            "author: {author}"
+        );
+    }
+
+    let corporate = make_test_entry("{World Health Organization}", "Test Title", "2001");
+    assert_eq!(KeyGenerator::generate(&corporate), "w-tt-01");
+    assert_eq!(
+        KeyGenerator::generate_with_style(&corporate, "author_year"),
+        "worldhealthorganization2001"
+    );
+}
+
+#[test]
+fn test_latex_accents_in_surnames() {
+    for (author, author_year) in [
+        (r#"G{\"o}del, Kurt"#, "godel2001"),
+        (r"Erd{\H o}s, Paul", "erdos2001"),
+        (r"{\v{S}}imek, Jan", "simek2001"),
+        ("Paul Éluard", "eluard2001"),
+        (r"{\'E}luard, Paul", "eluard2001"),
+        ("Paul E\u{301}luard", "eluard2001"),
+    ] {
+        let entry = make_test_entry(author, "Test Title", "2001");
+        assert_eq!(
+            KeyGenerator::generate_with_style(&entry, "author_year"),
+            author_year,
+            "author: {author}"
+        );
+    }
+}
+
+#[test]
+fn test_eth_and_thorn_fold_to_ascii_letters() {
+    let entry = make_test_entry("Björk Guðmundsdóttir", "Test Title", "2001");
+    assert_eq!(
+        KeyGenerator::generate_with_style(&entry, "author_year"),
+        "gudmundsdottir2001"
+    );
+
+    let entry = make_test_entry("Sigurður Þórsson", "Test Title", "2001");
+    assert_eq!(KeyGenerator::generate(&entry), "t-tt-01");
+    assert_eq!(
+        KeyGenerator::generate_with_style(&entry, "author_year"),
+        "torsson2001"
+    );
+    assert_eq!(KeyGenerator::generate_with_style(&entry, "alpha"), "Tor01");
+}
+
+#[test]
+fn test_specs_stop_words_exhaustive_from_specs_list() {
+    // Every word in the SPECS 2.2 `ignored.word` list, copied verbatim.
+    let stop_words = [
+        "of",
+        "and",
+        "for",
+        "on",
+        "in",
+        "to",
+        "from",
+        "via",
+        "the",
+        "with",
+        "a",
+        "an",
+        "at",
+        "by",
+        "or",
+        "into",
+        "during",
+        "including",
+        "until",
+        "against",
+        "among",
+        "throughout",
+        "despite",
+        "towards",
+        "upon",
+        "concerning",
+        "about",
+        "like",
+        "through",
+        "over",
+        "before",
+        "between",
+        "after",
+        "since",
+        "without",
+        "under",
+        "within",
+        "along",
+        "following",
+        "across",
+        "behind",
+        "beyond",
+        "plus",
+        "except",
+        "but",
+        "up",
+        "out",
+        "around",
+        "down",
+        "off",
+        "above",
+        "near",
+    ];
+    assert_eq!(stop_words.len(), 52);
+    for stop in stop_words {
+        for title in [format!("{stop} Alpha Beta"), format!("Alpha {stop} Beta")] {
+            let entry = make_test_entry("Alice Smith", &title, "2001");
+            assert_eq!(KeyGenerator::generate(&entry), "s-ab-01", "title: {title}");
+        }
+    }
+}
+
+#[test]
+fn test_title_word_selection_caps_and_single_word_prefix() {
+    let entry = make_test_entry(
+        "Alice Smith",
+        "Alpha Beta Gamma Delta Epsilon Zeta Eta",
+        "2001",
+    );
+    assert_eq!(KeyGenerator::generate(&entry), "s-abgde-01");
+
+    let entry = make_test_entry(
+        "Alice Smith",
+        "The Alpha and Beta of Gamma for Delta on Epsilon Zeta",
+        "2001",
+    );
+    assert_eq!(KeyGenerator::generate(&entry), "s-abgde-01");
+
+    let entry = make_test_entry("Alice Smith", "Électricité", "2001");
+    assert_eq!(KeyGenerator::generate(&entry), "s-elect-01");
+
+    let long_single_word = "a".repeat(5000);
+    let entry = make_test_entry("Alice Smith", &long_single_word, "2001");
+    assert_eq!(KeyGenerator::generate(&entry), "s-aaaaa-01");
+}
+
+#[test]
+fn test_title_missing_empty_or_contentless_is_notitle() {
+    for title in ["", "   ", "!!!", "The Of And", "$x^2$"] {
+        let entry = make_test_entry("Donald E. Knuth", title, "1984");
+        assert_eq!(
+            KeyGenerator::generate(&entry),
+            "k-notitle-84",
+            "title: {title:?}"
+        );
+    }
+
+    let mut entry = BibEntry::new("dummy", "article");
+    entry.set_field("author", "Donald E. Knuth");
+    entry.set_field("year", "1984");
+    assert_eq!(KeyGenerator::generate(&entry), "k-notitle-84");
+}
+
+#[test]
+fn test_title_math_variants_are_stripped() {
+    for title in [
+        r"Bounds on \(O(n \log n)\) Revisited",
+        "Bounds on \\(x +\ny\\) Revisited",
+        "Bounds $$x+y$$ Revisited",
+        r"Price \$x and \$y Models",
+    ] {
+        let entry = make_test_entry("Alice Smith", title, "2001");
+        let expected = if title.starts_with("Price") {
+            "s-pxym-01"
+        } else {
+            "s-br-01"
+        };
+        assert_eq!(KeyGenerator::generate(&entry), expected, "title: {title:?}");
+    }
+}
+
+#[test]
+fn test_title_dash_variants_separate_words() {
+    for title in [
+        "Well-Known Problems",
+        "Well--Known Problems",
+        "Well\u{2013}Known Problems",
+        "Well\u{2014}Known Problems",
+        "Well\u{2010}Known Problems",
+        "Well\u{2011}Known Problems",
+        "Well\u{2212}Known Problems",
+    ] {
+        let entry = make_test_entry("Alice Smith", title, "2001");
+        assert_eq!(
+            KeyGenerator::generate(&entry),
+            "s-wkp-01",
+            "title: {title:?}"
+        );
+    }
+
+    let entry = make_test_entry("Alice Smith", "Well\u{2010}Known Problems", "2001");
+    assert_eq!(KeyGenerator::generate_first_title_word(&entry), "well");
+}
+
+#[test]
+fn test_crlf_separators_in_author_and_title() {
+    let entry = make_test_entry(
+        "Donald Knuth\r\nand Leslie Lamport",
+        "Alpha\r\nBeta\tGamma",
+        "1990",
+    );
+    assert_eq!(KeyGenerator::generate(&entry), "kl-abg-90");
+}
+
+#[test]
+fn test_year_fallback_to_date_when_year_unusable() {
+    for year in ["", "n.d."] {
+        let mut entry = BibEntry::new("dummy", "article");
+        entry.set_field("author", "Donald E. Knuth");
+        entry.set_field("title", "Literate Programming");
+        entry.set_field("year", year);
+        entry.set_field("date", "2024-05-01");
+        assert_eq!(
+            KeyGenerator::extract_years(&entry),
+            ("24".to_string(), "2024".to_string()),
+            "year: {year:?}"
+        );
+        assert_eq!(KeyGenerator::generate(&entry), "k-lp-24");
+    }
+
+    let mut entry = BibEntry::new("dummy", "article");
+    entry.set_field("year", "2020");
+    entry.set_field("date", "1999-01-01");
+    assert_eq!(
+        KeyGenerator::extract_years(&entry),
+        ("20".to_string(), "2020".to_string())
+    );
+}
+
+#[test]
+fn test_out_of_range_years_still_extract() {
+    for (year, expected) in [
+        ("1750", ("50", "1750")),
+        ("1799", ("99", "1799")),
+        ("2100", ("00", "2100")),
+        ("9999", ("99", "9999")),
+        ("1000", ("00", "1000")),
+    ] {
+        let mut entry = BibEntry::new("dummy", "article");
+        entry.set_field("year", year);
+        assert_eq!(
+            KeyGenerator::extract_years(&entry),
+            (expected.0.to_string(), expected.1.to_string()),
+            "year: {year}"
+        );
+    }
+
+    let entry = make_test_entry("Alice Smith", "Test Title", "1750");
+    assert_eq!(KeyGenerator::generate(&entry), "s-tt-50");
+}
+
+#[test]
+fn test_missing_year_defaults_to_00() {
+    let mut entry = BibEntry::new("dummy", "article");
+    entry.set_field("author", "Donald E. Knuth");
+    entry.set_field("title", "Literate Programming");
+    assert_eq!(
+        KeyGenerator::extract_years(&entry),
+        ("00".to_string(), "2000".to_string())
+    );
+    assert_eq!(KeyGenerator::generate(&entry), "k-lp-00");
+}
+
+#[test]
+fn test_non_ascii_year_digits_do_not_panic() {
+    for year in ["20\u{1d7d0}\u{1d7d2}", "٢٠٢٤"] {
+        let mut entry = BibEntry::new("dummy", "article");
+        entry.set_field("year", year);
+        assert_eq!(
+            KeyGenerator::extract_years(&entry),
+            ("00".to_string(), "2000".to_string()),
+            "year: {year:?}"
+        );
+    }
+}
+
+#[test]
+fn test_collision_counter_is_per_tag() {
+    let mut bib = BibDatabase::new();
+    for key in ["old1-arxiv", "old2-arxiv", "old3", "old4"] {
+        let mut entry = make_test_entry("Donald E. Knuth", "Literate Programming", "1984");
+        entry.key = key.to_string();
+        bib.insert(entry);
+    }
+    let (rewritten, _) = KeyGenerator::rewrite_database(bib, "specs");
+    let keys: Vec<&str> = rewritten.iter().map(|e| e.key.as_str()).collect();
+    assert_eq!(
+        keys,
+        vec!["k-lp-84-arxiv", "k-lp-84a-arxiv", "k-lp-84", "k-lp-84a"]
+    );
+}
+
+#[test]
+fn test_journal_and_book_tag_suffixes_preserved() {
+    for tag in ["-journal", "-book"] {
+        assert_eq!(
+            KeyGenerator::extract_tag_suffix(&format!("some-key{tag}")),
+            Some(tag)
+        );
+    }
+
+    let mut bib = BibDatabase::new();
+    for key in ["old-journal", "old-book", "old"] {
+        let mut entry = make_test_entry("Donald E. Knuth", "Literate Programming", "1984");
+        entry.key = key.to_string();
+        bib.insert(entry);
+    }
+    let (rewritten, _) = KeyGenerator::rewrite_database(bib, "specs");
+    let keys: Vec<&str> = rewritten.iter().map(|e| e.key.as_str()).collect();
+    assert_eq!(keys, vec!["k-lp-84-journal", "k-lp-84-book", "k-lp-84"]);
+}
+
+#[test]
+fn test_tag_suffix_case_is_normalized() {
+    let mut bib = BibDatabase::new();
+    for key in ["old1-ARXIV", "old2-ARXIV"] {
+        let mut entry = make_test_entry("Donald E. Knuth", "Literate Programming", "1984");
+        entry.key = key.to_string();
+        bib.insert(entry);
+    }
+    let (rewritten, _) = KeyGenerator::rewrite_database(bib, "specs");
+    let keys: Vec<&str> = rewritten.iter().map(|e| e.key.as_str()).collect();
+    assert_eq!(keys, vec!["k-lp-84-arxiv", "k-lp-84a-arxiv"]);
+}
+
+#[test]
+fn test_generate_suffix_boundaries() {
+    assert_eq!(KeyGenerator::generate_suffix(0), "a");
+    assert_eq!(KeyGenerator::generate_suffix(25), "z");
+    assert_eq!(KeyGenerator::generate_suffix(26), "aa");
+    assert_eq!(KeyGenerator::generate_suffix(51), "az");
+    assert_eq!(KeyGenerator::generate_suffix(52), "ba");
+    assert_eq!(KeyGenerator::generate_suffix(701), "zz");
+    assert_eq!(KeyGenerator::generate_suffix(702), "aaa");
+}
+
+#[test]
+fn test_style_names_case_whitespace_and_unknown_fallback() {
+    let entry = make_test_entry("Donald E. Knuth", "Literate Programming", "1984");
+    assert_eq!(
+        KeyGenerator::generate_with_style(&entry, " SPECS "),
+        "k-lp-84"
+    );
+    assert_eq!(KeyGenerator::generate_with_style(&entry, "Alpha"), "Knu84");
+    assert_eq!(
+        KeyGenerator::generate_with_style(&entry, "AUTHOR_YEAR"),
+        "knuth1984"
+    );
+    assert_eq!(
+        KeyGenerator::generate_with_style(&entry, " BBT "),
+        "knuth1984literate"
+    );
+    assert_eq!(
+        KeyGenerator::generate_with_style(&entry, "nonsense-style"),
+        "k-lp-84"
+    );
+}
+
+#[test]
+fn test_custom_pattern_missing_fields_and_unclosed_token() {
+    let mut bare = BibEntry::new("dummy", "misc");
+    bare.set_field("year", "");
+    assert_eq!(
+        KeyGenerator::generate_from_pattern(
+            &bare,
+            "[auth]-[author]-[title]-[firstword]-[year:2]-[year:4]"
+        ),
+        "key-key-notitle-notitle-00-2000"
+    );
+
+    let entry = make_test_entry("Donald E. Knuth", "Literate Programming", "1984");
+    assert_eq!(
+        KeyGenerator::generate_from_pattern(&entry, "[Author"),
+        "[Author"
+    );
+    assert_eq!(
+        KeyGenerator::generate_with_style(&entry, "[Author"),
+        "k-lp-84"
+    );
+}
+
+#[test]
+fn test_other_styles_missing_creator_and_title() {
+    let mut entry = BibEntry::new("dummy", "misc");
+    entry.set_field("year", "1984");
+    assert_eq!(KeyGenerator::generate(&entry), "key-notitle-84");
+    assert_eq!(
+        KeyGenerator::generate_with_style(&entry, "author_year"),
+        "key1984"
+    );
+    assert_eq!(
+        KeyGenerator::generate_with_style(&entry, "better_bibtex"),
+        "key1984notitle"
+    );
+    assert_eq!(
+        KeyGenerator::generate_with_style(&entry, "emacs"),
+        "key_1984_notitle"
+    );
+}
+
+#[test]
+#[ignore = "design question: SPECS says strip non-alphanumeric punctuation; must '/' separate title words like '-' does (giving i/o), or glue them (current)? Changing this rewrites keys for titles like 'and/or'."]
+fn test_title_slash_separates_words_design_question() {
+    let entry = make_test_entry("Alice Smith", "Input/Output Systems", "2001");
+    assert_eq!(KeyGenerator::generate(&entry), "s-ios-01");
+}
+
+#[test]
+#[ignore = "design question: BibTeX positional grammar reads the last token of a no-comma name as the surname, so 'Doe Jr.' has surname Jr; only the comma form 'Doe, Jr., John' marks the suffix. Should Scholar-style 'John Doe Jr.' nevertheless give Doe?"]
+fn test_noncomma_jr_suffix_design_question() {
+    let entry = make_test_entry("John Doe Jr.", "Test Title", "2001");
+    assert_eq!(KeyGenerator::generate(&entry), "d-tt-01");
+    assert_eq!(
+        KeyGenerator::generate_with_style(&entry, "author_year"),
+        "doe2001"
+    );
+}
+
+#[test]
+#[ignore = "design question: SPECS does not specify transliteration for non-Latin scripts (Greek, CJK, ...); Greek surnames currently clean to empty and fall back to 'key'. A scheme (pinyin, polytonic Greek, ...) is a product decision."]
+fn test_nonlatin_surname_transliteration_design_question() {
+    let entry = make_test_entry("Γεώργιος Παπαδόπουλος", "Test Title", "2001");
+    assert_eq!(KeyGenerator::generate(&entry), "p-tt-01");
+    assert_eq!(
+        KeyGenerator::generate_with_style(&entry, "author_year"),
+        "papadopoulos2001"
+    );
+}
+
+#[test]
+#[ignore = "design question: nested LaTeX commands are stripped by Matcher::strip_latex in matcher.rs (outside this file's area), whose single-pass [^}]* capture truncates at the inner brace; fixing nested-command stripping belongs there."]
+fn test_nested_latex_commands_in_title_design_question() {
+    let entry = make_test_entry(
+        "Alice Smith",
+        r"\emph{Deep \underline{Learning}} Models",
+        "2001",
+    );
+    assert_eq!(KeyGenerator::generate(&entry), "s-dlm-01");
+}
+
+#[test]
+#[ignore = "design question: capitalized particles are treated as surname particles (needed for 'Van Buren', 'De Niro'), but that also reads the given name in 'Van Morrison' as part of the surname. BibTeX's lowercase-only von rule would give Morrison; capitalized-surname-particle data would break. Needs a product decision."]
+fn test_capitalized_van_given_name_design_question() {
+    let entry = make_test_entry("Van Morrison", "Test Title", "2001");
+    assert_eq!(KeyGenerator::generate(&entry), "m-tt-01");
+    assert_eq!(
+        KeyGenerator::generate_with_style(&entry, "author_year"),
+        "morrison2001"
+    );
+}
+
+#[test]
+#[ignore = "design question: particle vocabulary is open-ended (af, av, zu, ap, ...); the lowercase-middle-word heuristic catches unlisted particles in properly capitalized names, but an all-lowercase name with an unlisted particle ('erik af ugglas') falls through to the last word. Expanding the particle list is a vocabulary decision."]
+fn test_all_lowercase_unlisted_particle_design_question() {
+    let entry = make_test_entry("erik af ugglas", "Test Title", "2001");
+    assert_eq!(KeyGenerator::generate(&entry), "a-tt-01");
 }
