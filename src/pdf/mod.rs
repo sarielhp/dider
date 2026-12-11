@@ -11,6 +11,7 @@ pub mod refs_ocr_tables;
 pub mod refs_parser;
 pub mod refs_section;
 pub mod refs_segment;
+pub mod refs_venue;
 
 // Re-export primary extractors and parsers
 pub use extractor::{

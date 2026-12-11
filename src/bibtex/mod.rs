@@ -16,6 +16,7 @@ pub mod merger;
 pub mod models;
 pub mod parser;
 pub mod source_cleanup;
+pub(crate) mod source_cleanup_entry;
 pub mod title_case;
 pub mod title_names;
 pub mod unicode_latex;
