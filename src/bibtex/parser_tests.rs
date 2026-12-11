@@ -312,6 +312,92 @@ fn test_braced_macro_keeps_its_padding() {
 }
 
 #[test]
+fn test_padded_macro_redefinitions_are_kept_and_written_verbatim() {
+    // Padding is significant: macros are concatenated, so `{Proc. }` and
+    // `{Proc.}` are different definitions (BibTeX uses the last one) and
+    // both must survive, byte-for-byte, in the formatted output. Likewise
+    // `{ Foo }` and `"Foo"` differ.
+    let bib_content = "\
+@string{SOCG = {Proc. Annu. Sympos. Comput. Geom. }}\n\
+@string{SOCG = {Proc. Annu. Sympos. Comput. Geom.}}\n\
+@string{X = { Foo }}\n\
+@string{X = \"Foo\"}\n\
+@string{pre = {Proc. }}\n\
+@string{pre = {Proc.} # SOCG}\n\
+@string{DCG = {A}}\n\
+@string{DCG = {B}}\n";
+    for db in [
+        NomAdapter::parse(bib_content).unwrap(),
+        BiblatexAdapter::parse(bib_content).unwrap(),
+    ] {
+        assert_eq!(
+            db.macros,
+            vec![
+                (
+                    "SOCG".to_string(),
+                    "Proc. Annu. Sympos. Comput. Geom. ".to_string()
+                ),
+                (
+                    "SOCG".to_string(),
+                    "Proc. Annu. Sympos. Comput. Geom.".to_string()
+                ),
+                ("X".to_string(), " Foo ".to_string()),
+                ("X".to_string(), "Foo".to_string()),
+                ("pre".to_string(), "Proc. ".to_string()),
+                ("pre".to_string(), "{Proc.} # SOCG".to_string()),
+                ("DCG".to_string(), "A".to_string()),
+                ("DCG".to_string(), "B".to_string()),
+            ]
+        );
+        let mut parts = Vec::new();
+        crate::formatter::format_macros(&db.macros, &mut parts);
+        assert_eq!(
+            parts,
+            [
+                "@string{SOCG = {Proc. Annu. Sympos. Comput. Geom. }}",
+                "@string{SOCG = {Proc. Annu. Sympos. Comput. Geom.}}",
+                "@string{X = { Foo }}",
+                "@string{X = {Foo}}",
+                "@string{pre = {Proc. }}",
+                "@string{pre = {Proc.} # SOCG}",
+                "@string{DCG = {A}}",
+                "@string{DCG = {B}}",
+            ]
+        );
+    }
+}
+
+#[test]
+fn test_formatted_output_keeps_both_padded_pre_definitions_in_order() {
+    // The second definition is the effective one in BibTeX; dropping either
+    // (e.g. because they differ only in padding) changes `pre # SOCG` from
+    // "Proc. SOCG" to "Proc.SOCG" or vice versa.
+    let bib_content =
+        "@string{pre = {Proc. }} @string{pre = {Proc.}} @misc{k, booktitle = pre # SOCG}";
+    for db in [
+        NomAdapter::parse(bib_content).unwrap(),
+        BiblatexAdapter::parse(bib_content).unwrap(),
+    ] {
+        assert_eq!(
+            db.macros,
+            vec![
+                ("pre".to_string(), "Proc. ".to_string()),
+                ("pre".to_string(), "Proc.".to_string()),
+            ]
+        );
+        let formatted = crate::formatter::format_bibliography(&db);
+        let string_lines: Vec<&str> = formatted
+            .lines()
+            .filter(|line| line.starts_with("@string{pre ="))
+            .collect();
+        assert_eq!(
+            string_lines,
+            vec!["@string{pre = {Proc. }}", "@string{pre = {Proc.}}"]
+        );
+    }
+}
+
+#[test]
 fn test_nom_adapter_single_pass_metadata_and_abbreviations() {
     let bib_with_macros = r#"
 @string{acm = "ACM Press"}

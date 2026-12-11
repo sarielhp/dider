@@ -698,6 +698,37 @@ mod tests {
     }
 
     #[test]
+    fn padded_macro_expansion_still_reads_its_edition() {
+        // The edition check expands venue macros and reads digit runs,
+        // so trailing padding in the definition changes nothing.
+        let paper = |key: &str, booktitle: &str| {
+            entry(
+                key,
+                "inproceedings",
+                &[
+                    ("title", "Exact Algorithms for Shells"),
+                    ("author", "P. Agarwal and B. Aronov"),
+                    ("booktitle", booktitle),
+                ],
+            )
+        };
+        let mut db = db_of(vec![
+            paper("old", "SODA_1999"),
+            paper("new", "SODA_2000"),
+            paper("spelled", "{Proc. 11th ACM-SIAM Sympos. Discrete Algs.}"),
+        ]);
+        db.macros.push((
+            "SODA_2000".into(),
+            "Proc. 11th ACM-SIAM Sympos. Discrete Algs. 2000 ".into(),
+        ));
+        let report = remove_duplicates(&mut db);
+        assert_eq!(keys(&db), vec!["old", "new"], "{report:?}");
+        assert_eq!(report.suspected[0].conflicts, vec!["venue edition"]);
+        assert_eq!(report.removed[0].removed, "spelled");
+        assert_eq!(report.removed[0].kept, "new");
+    }
+
+    #[test]
     fn doi_records_can_veto_a_merge() {
         let paper = |key: &str, title: &str| {
             entry(

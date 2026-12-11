@@ -547,6 +547,52 @@ mod tests {
     }
 
     #[test]
+    fn test_padded_macro_redefinition_is_reported_as_conflicting() {
+        // Padding is significant (macros are concatenated and BibTeX uses
+        // the last definition), so these are real conflicts.
+        let mut db = BibDatabase::new();
+        // Parser-stored padded forms, plus braced/quoted manual forms.
+        db.macros
+            .push(("SOCG".into(), "Proc. Annu. Sympos. Comput. Geom. ".into()));
+        db.macros
+            .push(("socg".into(), "{Proc. Annu. Sympos. Comput. Geom.}".into()));
+        db.macros.push(("X".into(), " Foo ".into()));
+        db.macros.push(("X".into(), "\"Foo\"".into()));
+        // Delimiter-only differences still canonicalize and are no conflict.
+        db.macros
+            .push(("DCG".into(), "{Discrete Comput. Geom.}".into()));
+        db.macros
+            .push(("DCG".into(), "\"Discrete Comput. Geom.\"".into()));
+        let mut entry = BibEntry::new("k", "article");
+        entry.set_field("author", "A");
+        entry.set_field("title", "T");
+        entry.set_field("journal", "Some Journal");
+        entry.set_field("year", "2000");
+        db.insert(entry);
+
+        let result = Linter::lint(&db, None);
+        for name in ["SOCG", "X"] {
+            assert!(
+                result.warnings.iter().any(|w| {
+                    w.contains(&format!(
+                        "@string '{name}' is defined more than once with different values"
+                    ))
+                }),
+                "{:?}",
+                result.warnings
+            );
+        }
+        assert!(
+            !result
+                .warnings
+                .iter()
+                .any(|w| w.contains("@string 'DCG' is defined more than once")),
+            "{:?}",
+            result.warnings
+        );
+    }
+
+    #[test]
     fn test_cleanup_findings_match_what_fix_would_do() {
         let mut db = BibDatabase::new();
         db.macros.push(("SOCG91".into(), "\"7th \" # SOCG".into()));

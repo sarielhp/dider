@@ -351,6 +351,78 @@ mod tests {
     }
 
     #[test]
+    fn test_fix_padded_shortcut_heals_and_padded_redefinitions_conflict() {
+        let _mutex = crate::config::TEST_ENV_MUTEX.blocking_lock();
+        let temp_dir = tempfile::tempdir().unwrap();
+        let shortcuts_path = temp_dir.path().join("shortcuts.bib");
+        std::fs::write(
+            &shortcuts_path,
+            "@string{IPL = {Inform. Process. Lett. }}\n",
+        )
+        .unwrap();
+        let config_toml = format!("shortcuts_bib = \"{}\"\n", shortcuts_path.display());
+        std::fs::write(temp_dir.path().join("config.toml"), config_toml).unwrap();
+        let _guard = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", temp_dir.path());
+
+        let bib = "@string{SOCG = {Proc. Annu. Sympos. Comput. Geom. }}\n\
+                   @string{SOCG = \"Proc. Annu. Sympos. Comput. Geom.\"}\n\
+                   @string{X = { Foo }}\n\
+                   @string{X = \"Foo\"}\n\
+                   @article{k, author = {A}, title = {T}, journal = IPL,\n\
+                   booktitle = SOCG, year = 2000}\n";
+        let (mut db, mut report) = fix_and_parse(bib, false).unwrap();
+        assert!(report.macros_resolved.contains(&"IPL".to_string()));
+        // The healed definition keeps the shortcuts file's padding.
+        assert!(
+            db.macros
+                .iter()
+                .any(|(k, v)| k == "IPL" && v == "Inform. Process. Lett. "),
+            "{:?}",
+            db.macros
+        );
+        // Padding is significant (macros are concatenated and BibTeX uses
+        // the last definition), so both padded redefinitions survive parsing.
+        assert_eq!(
+            db.macros
+                .iter()
+                .filter(|(k, _)| k == "SOCG")
+                .cloned()
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    "SOCG".to_string(),
+                    "Proc. Annu. Sympos. Comput. Geom. ".to_string()
+                ),
+                (
+                    "SOCG".to_string(),
+                    "Proc. Annu. Sympos. Comput. Geom.".to_string()
+                ),
+            ],
+            "{:?}",
+            db.macros
+        );
+        assert_eq!(
+            db.macros
+                .iter()
+                .filter(|(k, _)| k == "X")
+                .cloned()
+                .collect::<Vec<_>>(),
+            vec![
+                ("X".to_string(), " Foo ".to_string()),
+                ("X".to_string(), "Foo".to_string()),
+            ],
+            "{:?}",
+            db.macros
+        );
+        // ...and whole-file cleanup reports them as conflicting.
+        clean_database(&mut db, &mut report, None);
+        assert_eq!(
+            report.notes.conflicting_macros,
+            vec!["SOCG".to_string(), "X".to_string()]
+        );
+    }
+
+    #[test]
     fn test_fix_args_no_visible_check_alias() {
         use clap::CommandFactory;
 

@@ -195,6 +195,26 @@ fn export_keeps_padding_of_concatenated_macros() {
 }
 
 #[test]
+fn export_trims_padding_at_the_whole_venue_value() {
+    // Lookup is by macro name; a padded definition's text is kept for
+    // concatenations (see the test above) but the exported field as a
+    // whole is trimmed, whether the definition is local or a shortcut.
+    let src = "@string{SOCG = {Proc. Annu. Sympos. Comput. Geom. }}\n\
+               @article{local, title = {T}, journal = SOCG, year = 2000}\n\
+               @article{ext, title = {T}, journal = EXT, year = 2000}";
+    let db = Engine::Nom.parse(src).unwrap();
+    let mut shortcuts = ShortcutRegistry::default();
+    shortcuts.parse_content("@string{EXT = {External Venue }}");
+    let ctx = ExportContext::new(&db, &shortcuts, false);
+    let works: Vec<Work> = db.iter().map(|e| entry_to_work(e, &ctx)).collect();
+    assert_eq!(
+        works[0].get(CONTAINER),
+        Some("Proc. Annu. Sympos. Comput. Geom.")
+    );
+    assert_eq!(works[1].get(CONTAINER), Some("External Venue"));
+}
+
+#[test]
 fn export_keeps_howpublished_and_arxiv_eprints() {
     let src = "@misc{arx, author = {Doe, Jane}, title = {T}, year = 2020,\n\
                howpublished = {arXiv preprint arXiv:2001.00001},\n\

@@ -835,6 +835,50 @@ mod tests {
     }
 
     #[test]
+    fn test_merger_padded_macro_names_dedup_by_name_and_keep_text() {
+        // Header merging is by name only: a padded target definition
+        // suppresses the unpadded source one (and vice versa), while a
+        // new name's padded value is carried over verbatim.
+        let mut target_bib = BibDatabase::new();
+        target_bib.macros.push((
+            "SOCG".to_string(),
+            "Proc. Annu. Sympos. Comput. Geom. ".to_string(),
+        ));
+        target_bib
+            .macros
+            .push(("X".to_string(), " Foo ".to_string()));
+
+        let mut source_bib = BibDatabase::new();
+        source_bib.macros.push((
+            "socg".to_string(),
+            "Proc. Annu. Sympos. Comput. Geom.".to_string(),
+        ));
+        source_bib.macros.push(("x".to_string(), "Foo".to_string()));
+        source_bib.macros.push((
+            "NEW".to_string(),
+            "{Proc. Annu. Sympos. Comput. Geom. }".to_string(),
+        ));
+
+        Merger::merge_headers(&source_bib, &mut target_bib);
+        assert_eq!(
+            target_bib.macros,
+            vec![
+                (
+                    "SOCG".to_string(),
+                    "Proc. Annu. Sympos. Comput. Geom. ".to_string()
+                ),
+                ("X".to_string(), " Foo ".to_string()),
+                (
+                    "NEW".to_string(),
+                    "{Proc. Annu. Sympos. Comput. Geom. }".to_string()
+                ),
+            ]
+        );
+        Merger::merge_headers(&source_bib, &mut target_bib);
+        assert_eq!(target_bib.macros.len(), 3, "second merge is a no-op");
+    }
+
+    #[test]
     fn test_merger_fills_existing_entry_from_verified_imported_entry() {
         let mut target_bib = BibDatabase::new();
         let mut target_entry = BibEntry::new("rabin1976", "misc");

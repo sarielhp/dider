@@ -588,6 +588,39 @@ mod tests {
     }
 
     #[test]
+    fn test_resolve_macro_field_ignores_venue_padding() {
+        // Shortcut definitions may be padded, and venue literals may be
+        // padded inside their delimiters; canonicalization trims both.
+        let mut shortcuts = crate::shortcut_registry::ShortcutRegistry::default();
+        shortcuts.parse_content("@string{SOCG = {Proc. Annu. Sympos. Comput. Geom. }}");
+        let macros = vec![("LOCAL".to_string(), "Local Venue ".to_string())];
+        assert_eq!(
+            resolve_macro_field(
+                "journal",
+                "{ Proc. Annu. Sympos. Comput. Geom. }",
+                &macros,
+                &shortcuts
+            )
+            .as_deref(),
+            Some("SOCG")
+        );
+        assert_eq!(
+            resolve_macro_field(
+                "journal",
+                " Proc. Annu. Sympos. Comput. Geom. ",
+                &macros,
+                &shortcuts
+            )
+            .as_deref(),
+            Some("SOCG")
+        );
+        assert_eq!(
+            resolve_macro_field("publisher", "{ local }", &macros, &shortcuts).as_deref(),
+            Some("LOCAL")
+        );
+    }
+
+    #[test]
     fn test_format_bibliography_macros_and_preamble_and_comments() {
         let mut db = BibDatabase::new();
         db.macros

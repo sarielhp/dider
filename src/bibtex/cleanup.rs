@@ -485,6 +485,40 @@ mod tests {
     }
 
     #[test]
+    fn macro_padding_is_a_conflict() {
+        // Padding is part of a macro's value: macros are concatenated, so
+        // `{Proc. }` and `{Proc.}` differ, and BibTeX would use the last
+        // definition. Stored forms as the parser produces them (bare padded
+        // text), plus fully braced/quoted manual forms.
+        let mut db = BibDatabase::new();
+        for (k, v) in [
+            ("SOCG", "Proc. Annu. Sympos. Comput. Geom. "),
+            ("socg", "Proc. Annu. Sympos. Comput. Geom."),
+            ("X", " Foo "),
+            ("X", "\"Foo\""),
+            ("Y", "{ Foo }"),
+            ("Y", "Foo"),
+            // A delimiter-only difference still canonicalizes (via
+            // `macro_value_literal`) and is not a conflict.
+            ("DCG", "{Discrete Comput. Geom.}"),
+            ("DCG", "\"Discrete Comput. Geom.\""),
+        ] {
+            db.macros.push((k.to_string(), v.to_string()));
+        }
+        assert_eq!(conflicting_macros(&db), vec!["SOCG", "X", "Y"]);
+
+        // Padding inside a concatenation piece is likewise significant.
+        let mut concat = BibDatabase::new();
+        concat
+            .macros
+            .push(("prex".into(), "{Proc. } # SOCG".into()));
+        concat.macros.push(("prex".into(), "{Proc.} # SOCG".into()));
+        assert_eq!(conflicting_macros(&concat), vec!["prex"]);
+        concat.macros[1] = ("prex".into(), "{Proc. } # SOCG".into());
+        assert!(conflicting_macros(&concat).is_empty());
+    }
+
+    #[test]
     fn crossref_targets_move_after_their_referrers() {
         let mut db = BibDatabase::new();
         db.insert(BibEntry::new("proc", "proceedings"));

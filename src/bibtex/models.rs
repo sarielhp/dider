@@ -514,6 +514,56 @@ mod tests {
     }
 
     #[test]
+    fn test_padded_macro_values_resolve_by_name_and_keep_their_text() {
+        // Healing is name-based: a padded stored value is preserved
+        // verbatim, and an already-defined name is never re-added.
+        let mut shortcuts = crate::shortcut_registry::ShortcutRegistry::default();
+        shortcuts.parse_content(
+            "@string{SOCG = {Proc. Annu. Sympos. Comput. Geom. }}\n\
+             @string{IPL = {Inform. Process. Lett. }}\n",
+        );
+        let mut db = BibDatabase::new();
+        db.macros.push((
+            "socg".to_string(),
+            "Proc. Annu. Sympos. Comput. Geom. ".to_string(),
+        ));
+        let mut entry = BibEntry::new("k", "article");
+        entry.set_macro_field("booktitle", "SOCG");
+        entry.set_macro_field("journal", "IPL");
+        db.insert(entry);
+
+        let resolved = db.resolve_macros_from_shortcuts(&shortcuts, None);
+        assert_eq!(resolved, vec!["IPL"]);
+        assert_eq!(db.macros.len(), 2, "{:?}", db.macros);
+        assert_eq!(db.macros[1].1, "Inform. Process. Lett. ");
+        assert!(db.undefined_macros(None).is_empty());
+
+        // The main-bib fallback likewise matches by name only.
+        let mut fallback = BibDatabase::new();
+        fallback
+            .macros
+            .push(("CACM".to_string(), "Commun. ACM ".to_string()));
+        let mut db2 = BibDatabase::new();
+        let mut e2 = BibEntry::new("k2", "article");
+        e2.set_macro_field("journal", "CACM");
+        db2.insert(e2);
+        let resolved = db2.resolve_macros_from_shortcuts(&shortcuts, Some(&fallback));
+        assert_eq!(resolved, vec!["CACM"]);
+        assert_eq!(db2.macros, fallback.macros);
+
+        // Required-macro selection is by name; padded candidates pass
+        // through unchanged.
+        let candidates = vec![
+            (
+                "SOCG".to_string(),
+                "Proc. Annu. Sympos. Comput. Geom. ".to_string(),
+            ),
+            ("UNUSED".to_string(), "Nobody uses this".to_string()),
+        ];
+        assert_eq!(db.required_macros(&candidates), candidates[..1]);
+    }
+
+    #[test]
     fn test_resolve_macros_pulls_dependencies_of_resolved_macros() {
         let mut shortcuts = crate::shortcut_registry::ShortcutRegistry::default();
         shortcuts.parse_content(

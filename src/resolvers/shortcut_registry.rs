@@ -233,6 +233,41 @@ mod tests {
     }
 
     #[test]
+    fn test_padded_braced_shortcut_matches_unpadded_venue() {
+        let mut registry = ShortcutRegistry::default();
+        registry.parse_content(
+            "@string{SOCG = {Proc. Annu. Sympos. Comput. Geom. }}\n@string{X = { Foo }}\n",
+        );
+        // Written text keeps its padding...
+        assert_eq!(
+            registry.registry.get("SOCG").map(String::as_str),
+            Some("Proc. Annu. Sympos. Comput. Geom. ")
+        );
+        assert_eq!(
+            registry.registry.get("X").map(String::as_str),
+            Some(" Foo ")
+        );
+        // ...but venue matching ignores padding and delimiters.
+        assert_eq!(
+            registry
+                .find_key_for("Proc. Annu. Sympos. Comput. Geom.")
+                .as_deref(),
+            Some("SOCG")
+        );
+        assert_eq!(registry.find_key_for("Foo").as_deref(), Some("X"));
+        assert_eq!(
+            registry
+                .normalize_venue_field("{Proc. Annu. Sympos. Comput. Geom. }")
+                .as_deref(),
+            Some("SOCG")
+        );
+        assert_eq!(
+            registry.normalize_venue_field(" Foo ").as_deref(),
+            Some("X")
+        );
+    }
+
+    #[test]
     fn test_normalize_venue_field() {
         let mut registry = ShortcutRegistry::default();
         let content = r#"

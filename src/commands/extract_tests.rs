@@ -55,6 +55,33 @@ fn test_extract_keeps_every_redefinition_of_a_required_macro() {
     assert_eq!(combined.macros.len(), 3, "{:?}", combined.macros);
 }
 
+#[test]
+fn test_extract_target_padded_definition_wins_by_name() {
+    // Whether the target's definition is padded and the source's is not
+    // (or vice versa) does not matter: the target already defines the
+    // name, so it is kept verbatim and nothing is appended.
+    let source = crate::parser::parse_bib(
+        "@string{SOCG = {Proc. Annu. Sympos. Comput. Geom.}}\n\
+         @inproceedings{k, author = {X}, title = {T}, booktitle = SOCG, year = {2000}}\n",
+    )
+    .unwrap();
+    let mut target = BibDatabase::new();
+    target.macros.push((
+        "socg".to_string(),
+        "Proc. Annu. Sympos. Comput. Geom. ".to_string(),
+    ));
+    assert_eq!(sync_keys_to_db(&["k".into()], &source, &mut target), 1);
+    assert_eq!(
+        target.macros,
+        vec![(
+            "socg".to_string(),
+            "Proc. Annu. Sympos. Comput. Geom. ".to_string()
+        )]
+    );
+    assert_eq!(sync_keys_to_db(&["k".into()], &source, &mut target), 0);
+    assert_eq!(target.macros.len(), 1, "re-extracting adds nothing");
+}
+
 #[tokio::test]
 async fn test_extract_and_prune_preserve_transitive_parents() {
     let _guard = TEST_MUTEX.lock().await;
