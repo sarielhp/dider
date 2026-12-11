@@ -93,6 +93,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_doi_cache_coalescing_and_reuse() {
+        // Misses go through the global policy/cache (fetch_doi_with_client).
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
         let cache = DoiCache::new();
         let client = Client::new();
 
@@ -119,6 +121,7 @@ mod tests {
 
     #[tokio::test]
     async fn test_doi_cache_eviction_on_transient_error() {
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
         let cache = DoiCache::new();
         // Client configured with immediate 1ms timeout so fetch_doi_with_client fails immediately
         let failing_client = Client::builder()

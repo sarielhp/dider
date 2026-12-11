@@ -362,6 +362,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_fetch_doi_rejects_malformed_traversal_doi() {
+        // `fetch_doi_with_client` reads the global policy and cache.
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
         let client = Fetcher::build_resilient_client().unwrap();
         let result = Fetcher::fetch_doi_with_client(&client, "../../../evil/path").await;
         assert!(result.is_err());
@@ -444,12 +446,10 @@ mod tests {
     #[tokio::test]
     async fn test_fetch_doi_with_client_honours_global_offline_flag() {
         let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
-        let previous = crate::transport::current_policy().offline;
-        crate::transport::set_global_offline(true);
+        let _policy_guard = crate::transport::TestGlobalPolicyGuard::set_offline(true);
         let res =
             Fetcher::fetch_doi_with_client(&unroutable_client(), "10.1000/dider-offline-probe")
                 .await;
-        crate::transport::set_global_offline(previous);
         match res {
             Ok(None) | Err(_) => {}
             Ok(Some(_)) => panic!("offline mode must never resolve a DOI from the network"),

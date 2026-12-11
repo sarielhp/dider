@@ -178,7 +178,7 @@ async fn test_extract_scanned_pdf_ocr_caching() {
         .set_ocr(&cache_key, 1, cached_text)
         .unwrap();
 
-    crate::transport::set_global_no_cache(false);
+    let _policy_guard = crate::transport::TestGlobalPolicyGuard::set_no_cache(false);
 
     let res = extract_scanned_pdf(&pdf_file, true).await.unwrap();
     assert_eq!(res.text, cached_text);
@@ -190,8 +190,6 @@ async fn test_extract_scanned_pdf_ocr_caching() {
     crate::transport::set_global_no_cache(true);
     let res_bypass = extract_scanned_pdf(&pdf_file, true).await;
     assert!(res_bypass.is_err());
-
-    crate::transport::set_global_no_cache(!crate::config::Config::load().enable_cache);
 }
 
 #[tokio::test]
@@ -223,7 +221,7 @@ async fn test_ocr_cache_isolation_ai_vs_local() {
         .set_ocr(&key_ai, 1, &ai_json)
         .unwrap();
 
-    crate::transport::set_global_no_cache(false);
+    let _policy_guard = crate::transport::TestGlobalPolicyGuard::set_no_cache(false);
 
     let res_offline = extract_scanned_pdf(&pdf_file, true).await.unwrap();
     assert_eq!(res_offline.text, local_text);
@@ -232,8 +230,6 @@ async fn test_ocr_cache_isolation_ai_vs_local() {
     let res_ai = extract_scanned_pdf(&pdf_file, false).await.unwrap();
     assert_eq!(res_ai.ai_metadata, Some(ai_meta));
     assert!(res_ai.text.contains("AI Enhanced Paper Title"));
-
-    crate::transport::set_global_no_cache(!crate::config::Config::load().enable_cache);
 }
 
 #[tokio::test]

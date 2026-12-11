@@ -386,6 +386,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_fix_default_is_preview_and_in_place_writes_backup() {
+        // `run` loads the shortcuts registry and configured main bib.
+        let _mutex = crate::config::TEST_ENV_MUTEX.lock().await;
         let temp_dir = tempfile::tempdir().unwrap();
         let bib = temp_dir.path().join("legacy.bib");
         let original = "@article(k2000,\n  author = {A},\n  title = {T},\n  year = {2000},\n  pages = {1-5}\n)\n";

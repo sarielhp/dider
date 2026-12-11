@@ -323,6 +323,8 @@ fn reaudit(previous: &[AuditedItem], mut db: BibDatabase) -> String {
 
 #[test]
 fn test_update_annotations_are_idempotent_under_both_parsers() {
+    // `fix_and_parse` loads shortcuts/main bib from the global config.
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let items = flagged_items();
     let mut db = BibDatabase::new();
     db.comments.push("% My bibliography".to_string());
@@ -363,6 +365,7 @@ fn test_update_annotations_are_idempotent_under_both_parsers() {
 
 #[test]
 fn test_recorded_field_survives_reparse() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let items = flagged_items();
     let mut db = BibDatabase::new();
     let out =
@@ -403,6 +406,7 @@ async fn carried_reaudit(previous: &[AuditedItem], mut db: BibDatabase) -> Strin
 
 #[tokio::test]
 async fn test_carried_notices_are_idempotent_under_both_parsers() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let items = flagged_items();
     let mut db = BibDatabase::new();
     let first =

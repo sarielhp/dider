@@ -246,7 +246,7 @@ async fn test_extract_tail_ocr_fallback_caching() {
         .set_ocr(&cache_key, 2, cached_text)
         .unwrap();
 
-    crate::transport::set_global_no_cache(false);
+    let _policy_guard = crate::transport::TestGlobalPolicyGuard::set_no_cache(false);
 
     let res = extract_tail_ocr_fallback(&pdf_file, true).await.unwrap();
     assert_eq!(res, cached_text);
@@ -254,8 +254,6 @@ async fn test_extract_tail_ocr_fallback_caching() {
     crate::transport::set_global_no_cache(true);
     let res_bypass = extract_tail_ocr_fallback(&pdf_file, true).await;
     assert!(res_bypass.is_err());
-
-    crate::transport::set_global_no_cache(!crate::config::Config::load().enable_cache);
 }
 
 #[tokio::test]
@@ -279,7 +277,7 @@ async fn test_scoped_ocr_cache_keys_page1_and_tail_refs_independence() {
         .set_ocr(&tail_key, 2, tail_refs_text)
         .unwrap();
 
-    crate::transport::set_global_no_cache(false);
+    let _policy_guard = crate::transport::TestGlobalPolicyGuard::set_no_cache(false);
 
     let res_page1 = crate::pdf_extractor::extract_scanned_pdf(&pdf_file, true)
         .await
@@ -289,8 +287,6 @@ async fn test_scoped_ocr_cache_keys_page1_and_tail_refs_independence() {
     assert_eq!(res_page1.text, page1_text);
     assert_eq!(res_tail, tail_refs_text);
     assert_ne!(res_page1.text, res_tail);
-
-    crate::transport::set_global_no_cache(!crate::config::Config::load().enable_cache);
 }
 
 #[test]

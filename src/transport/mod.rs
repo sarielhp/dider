@@ -509,6 +509,36 @@ pub fn set_global_offline(offline: bool) {
     lock.offline = offline;
 }
 
+/// Test-only RAII guard for the global request policy: snapshots the
+/// current policy, applies one change, and restores the snapshot on
+/// drop (including on panic). Hold `TEST_ENV_MUTEX` alongside it.
+#[cfg(test)]
+pub struct TestGlobalPolicyGuard {
+    previous: RequestPolicy,
+}
+
+#[cfg(test)]
+impl TestGlobalPolicyGuard {
+    pub fn set_no_cache(no_cache: bool) -> Self {
+        let previous = current_policy();
+        set_global_no_cache(no_cache);
+        Self { previous }
+    }
+
+    pub fn set_offline(offline: bool) -> Self {
+        let previous = current_policy();
+        set_global_offline(offline);
+        Self { previous }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestGlobalPolicyGuard {
+    fn drop(&mut self) {
+        set_global_policy(self.previous);
+    }
+}
+
 pub async fn cached_get(
     client: &Client,
     url: &str,

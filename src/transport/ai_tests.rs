@@ -574,7 +574,7 @@ async fn test_post_gemini_request_resolves_from_cache() {
     let cached_bytes = serde_json::to_vec(&cached_json).unwrap();
 
     // Inject into global cache and enable caching for test
-    crate::transport::set_global_no_cache(false);
+    let _policy_guard = crate::transport::TestGlobalPolicyGuard::set_no_cache(false);
     crate::http_cache::global_cache()
         .set(&cache_key, "gemini", 200, &cached_bytes)
         .unwrap();
@@ -586,7 +586,6 @@ async fn test_post_gemini_request_resolves_from_cache() {
         .unwrap();
 
     let res = post_gemini_request(&client, ep, "fake_key", &body).await;
-    crate::transport::set_global_no_cache(!crate::config::Config::load().enable_cache);
     assert!(res.is_some());
     let res_val = res.unwrap();
     assert_eq!(

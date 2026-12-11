@@ -138,6 +138,9 @@ mod tests {
 
     #[test]
     fn test_init_local_config_auto_discovery_and_scaffold() {
+        // `init_local_config_in_dir` compares against `Config::config_dir()`,
+        // which reads `DIDER_CONFIG_DIR`.
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
 
@@ -192,6 +195,7 @@ mod tests {
 
     #[test]
     fn test_init_local_config_multiple_bib_files_prompts_user() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path();
 

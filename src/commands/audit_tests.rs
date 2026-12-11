@@ -460,6 +460,8 @@ fn partition_twice_fixture() -> (Vec<AuditedItem>, ShortcutRegistry) {
 
 #[test]
 fn test_partition_is_idempotent_and_preserves_user_comments() {
+    // `fix_and_parse` loads shortcuts/main bib from the global config.
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let (items, shortcuts) = partition_twice_fixture();
     let mut db = BibDatabase::new();
     db.comments.push("% My personal bibliography".to_string());
@@ -510,6 +512,7 @@ const USER_COMMENTS_LIKE_AUDIT_OUTPUT: [&str; 7] = [
 
 #[test]
 fn test_audit_keeps_user_comments_resembling_generated_lines() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let (items, shortcuts) = partition_twice_fixture();
     let mut db = BibDatabase::new();
     for c in USER_COMMENTS_LIKE_AUDIT_OUTPUT {

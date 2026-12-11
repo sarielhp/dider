@@ -112,6 +112,8 @@ fn test_json_and_toml_serialization() {
 
 #[test]
 fn test_config_file_and_exists() {
+    // Reads `DIDER_CONFIG_DIR` and the nocfg flag: serialize with writers.
+    let _guard = TEST_ENV_MUTEX.blocking_lock();
     let config_file = Config::config_file();
     assert_eq!(Config::exists(), config_file.exists());
 }
@@ -269,6 +271,8 @@ gemini_model = "gemini-test-model"
 
 #[test]
 fn test_set_local_config() {
+    // `set_local` rejects while nocfg is active: serialize with writers.
+    let _guard = TEST_ENV_MUTEX.blocking_lock();
     let temp = tempfile::tempdir().unwrap();
     let project = temp.path();
 
@@ -306,6 +310,7 @@ fn test_canonical_config_key_accepts_documented_spellings_only() {
 
 #[test]
 fn test_set_local_rejects_unknown_keys_and_types_known_aliases() {
+    let _guard = TEST_ENV_MUTEX.blocking_lock();
     let temp_dir = tempfile::tempdir().unwrap();
     let err = Config::set_local("bogus", "1", temp_dir.path()).unwrap_err();
     assert!(format!("{err:#}").contains("Unknown configuration key"));
@@ -322,6 +327,7 @@ fn test_set_local_rejects_unknown_keys_and_types_known_aliases() {
 
 #[test]
 fn test_set_local_validates_gemini_model_like_global_set() {
+    let _guard = TEST_ENV_MUTEX.blocking_lock();
     let temp_dir = tempfile::tempdir().unwrap();
     for bad in ["", "a/b", "m?key=x", "../x y"] {
         let err = Config::set_local("gemini_model", bad, temp_dir.path()).unwrap_err();
@@ -335,6 +341,7 @@ fn test_set_local_validates_gemini_model_like_global_set() {
 
 #[test]
 fn test_set_local_expands_tilde_and_keeps_relative_paths() {
+    let _guard = TEST_ENV_MUTEX.blocking_lock();
     let temp_dir = tempfile::tempdir().unwrap();
     let saved = Config::set_local("main", "~/x.bib", temp_dir.path()).unwrap();
     let local = Config::load_local_config(&saved).unwrap();

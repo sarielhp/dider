@@ -8,6 +8,8 @@ fn online() -> RequestPolicy {
 
 #[test]
 fn test_request_policy_defaults_and_helpers() {
+    // `default()` reads the nocfg flag and the loaded config.
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let def = RequestPolicy::default();
     assert!(!def.offline);
     assert!(def.allow_ai);
@@ -117,6 +119,8 @@ fn test_request_policy_cache_methods() {
 
 #[test]
 fn test_request_policy_default_follows_config() {
+    // Both reads must observe the same config snapshot.
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let policy = RequestPolicy::default();
     let config = crate::config::Config::load();
     assert_eq!(policy.no_cache, !config.enable_cache);
@@ -212,6 +216,9 @@ async fn test_cached_get_offline_policy_returns_cached_or_none() {
 
 #[tokio::test]
 async fn test_cached_get_fails_when_circuit_breaker_open() {
+    // Trips the process-global Dblp breaker: serialize with other
+    // global-policy/breaker tests.
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let cache = crate::http_cache::HttpCache::in_memory().unwrap();
     let client = Client::new();
     global_registry().reset(Upstream::Dblp);
@@ -230,15 +237,18 @@ async fn test_cached_get_fails_when_circuit_breaker_open() {
         Some(online()),
     )
     .await;
+    // Restore the shared breaker before asserting, so a failure here
+    // cannot leave it tripped for other tests.
+    global_registry().reset(Upstream::Dblp);
 
     assert!(res.is_err());
     let err_msg = res.unwrap_err().to_string();
     assert!(err_msg.contains("circuit breaker is open"));
-    global_registry().reset(Upstream::Dblp);
 }
 
 #[tokio::test]
 async fn test_cached_get_propagates_http_server_error() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let cache = crate::http_cache::HttpCache::in_memory().unwrap();
@@ -273,6 +283,7 @@ async fn test_cached_get_propagates_http_server_error() {
 
 #[tokio::test]
 async fn test_cached_get_404_returns_ok_none() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let cache = crate::http_cache::HttpCache::in_memory().unwrap();
@@ -305,6 +316,7 @@ async fn test_cached_get_404_returns_ok_none() {
 
 #[tokio::test]
 async fn test_cached_get_retries_on_503_and_succeeds() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let cache = crate::http_cache::HttpCache::in_memory().unwrap();
@@ -382,6 +394,9 @@ fn test_circuit_breaker_registry_trip() {
 
 #[tokio::test]
 async fn test_openalex_429_immediately_trips_circuit_breaker() {
+    // Trips the process-global OpenAlex breaker: serialize with other
+    // global-policy/breaker tests.
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let cache = crate::http_cache::HttpCache::in_memory().unwrap();
@@ -412,12 +427,8 @@ async fn test_openalex_429_immediately_trips_circuit_breaker() {
         Some(online()),
     )
     .await;
-    assert!(res.is_err());
-    let err_msg = res.unwrap_err().to_string();
-    assert!(err_msg.contains("circuit breaker tripped") || err_msg.contains("quota exhausted"));
-
     // Verify circuit breaker is now immediately open
-    assert!(global_registry().is_open(Upstream::OpenAlex));
+    let tripped = global_registry().is_open(Upstream::OpenAlex);
 
     // Subsequent request should fail immediately without hitting network
     let res2 = cached_get_full(
@@ -430,18 +441,25 @@ async fn test_openalex_429_immediately_trips_circuit_breaker() {
         Some(online()),
     )
     .await;
+    // Restore the shared breaker before asserting, so a failure here
+    // cannot leave it tripped for other tests.
+    global_registry().reset(Upstream::OpenAlex);
+
+    assert!(res.is_err());
+    let err_msg = res.unwrap_err().to_string();
+    assert!(err_msg.contains("circuit breaker tripped") || err_msg.contains("quota exhausted"));
+    assert!(tripped);
     assert!(res2.is_err());
     assert!(
         res2.unwrap_err()
             .to_string()
             .contains("circuit breaker is open")
     );
-
-    global_registry().reset(Upstream::OpenAlex);
 }
 
 #[tokio::test]
 async fn test_cached_get_honours_retry_after_on_429() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let cache = crate::http_cache::HttpCache::in_memory().unwrap();
@@ -483,6 +501,13 @@ async fn test_cached_get_honours_retry_after_on_429() {
 
 #[tokio::test]
 async fn test_crossref_pool_requests_never_overlap() {
+    // Shares the global Crossref/Doi pacing pool and circuit breakers
+    // with other tests: serialize, and start from closed breakers (a
+    // breaker tripped by an earlier unreachable-client test would
+    // otherwise fail the first request before it reaches the pool).
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    global_registry().reset(Upstream::Crossref);
+    global_registry().reset(Upstream::Doi);
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 

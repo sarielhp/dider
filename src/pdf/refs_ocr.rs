@@ -267,12 +267,11 @@ mod tests {
         if !ok || !pdf.exists() {
             return;
         }
-        crate::transport::set_global_no_cache(false);
+        let _policy_guard = crate::transport::TestGlobalPolicyGuard::set_no_cache(false);
         let text = extract_tail_ocr_fallback(&pdf, true).await.unwrap();
         assert!(text.is_empty());
         let hash = crate::fs_utils::sha256_file(&pdf).unwrap();
         let cached = crate::http_cache::global_cache().get_ocr(&format!("{hash}:tail_refs"));
-        crate::transport::set_global_no_cache(!crate::config::Config::load().enable_cache);
         assert!(cached.is_none(), "failed OCR pass was cached: {cached:?}");
     }
 

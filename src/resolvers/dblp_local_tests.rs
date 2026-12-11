@@ -2,6 +2,8 @@ use super::*;
 
 #[test]
 fn test_xml_entity_references_survive_stream_ingestion() {
+    // `query_local_dblp` returns nothing while nocfg is active.
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let xml = r#"<dblp><article key="test/entities">
 <author>Ren&eacute; M&#252;ller</author>
 <title>Graphs &amp; Algorithms &lt; Trees</title>
@@ -60,6 +62,7 @@ fn test_open_or_create_db_schema() {
 
 #[test]
 fn test_xml_snippet_ingestion_and_fts_search() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let xml_data = r#"<dblp>
 <article key="journals/cacm/Knuth74">
 <author>Donald E. Knuth</author>
@@ -109,6 +112,7 @@ fn test_xml_snippet_ingestion_and_fts_search() {
 
 #[test]
 fn test_index_from_gzipped_file() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let xml_data = r#"<dblp>
 <article key="journals/nature/AlphaFold20">
 <author>John Jumper</author>
@@ -318,6 +322,7 @@ async fn test_download_dblp_dump_atomic_failure_cleanup() {
 
 #[test]
 fn test_query_local_dblp_cached_connection() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let xml_data = r#"<dblp>
 <article key="journals/cacm/Knuth74">
 <author>Donald E. Knuth</author>
@@ -398,6 +403,7 @@ fn test_decode_xml_entities_covers_dblp_dtd_latin1_set() {
 /// second FTS row per record (duplicate candidates on every query).
 #[test]
 fn test_reinstall_replaces_database_without_duplicate_fts_rows() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let temp_dir = tempfile::tempdir().unwrap();
     let dump = temp_dir.path().join("dump.xml.gz");
     let db = temp_dir.path().join("dblp.db");

@@ -149,11 +149,12 @@ fn test_dblp_resolver_build_candidate_book_and_isbn() {
     assert!(cand.journal.is_none());
 }
 
-static DBLP_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-
 #[test]
 fn test_dblp_circuit_breaker_resilience() {
-    let _guard = DBLP_TEST_LOCK.blocking_lock();
+    // Manipulates the process-global Dblp breaker: use the shared
+    // TEST_ENV_MUTEX (not a private lock) so breaker tests in
+    // transport cannot interleave.
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     reset_dblp_circuit_breaker();
     assert!(!is_dblp_circuit_open());
 
@@ -178,7 +179,7 @@ fn test_dblp_circuit_breaker_resilience() {
 async fn test_dblp_candidate_resolution_with_realistic_latency() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let _guard = DBLP_TEST_LOCK.lock().await;
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     reset_dblp_circuit_breaker();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
