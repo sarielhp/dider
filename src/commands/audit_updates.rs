@@ -4,41 +4,67 @@
 //! Child module of `commands::audit`; the data model lives there.
 //!
 //! Re-run rule for the `dider_update` field: a definitive Crossref answer
-//! rewrites it (or removes it when there are no notices); when Crossref is
-//! unavailable (offline, timeout, rate limit) the recorded notices are kept
-//! and reported as carried over, so a serious flag is never silently erased.
+//! rewrites it (or removes it when there are no notices). The field ends
+//! with a `for:<doi>` item naming the DOI it was read for. When the entry
+//! still has that DOI but no definitive answer arrives (Crossref offline,
+//! rate limited, not requested, or the entry not checkable this run) the
+//! recorded notices are kept and reported as carried over, so a serious
+//! flag is never silently erased. A field recorded for another DOI, or for
+//! an entry that no longer has one, is stale and removed.
 
 use super::{AuditStatus, AuditedItem};
 use crate::matcher::Matcher;
 use crate::resolvers::crossref_updates::{
     CrossrefWorks, UPDATE_FIELD, UpdateNotice, WorkLookup, decode_update_field,
-    encode_update_field, parse_update_notices,
+    encode_update_field, parse_update_notices, update_field_is_for,
 };
 use std::sync::Arc;
 
 /// What the audit knows about an entry's publisher update notices.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum UpdateCheck {
-    /// No check ran and nothing was recorded.
+    /// No check ran and nothing valid was recorded.
     #[default]
     NotChecked,
     /// Crossref answered during this run.
     Checked(Vec<UpdateNotice>),
-    /// Crossref was not consulted or not reachable; the notices are the
-    /// ones an earlier audit recorded in `dider_update`.
+    /// Not re-checked this run (Crossref not requested or the entry not
+    /// checkable); the notices an earlier audit recorded for the entry's
+    /// current DOI in `dider_update`.
     Carried(Vec<UpdateNotice>),
+    /// The Crossref lookup failed this run (offline, timeout, rate limit,
+    /// server error); holds the recorded notices for the DOI, if any.
+    Unavailable(Vec<UpdateNotice>),
 }
 
 impl UpdateCheck {
     pub fn notices(&self) -> &[UpdateNotice] {
         match self {
             UpdateCheck::NotChecked => &[],
-            UpdateCheck::Checked(n) | UpdateCheck::Carried(n) => n,
+            UpdateCheck::Checked(n) | UpdateCheck::Carried(n) | UpdateCheck::Unavailable(n) => n,
         }
     }
 
     pub fn is_carried(&self) -> bool {
-        matches!(self, UpdateCheck::Carried(_))
+        matches!(self, UpdateCheck::Carried(_) | UpdateCheck::Unavailable(_))
+    }
+
+    /// True when the Crossref lookup for this entry failed this run.
+    pub fn lookup_failed(&self) -> bool {
+        matches!(self, UpdateCheck::Unavailable(_))
+    }
+
+    /// Why recorded notices are shown without a fresh answer, if they are.
+    pub fn carry_note(&self) -> Option<&'static str> {
+        match self {
+            UpdateCheck::Carried(_) => {
+                Some("Recorded by an earlier audit; not re-checked this run.")
+            }
+            UpdateCheck::Unavailable(_) => {
+                Some("Recorded by an earlier audit; Crossref was unavailable this run.")
+            }
+            _ => None,
+        }
     }
 
     pub fn has_serious(&self) -> bool {
@@ -69,14 +95,18 @@ fn checkable_doi(item: &AuditedItem) -> Option<String> {
 }
 
 /// Starting point before any lookup: a demoted (hallucinated) DOI has no
-/// valid notices; otherwise whatever an earlier audit recorded is carried.
+/// valid notices; notices recorded for the entry's current DOI are carried;
+/// a field recorded for another DOI (or none) is ignored and later removed.
 fn initial_check(item: &AuditedItem) -> UpdateCheck {
     if matches!(item.status, AuditStatus::Hallucination(_)) {
         return UpdateCheck::Checked(Vec::new());
     }
-    match item.entry.fields.get(UPDATE_FIELD) {
-        Some(v) => UpdateCheck::Carried(decode_update_field(v)),
-        None => UpdateCheck::NotChecked,
+    let fields = &item.entry.fields;
+    match (fields.get(UPDATE_FIELD), fields.get("doi")) {
+        (Some(v), Some(doi)) if update_field_is_for(v, doi) => {
+            UpdateCheck::Carried(decode_update_field(v))
+        }
+        _ => UpdateCheck::NotChecked,
     }
 }
 
@@ -109,29 +139,47 @@ pub(super) async fn check_publisher_updates(
         let Ok((idx, lookup)) = joined else {
             continue;
         };
-        match lookup {
-            WorkLookup::Found(message) => {
-                items[idx].updates = UpdateCheck::Checked(parse_update_notices(&message));
-            }
-            WorkLookup::NotFound => items[idx].updates = UpdateCheck::Checked(Vec::new()),
-            WorkLookup::Unavailable => {}
+        let updates = &mut items[idx].updates;
+        *updates = match lookup {
+            WorkLookup::Found(message) => UpdateCheck::Checked(parse_update_notices(&message)),
+            WorkLookup::NotFound => UpdateCheck::Checked(Vec::new()),
+            WorkLookup::Unavailable => UpdateCheck::Unavailable(updates.notices().to_vec()),
+        };
+    }
+}
+
+/// Writes the `dider_update` field after a definitive check, leaves carried
+/// notices byte-identical, and removes the field in every other case (no
+/// notices, or a stale field recorded for another DOI).
+pub(super) fn stamp_update_field(item: &mut AuditedItem) {
+    let fields = &mut item.entry.fields;
+    match &item.updates {
+        UpdateCheck::Carried(n) | UpdateCheck::Unavailable(n) if !n.is_empty() => {}
+        UpdateCheck::Checked(n) if !n.is_empty() => {
+            let doi = fields.get("doi").cloned().unwrap_or_default();
+            fields.insert(UPDATE_FIELD.to_string(), encode_update_field(&doi, n));
+        }
+        _ => {
+            fields.remove(UPDATE_FIELD);
         }
     }
 }
 
-/// Writes (or clears) the `dider_update` field after a definitive check;
-/// carried notices leave the recorded field byte-identical.
-pub(super) fn stamp_update_field(item: &mut AuditedItem) {
-    let UpdateCheck::Checked(notices) = &item.updates else {
-        return;
-    };
-    if notices.is_empty() {
-        item.entry.fields.remove(UPDATE_FIELD);
-    } else {
-        item.entry
-            .fields
-            .insert(UPDATE_FIELD.to_string(), encode_update_field(notices));
-    }
+/// Report line for verified DOIs whose Crossref lookup failed this run, so
+/// an unchecked entry is not mistaken for one without notices.
+pub(super) fn unavailable_summary(items: &[AuditedItem]) -> Option<String> {
+    let failed = items.iter().filter(|a| a.updates.lookup_failed()).count();
+    (failed > 0).then(|| {
+        let (noun, verb) = if failed == 1 {
+            ("DOI", "was")
+        } else {
+            ("DOIs", "were")
+        };
+        format!(
+            "{failed} verified {noun} {verb} not checked for publisher notices \
+             (Crossref unavailable); re-run the audit later."
+        )
+    })
 }
 
 const NOTICE_SEPARATOR: &str =
@@ -157,10 +205,8 @@ pub(super) fn format_update_banner(check: &UpdateCheck) -> Option<String> {
         let line = super::output::sanitize_banner_text(&n.describe());
         s.push_str(&format!("%% dider-audit: {line}\n"));
     }
-    if check.is_carried() {
-        s.push_str(
-            "%% dider-audit: Recorded by an earlier audit; Crossref was not consulted this run.\n",
-        );
+    if let Some(note) = check.carry_note() {
+        s.push_str(&format!("%% dider-audit: {note}\n"));
     }
     let action = if serious {
         "Do not cite as valid work; cite the notice or replace the reference."

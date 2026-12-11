@@ -127,7 +127,8 @@ fn print_publisher_notices(audited: &[AuditedItem]) {
         .iter()
         .filter(|a| !a.updates.notices().is_empty())
         .collect();
-    if flagged.is_empty() {
+    let unavailable = super::updates::unavailable_summary(audited);
+    if flagged.is_empty() && unavailable.is_none() {
         return;
     }
     flagged.sort_by_key(|a| (!a.updates.has_serious(), a.entry.key.to_lowercase()));
@@ -155,16 +156,21 @@ fn print_publisher_notices(audited: &[AuditedItem]) {
                 println!("       {}", text.yellow());
             }
         }
-        if a.updates.is_carried() {
-            println!("       (recorded by an earlier audit; Crossref not consulted this run)");
+        if let Some(note) = a.updates.carry_note() {
+            println!("       ({note})");
         }
     }
-    let serious = flagged.iter().filter(|a| a.updates.has_serious()).count();
-    println!(
-        "  {} serious (retraction, withdrawal, expression of concern); {} informational only.",
-        serious,
-        flagged.len() - serious
-    );
+    if !flagged.is_empty() {
+        let serious = flagged.iter().filter(|a| a.updates.has_serious()).count();
+        println!(
+            "  {} serious (retraction, withdrawal, expression of concern); {} informational only.",
+            serious,
+            flagged.len() - serious
+        );
+    }
+    if let Some(line) = unavailable {
+        println!("  {}", line.yellow());
+    }
 }
 
 fn print_audit_verdict(

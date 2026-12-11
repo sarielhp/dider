@@ -269,9 +269,13 @@ fn sanitize_token(s: &str) -> String {
 
 const NOTICE_FOR_SUFFIX: &str = "_NOTICE_FOR";
 
-/// Serializes notices for the `dider_update` field:
-/// `RETRACTION doi:10.x/y date:2010-02-06 via:retraction-watch; CORRECTION doi:...`.
-pub fn encode_update_field(notices: &[UpdateNotice]) -> String {
+const CHECKED_DOI_PREFIX: &str = "for:";
+
+/// Serializes notices for the `dider_update` field, ending with the DOI
+/// whose Crossref record they were read from:
+/// `RETRACTION doi:10.x/y date:2010-02-06 via:retraction-watch; CORRECTION doi:...; for:10.a/b`.
+pub fn encode_update_field(checked_doi: &str, notices: &[UpdateNotice]) -> String {
+    let checked = format!("{CHECKED_DOI_PREFIX}{}", checked_doi_token(checked_doi));
     notices
         .iter()
         .map(|n| {
@@ -290,13 +294,33 @@ pub fn encode_update_field(notices: &[UpdateNotice]) -> String {
             }
             parts.join(" ")
         })
+        .chain(std::iter::once(checked))
         .collect::<Vec<_>>()
         .join("; ")
 }
 
+/// Normal form of a DOI in the `for:` item (cleaned, lower case, sanitized).
+fn checked_doi_token(doi: &str) -> String {
+    sanitize_token(&Matcher::clean_doi(doi))
+}
+
+/// True when a recorded `dider_update` field was computed for `doi`: its
+/// `for:` item names the same DOI. A field without one, or one recorded
+/// for another DOI, is stale.
+pub fn update_field_is_for(value: &str, doi: &str) -> bool {
+    let current = checked_doi_token(doi);
+    !current.is_empty()
+        && value
+            .replace('\\', "")
+            .split_whitespace()
+            .filter_map(|t| t.strip_prefix(CHECKED_DOI_PREFIX))
+            .any(|t| t.strip_suffix(';').unwrap_or(t) == current)
+}
+
 /// Parses a `dider_update` field written by [`encode_update_field`]. Items
 /// end at a token closing with `;`, so a wrapped field still parses; BibTeX
-/// escapes (`\_`) are undone and unrecognized items are skipped.
+/// escapes (`\_`) are undone and unrecognized items (including the trailing
+/// `for:` item) are skipped.
 pub fn decode_update_field(value: &str) -> Vec<UpdateNotice> {
     let unescaped = value.replace('\\', "");
     let mut notices = Vec::new();

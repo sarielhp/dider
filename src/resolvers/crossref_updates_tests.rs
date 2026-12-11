@@ -121,10 +121,11 @@ fn test_update_field_round_trip() {
         date: None,
         sources: Vec::new(),
     });
-    let encoded = encode_update_field(&notices);
+    let encoded = encode_update_field("https://doi.org/10.1016/S0140-6736(97)11096-0", &notices);
     assert!(encoded.starts_with(
         "RETRACTION doi:10.1016/s0140-6736(10)60175-4 date:2010-02-06 via:retraction-watch; "
     ));
+    assert!(encoded.ends_with("; for:10.1016/s0140-6736(97)11096-0"));
     assert!(encoded.contains("RETRACTION_NOTICE_FOR doi:10.1016/s0140-6736(97)11096-0"));
     assert_eq!(decode_update_field(&encoded), notices);
 
@@ -134,6 +135,28 @@ fn test_update_field_round_trip() {
     let noisy = format!("BOGUS doi:10.1/x; {encoded}");
     assert_eq!(decode_update_field(&noisy), notices);
     assert!(decode_update_field("").is_empty());
+
+    // The `for:` item binds the field to the DOI it was read for.
+    assert!(update_field_is_for(
+        &encoded,
+        "10.1016/s0140-6736(97)11096-0"
+    ));
+    assert!(update_field_is_for(
+        &wrapped,
+        "doi:10.1016/S0140-6736(97)11096-0"
+    ));
+    assert!(!update_field_is_for(
+        &encoded,
+        "10.1016/s0140-6736(97)11096"
+    ));
+    assert!(!update_field_is_for(&encoded, ""));
+    let without_for = encoded.rsplit_once("; for:").unwrap().0;
+    assert!(!update_field_is_for(
+        without_for,
+        "10.1016/s0140-6736(97)11096-0"
+    ));
+    let escaped = encode_update_field("10.1007/978-3-540_1", &notices).replace('_', "\\_");
+    assert!(update_field_is_for(&escaped, "10.1007/978-3-540\\_1"));
 }
 
 #[test]

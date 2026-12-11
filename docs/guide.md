@@ -612,12 +612,12 @@ The entry stays in its triage section; a `%% dider-audit:` banner is written abo
   dider_update = {RETRACTION doi:10.1016/s0140-6736(10)60175-4 date:2010-02-06
                   via:retraction-watch; CORRECTION
                   doi:10.1016/s0140-6736(04)15715-2 date:2004-03-06
-                  via:retraction-watch},
+                  via:retraction-watch; for:10.1016/s0140-6736(97)11096-0},
   ...
 }
 ```
 
-Re-running is idempotent: only lines starting with `%% dider-audit:` are regenerated, and a fresh Crossref answer rewrites or removes `dider_update`. When Crossref is not consulted (offline, rate limited, or `-s` without `crossref`), recorded notices are kept and marked as carried over from an earlier audit. The lookup costs one request per distinct DOI; it is shared with the Crossref resolver (a record already returned by a Crossref search during the run is reused) and stored in the network cache (`dider --refresh-cache audit ...` re-checks). DataCite DOIs (arXiv `10.48550/`, Zenodo `10.5281/`) are skipped. `dider audit --reset` removes all `dider_*` fields and banners.
+The final `for:` item names the DOI whose Crossref record the notices were read from. Re-running is idempotent: only lines starting with `%% dider-audit:` are regenerated, and a fresh Crossref answer rewrites or removes `dider_update`. When the entry still has the recorded DOI but no fresh answer arrives (offline, rate limited, `-s` without `crossref`, or the entry not verified this run), the recorded notices are kept and marked as carried over from an earlier audit. A `dider_update` recorded for a different DOI, or kept on an entry that no longer has a DOI, is stale and removed. Verified DOIs whose Crossref lookup failed are counted in the report ("not checked for publisher notices ... re-run the audit later"), so a failed check is never mistaken for a clean one. The lookup costs one request per distinct DOI; it is shared with the Crossref resolver (a record already returned by a Crossref search during the run is reused) and stored in the network cache (`dider --refresh-cache audit ...` re-checks). DataCite DOIs (arXiv `10.48550/`, Zenodo `10.5281/`) are skipped. `dider audit --reset` removes all `dider_*` fields and banners.
 
 ### Auditing Reference Authenticity from PDFs (`refs --audit`)
 You can also audit references extracted directly from a paper PDF:

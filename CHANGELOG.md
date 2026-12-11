@@ -12,8 +12,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   retractions, withdrawals and expressions of concern are serious; corrections and errata are informational.
   Each flagged entry gets a `%% dider-audit:` banner and a `dider_update` field with the notice DOI and date,
   and the terminal report has a "Publisher Update Notices" section. One Crossref works lookup is made per
-  verified DOI; the record is shared with the Crossref resolver and cached. When Crossref is not consulted
-  (offline, or `-s` without `crossref`), notices recorded earlier are kept.
+  verified DOI; the record is shared with the Crossref resolver and cached. The field ends with a
+  `for:<doi>` item naming the DOI it was read for: when the entry keeps that DOI but Crossref gives no
+  answer (offline, rate limited, or `-s` without `crossref`), the recorded notices are kept; when the DOI
+  changed or was removed, the stale field is dropped. DOIs whose Crossref lookup failed are counted in the
+  report so an unchecked entry is not mistaken for a clean one.
 
 ### Fixed
 - Audit title comparison ignores the `RETRACTED:` / `RETRACTED ARTICLE:` prefix that registries add to

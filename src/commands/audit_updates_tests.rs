@@ -36,7 +36,17 @@ fn verified_item(key: &str, doi: &str) -> AuditedItem {
     }
 }
 
-const STALE_FIELD: &str = "RETRACTION doi:10.1000/old-notice date:2001";
+/// A `dider_update` value an earlier audit recorded for `doi`.
+fn recorded_field(doi: &str) -> String {
+    format!("RETRACTION doi:10.1000/old-notice date:2001; for:{doi}")
+}
+
+fn with_recorded(mut item: AuditedItem, for_doi: &str) -> AuditedItem {
+    item.entry
+        .fields
+        .insert(UPDATE_FIELD.to_string(), recorded_field(for_doi));
+    item
+}
 
 async fn seeded_works() -> CrossrefWorks {
     let works = CrossrefWorks::new();
@@ -60,24 +70,16 @@ async fn seeded_works() -> CrossrefWorks {
 /// stale field, hallucination with a stale field, arXiv DataCite DOI.
 fn mixed_items() -> Vec<AuditedItem> {
     let retracted = verified_item("wakefield1998", WAKEFIELD_DOI);
-    let mut missing = verified_item("missing", "10.1000/not-in-crossref");
-    missing
-        .entry
-        .fields
-        .insert(UPDATE_FIELD.to_string(), STALE_FIELD.to_string());
-    let mut clean = verified_item("clean", "10.1000/clean");
-    clean
-        .entry
-        .fields
-        .insert(UPDATE_FIELD.to_string(), STALE_FIELD.to_string());
-    let mut fake = verified_item("fake", "10.1000/fake");
+    let missing = with_recorded(
+        verified_item("missing", "10.1000/not-in-crossref"),
+        "10.1000/not-in-crossref",
+    );
+    let clean = with_recorded(verified_item("clean", "10.1000/clean"), "10.1000/clean");
+    let mut fake = with_recorded(verified_item("fake", "10.1000/fake"), "10.1000/fake");
     fake.status = AuditStatus::Hallucination(HallucinationReason::FabricatedDOI {
         doi: "10.1000/fake".to_string(),
         status_code: Some(404),
     });
-    fake.entry
-        .fields
-        .insert(UPDATE_FIELD.to_string(), STALE_FIELD.to_string());
     let arxiv = verified_item("arxiv", "10.48550/arXiv.2101.00001");
     vec![retracted, missing, clean, fake, arxiv]
 }
@@ -96,6 +98,10 @@ async fn test_check_publisher_updates_classifies_and_stamps() {
     assert_eq!(kinds, vec![UpdateKind::Retraction, UpdateKind::Correction]);
     let field = retracted.entry.fields.get(UPDATE_FIELD).expect("stamped");
     assert!(field.starts_with("RETRACTION doi:10.1016/s0140-6736(10)60175-4 date:2010-02-06"));
+    assert!(
+        field.ends_with("; for:10.1016/s0140-6736(97)11096-0"),
+        "{field}"
+    );
     assert_eq!(decode_update_field(field), retracted.updates.notices());
 
     for cleared in &items[1..4] {
@@ -118,18 +124,123 @@ async fn test_unconsulted_crossref_keeps_recorded_notices() {
     items.iter_mut().for_each(updates::stamp_update_field);
 
     let missing = &items[1];
-    assert!(missing.updates.is_carried());
+    assert!(matches!(missing.updates, UpdateCheck::Carried(_)));
     assert!(missing.updates.has_serious());
     assert_eq!(
-        missing.entry.fields.get(UPDATE_FIELD).map(String::as_str),
-        Some(STALE_FIELD),
+        missing.entry.fields.get(UPDATE_FIELD),
+        Some(&recorded_field("10.1000/not-in-crossref")),
         "a serious flag is never erased without a definitive answer"
     );
     assert_eq!(items[0].updates, UpdateCheck::NotChecked);
     assert!(!items[3].entry.fields.contains_key(UPDATE_FIELD));
 
     let banner = updates::format_update_banner(&missing.updates).unwrap();
-    assert!(banner.contains("Recorded by an earlier audit"));
+    assert!(banner.contains("Recorded by an earlier audit; not re-checked this run."));
+    assert!(!banner.contains("unavailable"));
+    assert!(updates::unavailable_summary(&items).is_none());
+}
+
+/// Regression: a recorded flag must not outlive the DOI it was computed
+/// for. An entry edited in place to cite a work without a DOI, or with a
+/// different DOI, loses the old notices instead of carrying them forever.
+#[tokio::test]
+async fn test_recorded_notices_for_another_doi_are_dropped() {
+    let mut no_doi = with_recorded(verified_item("replaced", "unused"), WAKEFIELD_DOI);
+    no_doi.entry.fields.remove("doi");
+    let new_doi = with_recorded(verified_item("redirected", "10.1000/clean"), WAKEFIELD_DOI);
+    let unverified_other = {
+        let mut item = with_recorded(verified_item("moved", "10.1000/other"), WAKEFIELD_DOI);
+        item.status = AuditStatus::Unverified {
+            reason: "not found".to_string(),
+        };
+        item
+    };
+    let legacy = {
+        let mut item = verified_item("legacy", "10.1000/clean");
+        item.entry.fields.insert(
+            UPDATE_FIELD.to_string(),
+            "RETRACTION doi:10.1000/old-notice".to_string(),
+        );
+        item
+    };
+    let works = seeded_works().await;
+    for enabled in [true, false] {
+        let mut items = vec![
+            no_doi.clone(),
+            new_doi.clone(),
+            unverified_other.clone(),
+            legacy.clone(),
+        ];
+        let client = Arc::new(unreachable_client());
+        updates::check_publisher_updates(&mut items, client, &works, 2, enabled).await;
+        items.iter_mut().for_each(updates::stamp_update_field);
+        for item in &items {
+            assert!(
+                item.updates.notices().is_empty(),
+                "{} (crossref {enabled}): {:?}",
+                item.entry.key,
+                item.updates
+            );
+            assert!(!item.entry.fields.contains_key(UPDATE_FIELD));
+            assert!(updates::format_update_banner(&item.updates).is_none());
+        }
+    }
+}
+
+/// A DOI written in another form (URL, upper case) still matches the
+/// recorded `for:` item, so the notices are carried.
+#[tokio::test]
+async fn test_recorded_notices_match_doi_spelling_variants() {
+    let item = with_recorded(
+        verified_item(
+            "wakefield1998",
+            "https://doi.org/10.1016/S0140-6736(97)11096-0",
+        ),
+        "10.1016/s0140-6736(97)11096-0",
+    );
+    let mut items = vec![item];
+    let client = Arc::new(unreachable_client());
+    updates::check_publisher_updates(&mut items, client, &CrossrefWorks::new(), 1, false).await;
+    assert!(matches!(items[0].updates, UpdateCheck::Carried(_)));
+    assert!(items[0].updates.has_serious());
+}
+
+/// Regression: a failed Crossref lookup is reported, never silent, and a
+/// recorded flag for the same DOI is kept with an accurate note.
+#[tokio::test]
+async fn test_failed_lookups_are_reported() {
+    // `?` is outside the DOI grammar, so the lookup fails without a request.
+    const UNREACHABLE: &str = "10.1000/unreachable?x";
+    let fresh = verified_item("fresh", UNREACHABLE);
+    let flagged = with_recorded(verified_item("flagged", UNREACHABLE), UNREACHABLE);
+    let mut items = vec![fresh, flagged];
+    let works = seeded_works().await;
+    let client = Arc::new(unreachable_client());
+    updates::check_publisher_updates(&mut items, client, &works, 2, true).await;
+    items.iter_mut().for_each(updates::stamp_update_field);
+
+    assert_eq!(items[0].updates, UpdateCheck::Unavailable(Vec::new()));
+    assert!(updates::format_update_banner(&items[0].updates).is_none());
+    assert!(!items[0].entry.fields.contains_key(UPDATE_FIELD));
+
+    assert!(items[1].updates.lookup_failed() && items[1].updates.has_serious());
+    assert_eq!(
+        items[1].entry.fields.get(UPDATE_FIELD),
+        Some(&recorded_field(UNREACHABLE))
+    );
+    let banner = updates::format_update_banner(&items[1].updates).unwrap();
+    assert!(banner.contains("Recorded by an earlier audit; Crossref was unavailable this run."));
+
+    let summary = updates::unavailable_summary(&items).expect("failures reported");
+    assert!(
+        summary.starts_with("2 verified DOIs were not checked"),
+        "{summary}"
+    );
+    assert!(
+        updates::unavailable_summary(&items[..1])
+            .unwrap()
+            .starts_with("1 verified DOI was")
+    );
 }
 
 #[test]
