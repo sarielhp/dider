@@ -118,7 +118,7 @@ pub enum Commands {
     #[command(
         name = "latex",
         about = "LaTeX synchronization & citation auditing",
-        long_about = "Commands for synchronizing LaTeX manuscripts with BibTeX bibliographies.\n\nAudits \\cite citations for missing entries, extracts minimal self-contained bibliographies, and updates LaTeX \\cite references following citation key changes."
+        long_about = "Commands for synchronizing LaTeX manuscripts with BibTeX bibliographies.\n\nAudits \\cite citations for missing entries, extracts minimal self-contained bibliographies, updates LaTeX \\cite references following citation key changes, and runs a combined read-only pre-submission check (preflight)."
     )]
     Latex {
         #[command(subcommand)]

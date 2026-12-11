@@ -19,6 +19,7 @@ pub mod latex;
 pub mod lint;
 pub mod merge;
 pub mod pdf;
+pub mod preflight;
 pub mod refs;
 pub mod refs_matcher;
 pub mod refs_report;

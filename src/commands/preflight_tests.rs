@@ -1,0 +1,350 @@
+use super::*;
+use crate::config::TEST_ENV_MUTEX;
+use crate::models::BibEntry;
+
+/// A paper bibliography exercising macros (one transitive, one unused, one
+/// redefined), a preamble, a user comment, a crossref parent, and an
+/// uncited entry.
+const PAPER_BIB: &str = r#"% my notes on the paper bibliography
+@preamble{"\providecommand{\noopsort}[1]{}"}
+@string{JBASE = "Journal of"}
+@string{JCG = JBASE # " Computational Geometry"}
+@string{JCG = JBASE # " Comp. Geometry"}
+@string{UNUSEDMAC = "Never Referenced"}
+
+@article{alpha,
+  author = {Ann Author},
+  title = {Alpha Results},
+  journal = JCG,
+  year = {2020},
+  volume = {1},
+  pages = {1--10},
+}
+
+@inproceedings{beta,
+  author = {Bob Writer},
+  title = {Beta Methods},
+  booktitle = {Proceedings of the Conference},
+  year = {2020},
+  crossref = {conf20},
+  pages = {11--20},
+}
+
+@proceedings{conf20,
+  title = {Proceedings of the Conference},
+  booktitle = {Proceedings of the Conference},
+  editor = {Carl Editor},
+  year = {2020},
+  publisher = {Pub},
+}
+
+@misc{gamma,
+  author = {Gil Uncited},
+  title = {Gamma Notes},
+  year = {2019},
+}
+"#;
+
+struct Paper {
+    dir: tempfile::TempDir,
+    tex: PathBuf,
+    bib: PathBuf,
+}
+
+/// `paper.tex` cites `alpha` and `\input`s `sec/intro.tex`, which cites
+/// `beta` plus `extra_cite` when given.
+fn write_paper(extra_cite: Option<&str>) -> Paper {
+    let dir = tempfile::tempdir().unwrap();
+    let tex = dir.path().join("paper.tex");
+    let bib = dir.path().join("refs.bib");
+    std::fs::create_dir_all(dir.path().join("sec")).unwrap();
+    std::fs::write(
+        &tex,
+        "\\documentclass{article}\n\\begin{document}\nSee \\cite{alpha}.\n\\input{sec/intro}\n\\bibliography{refs}\n\\end{document}\n",
+    )
+    .unwrap();
+    let extra = extra_cite.map_or(String::new(), |k| format!(" and \\cite{{{k}}}"));
+    std::fs::write(
+        dir.path().join("sec/intro.tex"),
+        format!("Intro \\citep{{beta}}{extra}.\n"),
+    )
+    .unwrap();
+    std::fs::write(&bib, PAPER_BIB).unwrap();
+    Paper { dir, tex, bib }
+}
+
+fn args(paper: &Paper, output: Option<&Path>) -> PreflightArgs {
+    PreflightArgs {
+        file: paper.tex.to_string_lossy().to_string(),
+        bib: Some(paper.bib.to_string_lossy().to_string()),
+        output: output.map(|p| p.to_string_lossy().to_string()),
+        no_audit: true,
+    }
+}
+
+fn snapshot(paper: &Paper) -> (String, String, String) {
+    (
+        std::fs::read_to_string(&paper.tex).unwrap(),
+        std::fs::read_to_string(paper.dir.path().join("sec/intro.tex")).unwrap(),
+        std::fs::read_to_string(&paper.bib).unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn test_preflight_passes_writes_minimal_bib_and_keeps_inputs() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let paper = write_paper(None);
+    let before = snapshot(&paper);
+    let out = paper.dir.path().join("submission.bib");
+
+    run(args(&paper, Some(&out))).await.unwrap();
+
+    assert_eq!(snapshot(&paper), before, "inputs must stay byte-identical");
+    let written = std::fs::read_to_string(&out).unwrap();
+    let db = crate::parser::parse_bib(&written).unwrap();
+    let keys: Vec<&str> = db.entries.iter().map(|e| e.key.as_str()).collect();
+    assert_eq!(keys, ["alpha", "beta", "conf20"], "{written}");
+    let macro_names: Vec<&str> = db.macros.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(macro_names, ["JBASE", "JCG", "JCG"], "{written}");
+    assert!(written.contains("Comp. Geometry"), "{written}");
+    assert!(!written.contains("UNUSEDMAC"), "{written}");
+    assert!(written.contains("\\noopsort"), "{written}");
+    assert_eq!(
+        crate::formatter::format_bibliography(&db),
+        written,
+        "the extracted bibliography must already be in canonical form"
+    );
+}
+
+#[tokio::test]
+async fn test_preflight_without_output_writes_nothing() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let paper = write_paper(None);
+    let listing = |dir: &Path| {
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = listing(paper.dir.path());
+    run(args(&paper, None)).await.unwrap();
+    assert_eq!(listing(paper.dir.path()), before);
+}
+
+#[tokio::test]
+async fn test_preflight_fails_on_missing_citation_in_input_file() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let paper = write_paper(Some("nosuchkey"));
+    let before = snapshot(&paper);
+    let out = paper.dir.path().join("submission.bib");
+
+    let err = run(args(&paper, Some(&out))).await.unwrap_err().to_string();
+
+    assert!(err.contains("1 missing citation(s)"), "{err}");
+    assert_eq!(snapshot(&paper), before);
+    // The extracted bibliography of the resolvable keys is still produced.
+    let written = std::fs::read_to_string(&out).unwrap();
+    assert!(written.contains("@article{alpha,"), "{written}");
+}
+
+#[tokio::test]
+async fn test_preflight_refuses_to_overwrite_inputs() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let paper = write_paper(None);
+    let before = snapshot(&paper);
+    for target in [paper.bib.clone(), paper.tex.clone()] {
+        let err = run(args(&paper, Some(&target)))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Refusing to overwrite"), "{err}");
+    }
+    assert_eq!(snapshot(&paper), before);
+    assert!(!paper.dir.path().join("refs.bib.bak").exists());
+}
+
+#[tokio::test]
+async fn test_preflight_rejects_embedded_thebibliography() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let paper = write_paper(None);
+    std::fs::write(
+        &paper.tex,
+        "\\begin{document}\\cite{a}\n\\begin{thebibliography}{1}\n\\bibitem{a} A. Author. Title. 2020.\n\\end{thebibliography}\n\\end{document}\n",
+    )
+    .unwrap();
+    let err = run(args(&paper, None)).await.unwrap_err().to_string();
+    assert!(err.contains("thebibliography"), "{err}");
+}
+
+#[test]
+fn test_unused_entries_reported_only_for_explicit_bib() {
+    let source = crate::parser::parse_bib(PAPER_BIB).unwrap();
+    let cited = vec!["alpha".to_string(), "beta".to_string()];
+    let own = check(cited.clone(), &source, true);
+    assert_eq!(own.unused, Some(vec!["gamma".to_string()]));
+    assert!(own.missing.is_empty());
+    assert_eq!(check(cited, &source, false).unused, None);
+}
+
+#[test]
+fn test_extraction_is_identical_under_both_parsers() {
+    let cited = vec!["alpha".to_string(), "beta".to_string()];
+    let render = |engine: crate::parser::Engine| {
+        let source = engine.parse(PAPER_BIB).unwrap();
+        crate::formatter::format_bibliography(&extract_minimal(&cited, &source))
+    };
+    let nom = render(crate::parser::Engine::Nom);
+    assert_eq!(nom, render(crate::parser::Engine::Biblatex));
+    assert!(nom.contains("@inproceedings{beta,"), "{nom}");
+}
+
+fn report_with(audit: AuditOutcome) -> Report {
+    let source = crate::parser::parse_bib(PAPER_BIB).unwrap();
+    let citations = check(vec!["alpha".to_string()], &source, true);
+    let extracted = extract_minimal(&citations.cited, &source);
+    Report {
+        tex: "paper.tex".to_string(),
+        tex_files: 1,
+        bib: "refs.bib".to_string(),
+        citations,
+        extracted,
+        destination: "not written".to_string(),
+        lint: LintResult::default(),
+        audit,
+    }
+}
+
+const DEAD_DOI: &str = "10.1234/preflight_dead_doi_for_tests";
+
+/// A client that fails instantly, so no lookup leaves the machine.
+fn unreachable_client() -> Arc<reqwest::Client> {
+    Arc::new(
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_millis(1))
+            .connect_timeout(std::time::Duration::from_millis(1))
+            .build()
+            .unwrap(),
+    )
+}
+
+/// A source list naming no known registry: title searches query nothing
+/// (an empty list would mean "all sources").
+fn no_registries() -> Arc<Vec<String>> {
+    Arc::new(vec!["none".to_string()])
+}
+
+fn entry_with_doi(key: &str) -> BibEntry {
+    let mut entry = BibEntry::new(key, "article");
+    for (field, value) in [
+        (
+            "title",
+            "Xyzabc123 Nonexistent Fictional Preflight Query Qqqzzz",
+        ),
+        ("author", "Zzznonexistent Author"),
+        ("year", "2024"),
+        ("doi", DEAD_DOI),
+    ] {
+        entry.fields.insert(field.to_string(), value.to_string());
+    }
+    entry
+}
+
+#[tokio::test]
+async fn test_fabricated_doi_fails_preflight() {
+    let cache = DoiCache::new();
+    cache.seed(DEAD_DOI, None).await;
+    let sources = no_registries();
+    let outcome = audit_entries(
+        &[entry_with_doi("fake24")],
+        unreachable_client(),
+        sources,
+        &cache,
+    )
+    .await;
+
+    let report = report_with(outcome);
+    let text = report.render();
+    assert!(text.contains("[ERROR] [fake24] DOI"), "{text}");
+    assert!(text.contains("HTTP 404 on doi.org"), "{text}");
+    assert!(
+        text.trim_end()
+            .ends_with("Result: FAIL (1 audit finding(s))"),
+        "{text}"
+    );
+    assert_eq!(report.failures(), ["1 audit finding(s)"]);
+}
+
+#[tokio::test]
+async fn test_unreachable_registries_pass_with_note() {
+    let sources = no_registries();
+    let outcome = audit_entries(
+        &[entry_with_doi("offline24")],
+        unreachable_client(),
+        sources,
+        &DoiCache::new(),
+    )
+    .await;
+
+    let report = report_with(outcome);
+    let text = report.render();
+    assert!(
+        text.contains("0 verified, 1 unverified, 0 flagged"),
+        "{text}"
+    );
+    assert!(text.contains("[WARN]  unverified: offline24"), "{text}");
+    assert!(text.contains("Note: doi.org unreachable"), "{text}");
+    assert!(text.trim_end().ends_with("Result: PASS"), "{text}");
+}
+
+#[test]
+fn test_report_sections_and_failure_reasons() {
+    let mut report = report_with(AuditOutcome::Skipped("skipped (--no-audit)".to_string()));
+    report.citations.missing = vec!["ghost".to_string()];
+    report.lint.errors.push("[alpha] broken".to_string());
+    let text = report.render();
+    for section in [
+        "== Citations ==",
+        "== Extracted bibliography ==",
+        "== Lint ==",
+        "== Registry audit ==",
+    ] {
+        assert!(text.contains(section), "{text}");
+    }
+    assert!(text.contains("[ERROR] missing: ghost"), "{text}");
+    assert!(
+        text.contains("[WARN]  3 unused entr(ies): beta, conf20, gamma"),
+        "{text}"
+    );
+    assert!(text.contains("skipped (--no-audit)"), "{text}");
+    assert!(
+        text.trim_end()
+            .ends_with("Result: FAIL (1 missing citation(s), 1 lint error(s))"),
+        "{text}"
+    );
+}
+
+#[test]
+fn test_audit_skip_reasons() {
+    assert_eq!(
+        audit_skip_reason(true, 3).as_deref(),
+        Some("skipped (--no-audit)")
+    );
+    assert_eq!(
+        audit_skip_reason(false, 0).as_deref(),
+        Some("skipped (no entries to verify)")
+    );
+}
+
+#[tokio::test]
+async fn test_nocfg_audit_notes_degraded_sources() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let _nocfg = crate::config::TestNocfgGuard::set(true);
+    assert!(!audit::audit_sources(None).iter().any(|s| s == "gemini_ai"));
+    let outcome = audit_entries(&[], unreachable_client(), no_registries(), &DoiCache::new()).await;
+    let AuditOutcome::Done { notes, .. } = outcome else {
+        panic!("audit of no entries must complete");
+    };
+    assert!(notes.iter().any(|n| n.starts_with("--nocfg")), "{notes:?}");
+}

@@ -10,6 +10,7 @@ pub fn dispatch(tokens: &[&str]) -> bool {
         "check" => run_check(),
         "extract" => run_extract(),
         "fix-keys" => run_fix_keys(),
+        "preflight" => run_preflight(),
         _ => return false,
     }
     true
@@ -33,6 +34,10 @@ pub fn run_overview() {
     print_example(
         "Update \\cite{} references across LaTeX manuscript following key renaming",
         "dider latex fix-keys paper.tex",
+    );
+    print_example(
+        "Run every pre-submission check and write the minimal .bib",
+        "dider latex preflight paper.tex -b refs.bib -o submit.bib",
     );
 }
 
@@ -79,6 +84,32 @@ pub fn run_fix_keys() {
     print_example(
         "Update \\cite references in manuscript following format keys",
         "dider latex fix-keys paper.tex",
+    );
+}
+
+pub fn run_preflight() {
+    println!("{}", "=== dider latex preflight ===".bold().green());
+    println!(
+        "Check a paper before submission: citations, minimal .bib, lint, and registry audit.\n"
+    );
+    println!("{}", "Usage:".bold().cyan());
+    println!("  dider latex preflight <file.tex> [-b <file.bib>] [-o <out.bib>] [--no-audit]\n");
+    println!("{}", "Examples:".bold().cyan());
+    print_example(
+        "Check the paper against the configured main_bib (report only)",
+        "dider latex preflight paper.tex",
+    );
+    print_example(
+        "Check against the paper's own bibliography, also listing unused entries",
+        "dider latex preflight paper.tex -b refs.bib",
+    );
+    print_example(
+        "Also write the minimal submission bibliography",
+        "dider latex preflight paper.tex -b refs.bib -o submit.bib",
+    );
+    print_example(
+        "Offline run: skip the registry audit",
+        "dider latex preflight paper.tex -b refs.bib --no-audit",
     );
 }
 

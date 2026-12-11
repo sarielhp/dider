@@ -30,15 +30,21 @@ pub async fn run(file_path: &str) -> anyhow::Result<()> {
 
     let content = std::fs::read_to_string(path)
         .map_err(|e| anyhow::anyhow!("failed to read '{}': {e}", path.display()))?;
-    let (cleaned, source) = crate::source_cleanup::clean_source(&content);
-    let bib = crate::parser::parse_bib_with_hint(&cleaned, Some(file_path))
+    let results = lint_content(&content, file_path)?;
+    report_lint_results(&results)
+}
+
+/// Lints BibTeX source text (`name` labels parse diagnostics); shared by
+/// `bibfile lint` and `latex preflight`.
+pub(crate) fn lint_content(content: &str, name: &str) -> anyhow::Result<crate::linter::LintResult> {
+    let (cleaned, source) = crate::source_cleanup::clean_source(content);
+    let bib = crate::parser::parse_bib_with_hint(&cleaned, Some(name))
         .map_err(|e| anyhow::anyhow!("Failed to parse bib file: {:#}", e))?;
 
     let shortcuts = ShortcutRegistry::load(None);
     let mut results = Linter::lint(&bib, Some(&shortcuts));
     add_source_findings(&source, &mut results);
-
-    report_lint_results(&results)
+    Ok(results)
 }
 
 /// Problems that make BibTeX itself fail are errors; repeats with the

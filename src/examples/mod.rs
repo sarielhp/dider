@@ -144,6 +144,10 @@ fn print_root_groups_3_and_4() {
                 "Update \\cite keys in .tex from rename log",
                 "dider latex fix-keys paper.tex",
             ),
+            (
+                "Pre-submission check: cites, extract, lint, audit",
+                "dider latex preflight paper.tex -b refs.bib -o submit.bib",
+            ),
         ],
     );
 }

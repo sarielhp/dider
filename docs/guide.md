@@ -35,6 +35,7 @@ A comprehensive, task-oriented guide with real-world examples for managing BibTe
    - [Extracting Minimal Manuscript Bibliographies (`extract`)](#extracting-minimal-manuscript-bibliographies-extract)
    - [Pruning Bibliographies to Cited Entries](#pruning-bibliographies-to-cited-entries)
    - [Propagating Renamed Citation Keys to `\cite{}` Tags (`fix-keys`)](#propagating-renamed-citation-keys-to-cite-tags-fix-keys)
+   - [Pre-Submission Check (`preflight`)](#pre-submission-check-preflight)
 7. [PDF Metadata Extraction & Citation Auditing](#7-pdf-metadata-extraction--citation-auditing)
    - [Extracting BibTeX Directly from PDF Papers (`pdf`)](#extracting-bibtex-directly-from-pdf-papers-pdf)
    - [Extracting Cited References from a Paper PDF (`refs`)](#extracting-cited-references-from-a-paper-pdf-refs)
@@ -61,7 +62,7 @@ dider
 ├── config   (c)  # Configuration, preferences, and API keys
 ├── bibfile  (b)  # Entry management, search, merge, formatting, linting, PDF ingest
 ├── enrich   (e)  # 3-tier progressive metadata enrichment & PDF downloading
-└── latex    (l)  # LaTeX manuscript sync, citation checking, and key updating
+└── latex    (l)  # LaTeX manuscript sync, citation checking, key updating, preflight
 ```
 
 *(All commands live under the five groups `audit`, `bibfile`, `config`, `enrich`, and `latex`; there are no top-level shortcuts or aliases.)*
@@ -514,6 +515,29 @@ dider latex fix-keys paper.tex
 ```
 
 `dider` handles multi-key citation tags (e.g. `\cite{knuth84,lamport94}`) cleanly, updating each key independently.
+
+### Pre-Submission Check (`preflight`)
+`dider latex preflight` runs the checks a paper needs before submission in one read-only pass and prints one sectioned report:
+
+1. **Citations**: every `\cite` key across `\input`/`\include` files is looked up in the bibliography, as `dider latex check` does. With `-b`, entries that nothing cites (and that no cited entry needs as a crossref parent) are listed as unused.
+2. **Extracted bibliography**: the minimal `.bib` of the cited entries, their crossref/xdata parents, every `@preamble`, and only the `@string` macros they reference (transitively, every redefinition kept), as `dider latex extract` builds it, without enrichment.
+3. **Lint**: the `dider bibfile lint` rules applied to that extracted `.bib`.
+4. **Registry audit**: the `dider audit` verification of the extracted entries against DBLP, Crossref, arXiv, OpenAlex, and the other registries. It needs the network; `--no-audit` skips it. Under `--nocfg`, AI verification and the local DBLP are not used. When registries cannot be reached, the affected entries are reported as unverified with a note, and the run does not fail.
+
+```bash
+# Check against the configured main_bib; nothing is written:
+dider latex preflight paper.tex
+
+# Check against the paper's own bibliography and save the minimal .bib:
+dider latex preflight paper.tex -b refs.bib -o submit.bib
+
+# Offline: everything except the registry audit:
+dider latex preflight paper.tex -b refs.bib --no-audit
+```
+
+The report ends with `Result: PASS` or `Result: FAIL (...)`. The exit status is non-zero on FAIL, which happens on missing citations, lint errors, or audit findings (a DOI that does not resolve, or an identifier that resolves to a different work). Unused entries, lint warnings, and unverified entries are reported but do not fail the check.
+
+`preflight` never modifies the `.tex` files or the bibliography it reads. The extracted `.bib` is written only with `-o`: an existing non-empty file is first backed up to `<file>.bak`, and `-o` naming the document, the bibliography being read, or a configured main bibliography is refused. A document with an embedded `\begin{thebibliography}` must first be converted with `dider latex extract`.
 
 ---
 

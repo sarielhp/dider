@@ -246,21 +246,7 @@ async fn run_audit_pipeline(
 
     // Stage 2: Registry verification & hallucination audit
     let client = Arc::new(Fetcher::build_resilient_client()?);
-    let default_srcs = if crate::config::Config::load().enable_ai {
-        "dblp,crossref,arxiv,openalex,semanticscholar,openlibrary,wikipedia,gallica,gemini_ai"
-            .to_string()
-    } else {
-        "dblp,crossref,arxiv,openalex,semanticscholar,openlibrary,wikipedia,gallica".to_string()
-    };
-    let src_list = Arc::new(
-        args.sources
-            .clone()
-            .unwrap_or(default_srcs)
-            .split(',')
-            .map(|s| s.trim().to_string())
-            .collect::<Vec<_>>(),
-    );
-
+    let src_list = Arc::new(audit_sources(args.sources.as_deref()));
     let doi_cache = DoiCache::new();
     let mut audited_items = verify_all_entries(
         &db.entries,
@@ -286,7 +272,20 @@ async fn run_audit_pipeline(
     Ok((output_content, audited_items))
 }
 
-async fn verify_all_entries(
+/// Registries `dider audit` queries: `requested` (comma-separated) or the
+/// default set, which includes AI only when it is enabled.
+pub(crate) fn audit_sources(requested: Option<&str>) -> Vec<String> {
+    let base = "dblp,crossref,arxiv,openalex,semanticscholar,openlibrary,wikipedia,gallica";
+    let default = if crate::config::Config::load().enable_ai {
+        format!("{base},gemini_ai")
+    } else {
+        base.to_string()
+    };
+    let list = requested.map_or(default, str::to_string);
+    list.split(',').map(|s| s.trim().to_string()).collect()
+}
+
+pub(crate) async fn verify_all_entries(
     entries: &[BibEntry],
     client: Arc<reqwest::Client>,
     sources: Arc<Vec<String>>,
@@ -651,7 +650,7 @@ async fn verify_dead_doi_or_search(
 }
 
 /// Human-readable explanation of why a DOI was classified as fabricated.
-fn describe_doi_failure(status_code: Option<u16>) -> String {
+pub(crate) fn describe_doi_failure(status_code: Option<u16>) -> String {
     match status_code {
         Some(code) => format!("HTTP {code} on doi.org"),
         None => "malformed DOI syntax".to_string(),

@@ -194,10 +194,45 @@ fn test_canonical_output_flags() {
         vec![
             "dider", "latex", "extract", "doc.tex", "--output", "out.bib",
         ],
+        vec![
+            "dider",
+            "latex",
+            "preflight",
+            "doc.tex",
+            "--output",
+            "out.bib",
+        ],
     ];
     for cmd in output_cases {
         assert!(parse_cli(&cmd).is_ok(), "Failed to parse output: {:?}", cmd);
     }
+}
+
+#[test]
+fn test_latex_preflight_interface_is_minimal() {
+    let mut cmd = Cli::command();
+    cmd.build();
+    let preflight = cmd
+        .find_subcommand_mut("latex")
+        .and_then(|l| l.find_subcommand_mut("preflight"))
+        .expect("latex preflight");
+    let own: BTreeSet<&str> = preflight
+        .get_arguments()
+        .filter(|a| !a.is_global_set())
+        .map(|a| a.get_id().as_str())
+        .collect();
+    let expected: BTreeSet<&str> = ["file", "bib", "output", "no_audit"].into_iter().collect();
+    assert_eq!(own, expected);
+    let lines = preflight.render_help().to_string().lines().count();
+    assert!(lines <= 21, "latex preflight -h has {lines} lines");
+    for args in [
+        vec!["dider", "latex", "preflight", "p.tex", "--bib", "r.bib"],
+        vec!["dider", "latex", "preflight", "p.tex", "--no-audit"],
+        vec!["dider", "latex", "preflight", "p.tex", "-E"],
+    ] {
+        assert!(parse_cli(&args).is_ok(), "{args:?}");
+    }
+    assert!(parse_cli(&["dider", "latex", "preflight", "p.tex", "--dry-run"]).is_err());
 }
 
 #[test]

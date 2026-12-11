@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `dider latex preflight <paper.tex> [-b refs.bib] [-o out.bib] [--no-audit]`: one read-only pre-submission check. It reports missing citations (across `\input` files) and, with `-b`, unused entries, builds the minimal extracted `.bib` (cited entries, crossref parents, and only the referenced `@string` macros), lints it, and runs the registry audit of the extracted entries. The report ends with a PASS/FAIL line, and the exit status is non-zero on missing citations, lint errors, or audit findings. The `.tex` files and the source bibliography are never modified. The extracted `.bib` is written only with `-o`. The audit is skipped with `--no-audit` or when network requests are disabled, and reported as inconclusive when registries are unreachable.
+
+### Changed
+
+- `dider latex check` without `--bib` under `--nocfg` now says to pass `--bib`, instead of suggesting `dider config init`.
+
 ## [0.2.38] - 2026-12-02
 
 ## [0.2.37] - 2026-11-19

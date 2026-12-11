@@ -144,6 +144,30 @@ fn test_canonical_latex_config_enrich_routes() {
         })
     ));
 
+    let cli = parse_cli(&[
+        "dider",
+        "latex",
+        "preflight",
+        "paper.tex",
+        "-b",
+        "refs.bib",
+        "-o",
+        "submit.bib",
+        "--no-audit",
+    ])
+    .expect("l p");
+    match cli.command {
+        Some(Commands::Latex {
+            action: commands::latex::LatexAction::Preflight(args),
+        }) => {
+            assert_eq!(args.file, "paper.tex");
+            assert_eq!(args.bib.as_deref(), Some("refs.bib"));
+            assert_eq!(args.output.as_deref(), Some("submit.bib"));
+            assert!(args.no_audit);
+        }
+        other => panic!("expected latex preflight, got {other:?}"),
+    }
+
     let cli = parse_cli(&["dider", "config", "show"]).expect("c s");
     assert!(matches!(
         cli.command,
@@ -423,6 +447,7 @@ const ALL_EXAMPLE_SUBCOMMANDS: &[&[&str]] = &[
     &["latex", "check"],
     &["latex", "extract"],
     &["latex", "fix-keys"],
+    &["latex", "preflight"],
     &["latex"],
     &[],
 ];
@@ -510,6 +535,7 @@ fn test_mandatory_positional_arguments_rejected_when_missing() {
         vec!["dider", "latex", "check"],
         vec!["dider", "latex", "extract"],
         vec!["dider", "latex", "fix-keys"],
+        vec!["dider", "latex", "preflight"],
         vec!["dider", "bibfile", "add"],
         vec!["dider", "bibfile", "find"],
         vec!["dider", "bibfile", "add"],
