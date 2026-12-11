@@ -617,7 +617,7 @@ The entry stays in its triage section; a `%% dider-audit:` banner is written abo
 }
 ```
 
-Re-running is idempotent: only lines starting with `%% dider-audit:` are regenerated, and a fresh Crossref answer rewrites or removes `dider_update`. When Crossref is not consulted (offline, rate limited, or `-s` without `crossref`), recorded notices are kept and marked as carried over from an earlier audit. The lookup costs one request per distinct DOI; it is shared with the Crossref resolver and stored in the network cache (`dider --refresh-cache audit ...` re-checks). DataCite DOIs (arXiv `10.48550/`, Zenodo `10.5281/`) are skipped. `dider audit --reset` removes all `dider_*` fields and banners.
+Re-running is idempotent: only lines starting with `%% dider-audit:` are regenerated, and a fresh Crossref answer rewrites or removes `dider_update`. When Crossref is not consulted (offline, rate limited, or `-s` without `crossref`), recorded notices are kept and marked as carried over from an earlier audit. The lookup costs one request per distinct DOI; it is shared with the Crossref resolver (a record already returned by a Crossref search during the run is reused) and stored in the network cache (`dider --refresh-cache audit ...` re-checks). DataCite DOIs (arXiv `10.48550/`, Zenodo `10.5281/`) are skipped. `dider audit --reset` removes all `dider_*` fields and banners.
 
 ### Auditing Reference Authenticity from PDFs (`refs --audit`)
 You can also audit references extracted directly from a paper PDF:

@@ -161,8 +161,11 @@ fn test_update_banners_carry_the_sentinel() {
     assert!(updates::format_update_banner(&UpdateCheck::Checked(Vec::new())).is_none());
 }
 
-/// Two retracted entries (one with a user comment), one with a correction
-/// and an untouched one, all in the Verified block.
+/// Notice DOI with characters that BibTeX tooling likes to rewrite.
+const ODD_NOTICE_DOI: &str = "10.1007/978-3-540_12345_6<x>&y#z~w;2-2";
+
+/// Two retracted entries (one with a user comment), an untouched one and
+/// an erratum whose notice DOI has special characters, all Verified.
 fn flagged_items() -> Vec<AuditedItem> {
     let mut wakefield = verified_item("wakefield1998", WAKEFIELD_DOI);
     wakefield.updates = UpdateCheck::Checked(parse_update_notices(&fixture_message(
@@ -176,7 +179,17 @@ fn flagged_items() -> Vec<AuditedItem> {
     in_place.updates =
         UpdateCheck::Checked(parse_update_notices(&fixture_message(RETRACTED_IN_PLACE)));
     let plain = verified_item("plain2020", "10.1000/plain");
-    let mut items = vec![wakefield, in_place, plain];
+    let mut odd = verified_item("odd2019", "10.1007/978-3-540_1");
+    odd.updates = UpdateCheck::Checked(parse_update_notices(&serde_json::json!({
+        "DOI": "10.1007/978-3-540_1",
+        "updated-by": [{
+            "type": "erratum",
+            "DOI": ODD_NOTICE_DOI,
+            "source": "publisher",
+            "updated": {"date-parts": [[2019, 4]]}
+        }]
+    })));
+    let mut items = vec![wakefield, in_place, plain, odd];
     items.iter_mut().for_each(updates::stamp_update_field);
     items
 }
@@ -211,7 +224,8 @@ fn test_update_annotations_are_idempotent_under_both_parsers() {
         partition_and_format_bibliography(&items, &ShortcutRegistry::default(), true, &mut db);
 
     assert_eq!(first.matches("[PUBLISHER NOTICE: RETRACTION]").count(), 2);
-    assert_eq!(first.matches("dider_update").count(), 2);
+    assert_eq!(first.matches("dider_update").count(), 3);
+    assert!(first.contains(&format!("ERRATUM notice {ODD_NOTICE_DOI} (2019-04")));
     let banner_pos = first.find("[PUBLISHER NOTICE: RETRACTION]").unwrap();
     let comment_pos = first.find("% keep: discussed in Section 2").unwrap();
     let entry_pos = first.find("@article{wakefield1998,").unwrap();
@@ -242,13 +256,66 @@ fn test_recorded_field_survives_reparse() {
     let mut db = BibDatabase::new();
     let out =
         partition_and_format_bibliography(&items, &ShortcutRegistry::default(), true, &mut db);
-    let (parsed, _) = crate::commands::fix::fix_and_parse(&out, true).unwrap();
-    for item in &items[..2] {
-        let field = parsed
-            .get(&item.entry.key)
-            .and_then(|e| e.fields.get(UPDATE_FIELD))
-            .expect("field written");
-        assert_eq!(decode_update_field(field), item.updates.notices());
+    let parses = [
+        crate::commands::fix::fix_and_parse(&out, true).unwrap().0,
+        crate::parser::Engine::Nom.parse(&out).unwrap(),
+        crate::parser::Engine::Biblatex.parse(&out).unwrap(),
+    ];
+    for parsed in &parses {
+        for item in items.iter().filter(|i| !i.updates.notices().is_empty()) {
+            let field = parsed
+                .get(&item.entry.key)
+                .and_then(|e| e.fields.get(UPDATE_FIELD))
+                .expect("field written");
+            assert_eq!(decode_update_field(field), item.updates.notices());
+        }
+    }
+}
+
+/// Simulates a re-run in which Crossref is not consulted: recorded notices
+/// are carried from the reparsed `dider_update` field.
+async fn carried_reaudit(previous: &[AuditedItem], mut db: BibDatabase) -> String {
+    drop_dider_generated_comments(&mut db);
+    let mut items: Vec<AuditedItem> = previous
+        .iter()
+        .map(|old| AuditedItem {
+            entry: db.get(&old.entry.key).expect("entry survives").clone(),
+            ..old.clone()
+        })
+        .collect();
+    let works = CrossrefWorks::new();
+    let client = Arc::new(unreachable_client());
+    updates::check_publisher_updates(&mut items, client, &works, 1, false).await;
+    items.iter_mut().for_each(updates::stamp_update_field);
+    partition_and_format_bibliography(&items, &ShortcutRegistry::default(), true, &mut db)
+}
+
+#[tokio::test]
+async fn test_carried_notices_are_idempotent_under_both_parsers() {
+    let items = flagged_items();
+    let mut db = BibDatabase::new();
+    let first =
+        partition_and_format_bibliography(&items, &ShortcutRegistry::default(), true, &mut db);
+    let parse_all = |content: &str| {
+        [
+            crate::commands::fix::fix_and_parse(content, true)
+                .unwrap()
+                .0,
+            crate::parser::Engine::Nom.parse(content).unwrap(),
+            crate::parser::Engine::Biblatex.parse(content).unwrap(),
+        ]
+    };
+    let [fixed, nom, biblatex] = parse_all(&first);
+    let carried = carried_reaudit(&items, fixed).await;
+    assert_eq!(carried_reaudit(&items, nom).await, carried);
+    assert_eq!(carried_reaudit(&items, biblatex).await, carried);
+    assert_eq!(carried.matches("Recorded by an earlier audit").count(), 3);
+    assert!(carried.contains(&format!("ERRATUM notice {ODD_NOTICE_DOI} (2019-04")));
+    for line in first.lines().filter(|l| !l.starts_with("%%")) {
+        assert!(carried.contains(line), "field text must not drift: {line}");
+    }
+    for again in parse_all(&carried) {
+        assert_eq!(carried_reaudit(&items, again).await, carried);
     }
 }
 

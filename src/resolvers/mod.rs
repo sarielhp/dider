@@ -377,6 +377,10 @@ impl CrossrefResolver {
             Some(it) => it,
             None => return Vec::new(),
         };
+        let works = crossref_updates::CrossrefWorks::global();
+        for item in items {
+            works.remember(item).await;
+        }
         items.iter().filter_map(Self::build_candidate).collect()
     }
 

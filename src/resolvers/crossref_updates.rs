@@ -457,6 +457,21 @@ impl CrossrefWorks {
         }
     }
 
+    /// Records a works record already received from a Crossref search (its
+    /// items are full works records), so a later lookup of the same DOI
+    /// costs no request. An existing or in-flight answer is kept.
+    pub async fn remember(&self, message: &Value) {
+        let Some(doi) = message.get("DOI").and_then(Value::as_str) else {
+            return;
+        };
+        let clean = Matcher::clean_doi(doi);
+        if clean.is_empty() || !crate::matcher::DOI_OK.is_match(&clean) {
+            return;
+        }
+        let cell = self.entries.lock().await.entry(clean).or_default().clone();
+        let _ = cell.set(Some(Arc::new(message.clone())));
+    }
+
     /// Pre-seeds a definitive answer (`None` = HTTP 404) for tests.
     #[cfg(test)]
     pub(crate) async fn seed(&self, doi: &str, message: Option<Value>) {

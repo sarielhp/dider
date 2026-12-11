@@ -239,3 +239,26 @@ async fn test_crossref_works_memo_serves_seeded_answers() {
         WorkLookup::Unavailable
     ));
 }
+
+#[tokio::test]
+async fn test_remembered_search_item_serves_later_lookup_without_request() {
+    let works = CrossrefWorks::new();
+    let item = message(RETRACTED_IN_PLACE);
+    works.remember(&item).await;
+    works.remember(&json!({"title": ["no DOI"]})).await;
+    // A remembered answer never replaces an existing one.
+    works.seed("10.1000/known", None).await;
+    works
+        .remember(&json!({"DOI": "10.1000/KNOWN", "updated-by": []}))
+        .await;
+
+    let client = offline_client();
+    match works.lookup(&client, "10.1007/S11558-011-9105-X").await {
+        WorkLookup::Found(msg) => assert!(parse_update_notices(&msg)[0].is_serious()),
+        other => panic!("expected remembered record, got {other:?}"),
+    }
+    assert!(matches!(
+        works.lookup(&client, "10.1000/known").await,
+        WorkLookup::NotFound
+    ));
+}
