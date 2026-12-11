@@ -37,11 +37,13 @@ pub enum BibAction {
 
     #[command(
         about = "Coverage & stats for bibliography",
-        long_about = "Analyzes the specified bibliography file or configured 'main_bib' and displays summary statistics:\n  - Total number of entries\n  - DOI coverage percentage and count (non-empty doi fields)\n  - URL coverage percentage and count (non-empty url fields)\n  - Breakdown of entry types formatted as a clean table."
+        long_about = "Analyzes the specified bibliography file or configured 'main_bib' and displays summary statistics:\n  - Total number of entries\n  - DOI coverage percentage and count (non-empty doi fields)\n  - URL coverage percentage and count (non-empty url fields)\n  - Breakdown of entry types formatted as a clean table.\n\nWith --json, prints one JSON document ({file, total, with_doi, with_url, types}) on stdout instead of the text report."
     )]
     Stats {
         #[arg(short = 'f', long = "file", help = "Bibliography file to analyze")]
         file: Option<String>,
+        #[arg(long = "json", help = "Print stats as JSON on stdout")]
+        json: bool,
     },
 
     #[command(
@@ -135,7 +137,7 @@ pub enum BibAction {
 
     #[command(
         about = "Strict structural & syntax validation",
-        long_about = "Performs strict structural, syntactic, and semantic validation on <file.bib>.\n\nChecks for:\n  - Unbalanced braces and quotes\n  - Missing required fields (author, title, year/date)\n  - Missing citation keys\n  - Duplicate citation keys within the database\n  - Unknown venue names that should use canonical @string macro shortcuts\n\nExits with status code 1 if errors are found."
+        long_about = "Performs strict structural, syntactic, and semantic validation on <file.bib>.\n\nChecks for:\n  - Unbalanced braces and quotes\n  - Missing required fields (author, title, year/date)\n  - Missing citation keys\n  - Duplicate citation keys within the database\n  - Unknown venue names that should use canonical @string macro shortcuts\n\nExits with status code 1 if errors are found. With --json, prints one JSON document ({file, ok, errors, warnings}) on stdout instead of the text report; the exit status is unchanged."
     )]
     Lint(crate::commands::lint::LintArgs),
 
@@ -270,7 +272,7 @@ pub async fn run(action: BibAction) -> anyhow::Result<()> {
             no_enrich,
         } => handle_add(source, keys, file, no_enrich).await,
         BibAction::Find { query, file } => handle_find(query, file).await,
-        BibAction::Stats { file } => handle_stats(file).await,
+        BibAction::Stats { file, json } => handle_stats(file, json).await,
         BibAction::Merge {
             source,
             target,
@@ -306,7 +308,7 @@ pub async fn run(action: BibAction) -> anyhow::Result<()> {
             )
             .await
         }
-        BibAction::Lint(args) => crate::commands::lint::run(&args.file).await,
+        BibAction::Lint(args) => crate::commands::lint::run(&args).await,
         BibAction::Fix(args) => crate::commands::fix::run(args).await,
         BibAction::Pdf {
             pdf_file,
@@ -399,8 +401,8 @@ async fn handle_find(query: Vec<String>, file: Option<String>) -> anyhow::Result
     crate::commands::find::run(&query, file.as_deref()).await
 }
 
-async fn handle_stats(file: Option<String>) -> anyhow::Result<()> {
-    crate::commands::stats::run(file.as_deref()).await
+async fn handle_stats(file: Option<String>, json: bool) -> anyhow::Result<()> {
+    crate::commands::stats::run(file.as_deref(), json).await
 }
 
 async fn handle_merge(

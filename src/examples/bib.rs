@@ -160,7 +160,7 @@ pub fn run_stats() {
     println!("{}", "=== dider bibfile stats ===".bold().green());
     println!("Analyze main bibliography: entry counts, types breakdown, and DOI/URL coverage.\n");
     println!("{}", "Usage:".bold().cyan());
-    println!("  dider bibfile stats [-f <file.bib>]\n");
+    println!("  dider bibfile stats [-f <file.bib>] [--json]\n");
     println!("{}", "Examples:".bold().cyan());
     print_example(
         "Generate coverage and entry statistics report",
@@ -169,6 +169,10 @@ pub fn run_stats() {
     print_example(
         "Analyze a specific bibliography",
         "dider bibfile stats -f refs.bib",
+    );
+    print_example(
+        "Machine-readable stats for scripts (one JSON document on stdout)",
+        "dider bibfile stats -f refs.bib --json | jq .with_doi",
     );
 }
 

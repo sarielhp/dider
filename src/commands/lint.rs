@@ -6,14 +6,17 @@ use std::path::Path;
 #[derive(Parser, Debug, Clone)]
 #[command(
     about = "Strict structural & syntax validation",
-    long_about = "Performs strict structural, syntactic, and semantic validation on <file.bib>.\n\nChecks for:\n  - Unbalanced braces and quotes\n  - Missing required fields (author, title, year/date)\n  - Missing citation keys\n  - Duplicate citation keys within the database (BibTeX ignores case)\n  - % comments inside entries, repeated fields, and stray '@' between entries\n  - Duplicate entries 'bibfile fix' would merge, and suspected duplicates\n  - @string definitions out of dependency order, in cycles, or redefined differently\n  - crossref targets missing or placed before the entries citing them\n  - Empty fields\n  - Names and acronyms in titles 'bibfile fix' would brace (from its title-word cache; no network)\n  - Hyphenated surnames not written Har{-}Peled\n  - Journal or booktitle values with at most one letter\n  - Unicode, and accents or math not in braces, which 'bibfile fix' converts to LaTeX\n  - Unknown venue names that should use canonical @string macro shortcuts\n\nAlso lists, as [INFO] lines, entries with unresolved <field>_alt alternatives left by 'dider enrich'; they are not problems.\n\nExits with status code 1 if errors are found."
+    long_about = "Performs strict structural, syntactic, and semantic validation on <file.bib>.\n\nChecks for:\n  - Unbalanced braces and quotes\n  - Missing required fields (author, title, year/date)\n  - Missing citation keys\n  - Duplicate citation keys within the database (BibTeX ignores case)\n  - % comments inside entries, repeated fields, and stray '@' between entries\n  - Duplicate entries 'bibfile fix' would merge, and suspected duplicates\n  - @string definitions out of dependency order, in cycles, or redefined differently\n  - crossref targets missing or placed before the entries citing them\n  - Empty fields\n  - Names and acronyms in titles 'bibfile fix' would brace (from its title-word cache; no network)\n  - Hyphenated surnames not written Har{-}Peled\n  - Journal or booktitle values with at most one letter\n  - Unicode, and accents or math not in braces, which 'bibfile fix' converts to LaTeX\n  - Unknown venue names that should use canonical @string macro shortcuts\n\nAlso lists, as [INFO] lines, entries with unresolved <field>_alt alternatives left by 'dider enrich'; they are not problems.\n\nExits with status code 1 if errors are found. With --json, prints one JSON document ({file, ok, errors, warnings, infos}) on stdout instead of the text report; the exit status is unchanged."
 )]
 pub struct LintArgs {
     #[arg(help = "Path to .bib file to validate")]
     pub file: String,
+    #[arg(long = "json", help = "Print findings as JSON on stdout")]
+    pub json: bool,
 }
 
-pub async fn run(file_path: &str) -> anyhow::Result<()> {
+pub async fn run(args: &LintArgs) -> anyhow::Result<()> {
+    let file_path = args.file.as_str();
     if file_path.is_empty() {
         eprintln!("Usage: dider bibfile lint <file.bib>");
         std::process::exit(1);
@@ -31,6 +34,9 @@ pub async fn run(file_path: &str) -> anyhow::Result<()> {
     let content = std::fs::read_to_string(path)
         .map_err(|e| anyhow::anyhow!("failed to read '{}': {e}", path.display()))?;
     let results = lint_content(&content, file_path)?;
+    if args.json {
+        return report_lint_json(file_path, &results);
+    }
     report_lint_results(&results)
 }
 
@@ -45,6 +51,25 @@ pub(crate) fn lint_content(content: &str, name: &str) -> anyhow::Result<crate::l
     let mut results = Linter::lint(&bib, Some(&shortcuts));
     add_source_findings(&source, &mut results);
     Ok(results)
+}
+
+/// `bibfile lint --json` document: the file name plus the linter findings,
+/// verbatim. `ok` is false exactly when the exit status is 1.
+#[derive(serde::Serialize)]
+struct LintJson<'a> {
+    file: &'a str,
+    ok: bool,
+    #[serde(flatten)]
+    results: &'a crate::linter::LintResult,
+}
+
+fn report_lint_json(file: &str, results: &crate::linter::LintResult) -> anyhow::Result<()> {
+    let ok = results.errors.is_empty();
+    crate::ui::print_json(&LintJson { file, ok, results })?;
+    if !ok {
+        std::process::exit(1);
+    }
+    Ok(())
 }
 
 /// Problems that make BibTeX itself fail are errors; repeats with the

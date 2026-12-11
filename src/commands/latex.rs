@@ -4,7 +4,7 @@ use clap::Subcommand;
 pub enum LatexAction {
     #[command(
         about = "Check \\cite citations in .tex against .bib",
-        long_about = "Scans a LaTeX document (.tex) for all \\cite{...} commands and verifies that every cited key exists in the bibliography.\n\nUses the configured 'main_bib' by default, or an explicit bibliography passed with --bib.\n\nReports any missing citation keys and exits with a non-zero exit code if citations are unresolved."
+        long_about = "Scans a LaTeX document (.tex) for all \\cite{...} commands and verifies that every cited key exists in the bibliography.\n\nUses the configured 'main_bib' by default, or an explicit bibliography passed with --bib.\n\nReports any missing citation keys and exits with a non-zero exit code if citations are unresolved.\n\nWith --json, prints one JSON document ({tex_file, bib_file, total_citations, missing, ok}) on stdout instead of the text report; the exit status is unchanged."
     )]
     Check {
         #[arg(help = "LaTeX document (.tex) to audit")]
@@ -16,6 +16,8 @@ pub enum LatexAction {
             long_help = "Explicit bibliography file to check against (overrides main_bib)"
         )]
         bib: Option<String>,
+        #[arg(long = "json", help = "Print the result as JSON on stdout")]
+        json: bool,
     },
 
     #[command(
@@ -98,7 +100,7 @@ pub enum LatexAction {
 
 pub async fn run(action: LatexAction) -> anyhow::Result<()> {
     match action {
-        LatexAction::Check { file, bib } => handle_check(file, bib).await,
+        LatexAction::Check { file, bib, json } => handle_check(file, bib, json).await,
         LatexAction::Extract {
             file,
             output,
@@ -131,8 +133,8 @@ pub async fn run(action: LatexAction) -> anyhow::Result<()> {
     }
 }
 
-async fn handle_check(file: String, bib: Option<String>) -> anyhow::Result<()> {
-    crate::commands::check_citations::run(&file, bib).await
+async fn handle_check(file: String, bib: Option<String>, json: bool) -> anyhow::Result<()> {
+    crate::commands::check_citations::run(&file, bib, json).await
 }
 
 async fn handle_fix_keys_one(file: String, bib: Option<String>) -> anyhow::Result<()> {

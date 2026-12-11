@@ -80,7 +80,7 @@ pub enum Commands {
     #[command(
         name = "audit",
         about = "Audit and triage bibliography",
-        long_about = "Comprehensive bibliography audit: normalizes syntax, removes duplicate entries (same DOI, or same title, type, and year), verifies DOIs/arXiv IDs against academic registries, flags fabricated citations and semantic mismatches, enriches verified entries, flags retracted or corrected papers from Crossref update notices (incl. Retraction Watch; recorded in dider_update), and partitions the file into Verified, Unverified, and Quarantined blocks.\n\nModifies the file in place by default while preserving a pre-dider original in <file>.bak."
+        long_about = "Comprehensive bibliography audit: normalizes syntax, removes duplicate entries (same DOI, or same title, type, and year), verifies DOIs/arXiv IDs against academic registries, flags fabricated citations and semantic mismatches, enriches verified entries, flags retracted or corrected papers from Crossref update notices (incl. Retraction Watch; recorded in dider_update), and partitions the file into Verified, Unverified, and Quarantined blocks.\n\nModifies the file in place by default while preserving a pre-dider original in <file>.bak.\n\nWith --json, the report is printed as one JSON document on stdout instead of text (a --dry-run then prints no BibTeX preview); the bibliography written and the exit status are the same as without --json."
     )]
     Audit(commands::audit::AuditArgs),
 

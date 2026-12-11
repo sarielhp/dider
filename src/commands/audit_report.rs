@@ -1,49 +1,193 @@
-//! Terminal report for `dider audit`: flagged anomalies, integrity score and
-//! verdict. Child module of `commands::audit`; the data model lives there.
+//! Report for `dider audit`: flagged anomalies, integrity score and verdict,
+//! rendered either as terminal text or as one `--json` document. Child
+//! module of `commands::audit`; the data model lives there.
 
-use super::{AuditStatus, AuditedItem, DOI_UNREACHABLE_REASON, HallucinationReason};
+use super::{AuditArgs, AuditStatus, AuditedItem, DOI_UNREACHABLE_REASON, HallucinationReason};
 use colored::Colorize;
-use std::path::Path;
+use std::path::PathBuf;
 
-pub(super) fn print_citation_integrity_report(
+/// Everything one audit run produced: the rewritten bibliography text, the
+/// per-entry verdicts, and the duplicates collapsed before verification.
+pub(super) struct AuditOutcome {
+    pub content: String,
+    pub items: Vec<AuditedItem>,
+    pub dedup: crate::dedup::DedupReport,
+}
+
+/// Where the audited bibliography went.
+pub(super) enum Destination {
+    DryRun,
+    Output(String),
+    InPlace { backup: Option<PathBuf> },
+}
+
+/// Counts, integrity score, risk level and verdict of one audit. Both the
+/// text report and the JSON document are rendered from this.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub(super) struct AuditSummary {
+    pub total: usize,
+    pub verified: usize,
+    /// Unverified works before 1950 (reason starts with `HISTORICAL`).
+    pub historical_unverified: usize,
+    pub modern_unverified: usize,
+    pub hallucinations: usize,
+    /// Percentage of verified entries, 0-100 (100 for an empty file).
+    pub integrity_score: f64,
+    /// `LOW`, `MEDIUM` or `HIGH`.
+    pub risk: &'static str,
+    pub verdict: &'static str,
+}
+
+impl AuditSummary {
+    pub(super) fn from_items(audited: &[AuditedItem]) -> Self {
+        let total = audited.len();
+        let count = |pred: &dyn Fn(&AuditStatus) -> bool| {
+            audited.iter().filter(|a| pred(&a.status)).count()
+        };
+        let verified = count(&|s| matches!(s, AuditStatus::Verified { .. }));
+        let historical_unverified = count(
+            &|s| matches!(s, AuditStatus::Unverified { reason } if reason.starts_with("HISTORICAL")),
+        );
+        let hallucinations = count(&|s| matches!(s, AuditStatus::Hallucination(_)));
+        let modern_unverified =
+            total.saturating_sub(verified + historical_unverified + hallucinations);
+        let integrity_score = if total == 0 {
+            100.0
+        } else {
+            (verified as f64 / total as f64) * 100.0
+        };
+        Self {
+            total,
+            verified,
+            historical_unverified,
+            modern_unverified,
+            hallucinations,
+            integrity_score,
+            risk: risk_label(hallucinations, modern_unverified),
+            verdict: verdict_text(hallucinations, modern_unverified, historical_unverified),
+        }
+    }
+}
+
+fn risk_label(hallucinations: usize, modern_unverified: usize) -> &'static str {
+    if modern_unverified + hallucinations == 0 {
+        "LOW"
+    } else if hallucinations == 0 && modern_unverified <= 2 {
+        "MEDIUM"
+    } else {
+        "HIGH"
+    }
+}
+
+fn verdict_text(hallucinations: usize, modern: usize, historical: usize) -> &'static str {
+    if hallucinations > 0 || modern > 3 {
+        "Strong evidence of unvetted LLM reference generation."
+    } else if modern > 0 {
+        "Moderate anomaly rate. Verify unindexed citations manually."
+    } else if historical > 0 {
+        "All modern citations verified; classical works require digital archive consultation."
+    } else {
+        "Citations appear authentic and registry-verified."
+    }
+}
+
+/// Prints the report for a finished audit: the `--json` document when
+/// requested, the terminal text otherwise. The bibliography is already
+/// written; this never touches it.
+pub(super) fn emit_report(
+    args: &AuditArgs,
+    outcome: &AuditOutcome,
+    destination: &Destination,
+) -> anyhow::Result<()> {
+    if args.json {
+        return crate::ui::print_json(&build_json_report(args, outcome, destination));
+    }
+    let (backup, message) = match destination {
+        Destination::DryRun => (None, "[Dry run: no files modified]".to_string()),
+        Destination::Output(path) => (None, format!("Audited bibliography written to {path}.")),
+        Destination::InPlace { backup } => (
+            backup.as_deref(),
+            format!("Saved audited bibliography in place to {}.", args.file),
+        ),
+    };
+    print_citation_integrity_report(&outcome.items, backup, &message);
+    Ok(())
+}
+
+/// The `dider audit --json` document. Field names are part of the CLI
+/// contract documented in docs/guide.md.
+#[derive(serde::Serialize)]
+pub(super) struct AuditJson<'a> {
+    pub file: &'a str,
+    /// `dry_run`, `output` or `in_place`.
+    pub mode: &'static str,
+    /// Path the audited bibliography was written to; null for a dry run.
+    pub written_to: Option<String>,
+    /// Backup copy created by this run, if any.
+    pub backup: Option<String>,
+    pub summary: AuditSummary,
+    pub duplicates: &'a crate::dedup::DedupReport,
+    pub entries: Vec<AuditEntryJson<'a>>,
+}
+
+/// One audited entry: identity fields plus its [`AuditStatus`], flattened
+/// (`status` is `verified`, `unverified` or `hallucination`).
+#[derive(serde::Serialize)]
+pub(super) struct AuditEntryJson<'a> {
+    pub key: &'a str,
+    pub entry_type: &'a str,
+    pub title: Option<&'a str>,
+    #[serde(flatten)]
+    pub status: &'a AuditStatus,
+}
+
+pub(super) fn build_json_report<'a>(
+    args: &'a AuditArgs,
+    outcome: &'a AuditOutcome,
+    destination: &Destination,
+) -> AuditJson<'a> {
+    let (mode, written_to, backup) = match destination {
+        Destination::DryRun => ("dry_run", None, None),
+        Destination::Output(path) => ("output", Some(path.clone()), None),
+        Destination::InPlace { backup } => (
+            "in_place",
+            Some(args.file.clone()),
+            backup.as_ref().map(|b| b.display().to_string()),
+        ),
+    };
+    let entries = outcome
+        .items
+        .iter()
+        .map(|item| AuditEntryJson {
+            key: &item.entry.key,
+            entry_type: &item.entry.entry_type,
+            title: item.entry.fields.get("title").map(String::as_str),
+            status: &item.status,
+        })
+        .collect();
+    AuditJson {
+        file: &args.file,
+        mode,
+        written_to,
+        backup,
+        summary: AuditSummary::from_items(&outcome.items),
+        duplicates: &outcome.dedup,
+        entries,
+    }
+}
+
+fn print_citation_integrity_report(
     audited: &[AuditedItem],
-    bak_path: Option<&Path>,
-    dest_msg: Option<&str>,
+    bak_path: Option<&std::path::Path>,
+    dest_msg: &str,
 ) {
     print_flagged_anomalies(audited);
     print_publisher_notices(audited);
-    let total = audited.len();
-    let verified = audited
-        .iter()
-        .filter(|a| matches!(a.status, AuditStatus::Verified { .. }))
-        .count();
-    let historical_unverified = audited
-        .iter()
-        .filter(|a| matches!(&a.status, AuditStatus::Unverified { reason } if reason.starts_with("HISTORICAL")))
-        .count();
-    let hallucinations = audited
-        .iter()
-        .filter(|a| matches!(a.status, AuditStatus::Hallucination(_)))
-        .count();
-    let modern_unverified = total.saturating_sub(verified + historical_unverified + hallucinations);
-
-    let verified_pct = if total == 0 {
-        100.0
-    } else {
-        (verified as f64 / total as f64) * 100.0
-    };
-    print_audit_verdict(
-        verified_pct,
-        historical_unverified,
-        modern_unverified,
-        hallucinations,
-    );
+    print_audit_verdict(&AuditSummary::from_items(audited));
     if let Some(bak) = bak_path {
         println!("Created safety backup copy at {}.", bak.display());
     }
-    if let Some(msg) = dest_msg {
-        println!("{msg}");
-    }
+    println!("{dest_msg}");
 }
 
 fn print_flagged_anomalies(audited: &[AuditedItem]) {
@@ -173,46 +317,28 @@ fn print_publisher_notices(audited: &[AuditedItem]) {
     }
 }
 
-fn print_audit_verdict(
-    verified_pct: f64,
-    historical_unverified: usize,
-    modern_unverified: usize,
-    hallucinations: usize,
-) {
+fn print_audit_verdict(summary: &AuditSummary) {
     println!(
         "{}",
         "----------------------------------------------------".bold()
     );
-    println!("Integrity Score: {:.1}%", verified_pct);
-    if historical_unverified > 0 {
+    println!("Integrity Score: {:.1}%", summary.integrity_score);
+    if summary.historical_unverified > 0 {
         println!(
             "Historical Works (<1950): {} unindexed in modern registries (digital archive review recommended)",
-            historical_unverified
+            summary.historical_unverified
         );
     }
-    let suspicious_count = modern_unverified + hallucinations;
-    let (risk_label, risk_color) = if suspicious_count == 0 {
-        ("LOW", "green")
-    } else if hallucinations == 0 && modern_unverified <= 2 {
-        ("MEDIUM", "yellow")
-    } else {
-        ("HIGH", "red")
+    let risk_color = match summary.risk {
+        "LOW" => "green",
+        "MEDIUM" => "yellow",
+        _ => "red",
     };
-    let unverified_pct = 100.0 - verified_pct;
+    let unverified_pct = 100.0 - summary.integrity_score;
     println!(
         "Hallucination Risk: {} ({:.1}% unverified or invalid)",
-        risk_label.color(risk_color).bold(),
+        summary.risk.color(risk_color).bold(),
         unverified_pct
     );
-
-    let verdict = if hallucinations > 0 || modern_unverified > 3 {
-        "Strong evidence of unvetted LLM reference generation."
-    } else if modern_unverified > 0 {
-        "Moderate anomaly rate. Verify unindexed citations manually."
-    } else if historical_unverified > 0 {
-        "All modern citations verified; classical works require digital archive consultation."
-    } else {
-        "Citations appear authentic and registry-verified."
-    };
-    println!("Verdict: {}\n", verdict.bold());
+    println!("Verdict: {}\n", summary.verdict.bold());
 }

@@ -28,6 +28,7 @@
 - **PDF Cited References & AI Hallucination Audit (`dider bibfile refs` / `dider audit`)**: Extracts cited references from paper PDFs, resolves metadata against registries, and audits citation authenticity with a 4-tier triage report.
 - **Retraction & Correction Flags (`dider audit`)**: Reads Crossref update notices (including the Retraction Watch database) for every verified DOI; retracted, withdrawn, and expression-of-concern papers get a warning banner and a `dider_update` field with the notice DOI and date, while corrections and errata are reported as informational.
 - **Linting (`dider bibfile lint`)**: Performs strict structural and semantic validation on BibTeX files.
+- **JSON Reports (`--json`)**: `audit`, `bibfile lint`, `bibfile stats`, and `latex check` can print one machine-readable JSON document on stdout for scripts and CI.
 
 ## Installation
 
@@ -204,6 +205,14 @@ dider latex preflight paper.tex -b refs.bib -o submit.bib
 
 # Same without network access (skips the registry audit):
 dider latex preflight paper.tex -b refs.bib --no-audit
+```
+
+### Machine-Readable Reports (`--json`)
+`dider audit`, `dider bibfile lint`, `dider bibfile stats`, and `dider latex check` accept `--json`: stdout then holds a single JSON document (field reference in the [guide](docs/guide.md#machine-readable-json-output---json)), human-readable lines go to stderr or are dropped, and exit codes are unchanged. `audit --json` writes the same bibliography as plain `audit`.
+```bash
+dider bibfile lint refs.bib --json | jq '.errors | length'
+dider latex check paper.tex --json | jq -r '.missing[]'
+dider audit refs.bib --dry-run --json > audit.json
 ```
 
 ### 10. Extract Cited References from PDF & Audit Hallucinations

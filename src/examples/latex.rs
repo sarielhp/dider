@@ -50,7 +50,7 @@ pub fn run_check() {
     println!("{}", "=== dider latex check ===".bold().green());
     println!("Check \\cite citations in LaTeX document (.tex) against a bibliography.\n");
     println!("{}", "Usage:".bold().cyan());
-    println!("  dider latex check <file.tex> [--bib <file.bib>]\n");
+    println!("  dider latex check <file.tex> [--bib <file.bib>] [--json]\n");
     println!("{}", "Examples:".bold().cyan());
     print_example(
         "Audit manuscript against configured main_bib",
@@ -59,6 +59,10 @@ pub fn run_check() {
     print_example(
         "Audit manuscript against a specific local .bib file",
         "dider latex check paper.tex --bib references.bib",
+    );
+    print_example(
+        "List missing keys as JSON (exit status 1 if any are missing)",
+        "dider latex check paper.tex --json | jq -r '.missing[]'",
     );
 }
 

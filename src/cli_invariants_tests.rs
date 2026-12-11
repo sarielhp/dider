@@ -525,6 +525,32 @@ fn test_short_flags_have_one_meaning_across_the_tree() {
 }
 
 #[test]
+fn test_json_flag_only_on_reporting_commands() {
+    for args in [
+        vec!["dider", "audit", "refs.bib", "--json"],
+        vec!["dider", "audit", "refs.bib", "--dry-run", "--json"],
+        vec!["dider", "bibfile", "lint", "refs.bib", "--json"],
+        vec!["dider", "bibfile", "stats", "--json"],
+        vec!["dider", "bibfile", "stats", "-f", "refs.bib", "--json"],
+        vec!["dider", "bibfile", "-f", "refs.bib", "stats", "--json"],
+        vec!["dider", "latex", "check", "doc.tex", "--json"],
+        vec![
+            "dider", "latex", "check", "doc.tex", "-b", "refs.bib", "--json",
+        ],
+    ] {
+        assert!(parse_cli(&args).is_ok(), "{args:?} must parse");
+    }
+    for args in [
+        vec!["dider", "--json", "audit", "refs.bib"],
+        vec!["dider", "bibfile", "find", "x", "--json"],
+        vec!["dider", "latex", "extract", "doc.tex", "--json"],
+        vec!["dider", "bibfile", "fix", "refs.bib", "--json"],
+    ] {
+        assert!(parse_cli(&args).is_err(), "{args:?} must not parse");
+    }
+}
+
+#[test]
 fn test_removed_duplicate_commands_do_not_parse() {
     for args in [
         vec!["dider", "config", "set-main", "x.bib"],

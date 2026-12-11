@@ -28,6 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   report so an unchecked entry is not mistaken for a clean one.
 - `enrich metadata` records unresolved alternatives instead of silently choosing or dropping them: when sources disagree with the entry or with each other, or a candidate of the same kind (preprint, conference, journal, book) scores within 0.10 below `--min-score`, the differing `doi`, `title`, `year`, `volume` or `pages` values are written to `<field>_alt` (`_alt2`, `_alt3`) with a `%% dider-enrich: <field>_alt from <sources>` comment. Reruns merge without duplicates.
 - `bibfile lint` lists entries with `*_alt` fields as `[INFO]` lines (not errors).
+- `--json` on `dider audit`, `dider bibfile lint`, `dider bibfile stats`, and `dider latex check`: prints one JSON document on stdout (fields documented in docs/guide.md, "Machine-Readable JSON Output"); human-readable output goes to stderr or is suppressed, and exit codes are unchanged. `audit --json` writes the same bibliography as without `--json`; with `--dry-run` it prints no BibTeX preview.
 
 ### Changed
 - The previous `dider latex fix-keys` behavior (rewrite `\cite` keys from existing `% former-key:` comments

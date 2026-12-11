@@ -20,6 +20,18 @@ pub fn success(msg: &str) -> String {
     format!("{} {}", "✓".green().bold(), msg)
 }
 
+/// Print `value` as one pretty-printed JSON document on stdout. This is the
+/// only stdout write of a command run with `--json`; every human-readable
+/// line goes to stderr or is suppressed, so the output pipes into `jq`.
+pub fn print_json<T: serde::Serialize>(value: &T) -> anyhow::Result<()> {
+    use std::io::Write;
+    let text = serde_json::to_string_pretty(value)?;
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{text}")?;
+    out.flush()?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
