@@ -163,10 +163,9 @@ impl KeyGenerator {
                 _ if depth == 0
                     && (b[i] == b'a' || b[i] == b'A')
                     && (i == 0
-                        || field[..i]
-                            .chars()
-                            .next_back()
-                            .is_some_and(|c| c.is_whitespace() || c == '~'))
+                        || field[..i].chars().next_back().is_some_and(|c| {
+                            c.is_whitespace() || (c == '~' && !field[..i - 1].ends_with('\\'))
+                        }))
                     && i + 3 <= b.len()
                     && b[i..i + 3].eq_ignore_ascii_case(b"and")
                     && (i + 3 == b.len()
@@ -253,8 +252,9 @@ impl KeyGenerator {
         let last = if let Some((pre_comma, _post_comma)) = trimmed.split_once(',') {
             pre_comma.trim().to_string()
         } else {
-            let tokens: Vec<&str> = trimmed
-                .split(|c: char| c.is_whitespace() || c == '~')
+            let spaced = unescaped_ties_to_spaces(trimmed);
+            let tokens: Vec<&str> = spaced
+                .split(char::is_whitespace)
                 .filter(|t| !t.is_empty())
                 .collect();
             Self::take_particle_aware_surname(&tokens)
@@ -652,6 +652,17 @@ fn capitalize(s: &str) -> String {
         None => String::new(),
         Some(f) => f.to_uppercase().collect::<String>() + &chars.as_str().to_lowercase(),
     }
+}
+
+/// A tie `~` separates name parts, but `\~` is the tilde accent (`E{\~g}ecio{\~g}lu`).
+fn unescaped_ties_to_spaces(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev = '\0';
+    for c in s.chars() {
+        out.push(if c == '~' && prev != '\\' { ' ' } else { c });
+        prev = c;
+    }
+    out
 }
 
 fn fold_latin_accent(c: char) -> char {

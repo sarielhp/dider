@@ -727,6 +727,22 @@ fn test_tie_and_nbsp_separate_author_words() {
     let entry = make_test_entry("U.~Feige", "Graph Theory", "2001");
     assert_eq!(KeyGenerator::generate(&entry), "f-gt-01");
 
+    // `\~` is the tilde accent, not a tie (regressions seen in a real bib).
+    let entry = make_test_entry(
+        r#"J. Abello and {\"O}. E{\~g}ecio{\~g}lu"#,
+        "Graph Theory",
+        "1991",
+    );
+    assert_eq!(KeyGenerator::generate(&entry), "ae-gt-91");
+    let entry = make_test_entry(
+        r"Gregorio Hern{\'a}ndez-Pe{\~n}alver",
+        "Graph Theory",
+        "1994",
+    );
+    assert_eq!(KeyGenerator::generate(&entry), "h-gt-94");
+    let entry = make_test_entry(r"Fern\~andez and Smith", "Graph Theory", "1994");
+    assert_eq!(KeyGenerator::generate(&entry), "fs-gt-94");
+
     let entry = make_test_entry("Ludwig~van~Beethoven", "Symphony", "1824");
     assert_eq!(KeyGenerator::generate(&entry), "v-symph-24");
 
