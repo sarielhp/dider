@@ -59,7 +59,7 @@ impl Matcher {
         }
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn score(entry: &BibEntry, candidate: &Candidate) -> f64 {
         let prepared = Self::prepare_entry(entry);
         Self::score_prepared(&prepared, candidate)

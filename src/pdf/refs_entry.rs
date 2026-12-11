@@ -2,25 +2,63 @@ use crate::models::BibEntry;
 use crate::pdf_refs_parser::{ParsedReference, is_publisher_or_city_anchor};
 use std::collections::HashSet;
 
-fn determine_entry_type(
-    is_phd: bool,
-    is_inproc: bool,
-    is_techrep: bool,
-    is_book: bool,
-    has_venue: bool,
-) -> &'static str {
-    if is_phd {
-        "phdthesis"
-    } else if is_inproc {
-        "inproceedings"
-    } else if is_techrep {
-        "techreport"
-    } else if is_book {
-        "book"
-    } else if has_venue {
-        "article"
-    } else {
-        "misc"
+/// Classification of a synthesized fallback entry. Variants are resolved
+/// in priority order (thesis beats proceedings, which beats a technical
+/// report, which beats a book-like venue), so a single enum replaces the
+/// five overlapping bools that used to be threaded through
+/// `determine_entry_type`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SynthesizedKind {
+    Thesis,
+    Proceedings,
+    TechReport,
+    Book,
+    Article,
+    Misc,
+}
+
+impl SynthesizedKind {
+    fn classify(venue: Option<&str>, is_book: bool) -> Self {
+        let Some(venue) = venue else {
+            // `is_book` cannot be true for a venue-less reference (it is
+            // derived from the venue), but keep the old priority mapping
+            // for completeness.
+            return if is_book { Self::Book } else { Self::Misc };
+        };
+        let vl = venue.to_lowercase();
+        if vl.contains("thesis") || vl.contains("dissertation") {
+            Self::Thesis
+        } else if vl.contains("proc") || vl.contains("symp") || vl.contains("conf") {
+            Self::Proceedings
+        } else if vl.contains("tech") || vl.contains("report") || vl.contains("manuscript") {
+            Self::TechReport
+        } else if is_book {
+            Self::Book
+        } else {
+            Self::Article
+        }
+    }
+
+    fn entry_type(self) -> &'static str {
+        match self {
+            Self::Thesis => "phdthesis",
+            Self::Proceedings => "inproceedings",
+            Self::TechReport => "techreport",
+            Self::Book => "book",
+            Self::Article => "article",
+            Self::Misc => "misc",
+        }
+    }
+
+    fn venue_field(self) -> &'static str {
+        match self {
+            Self::Thesis => "school",
+            Self::Proceedings => "booktitle",
+            Self::TechReport => "institution",
+            Self::Book => "publisher",
+            Self::Article => "journal",
+            Self::Misc => "howpublished",
+        }
     }
 }
 
@@ -34,22 +72,8 @@ impl ParsedReference {
     }
 
     pub fn synthesize_entry(&self) -> BibEntry {
-        let is_phd = self.venue.as_ref().is_some_and(|v| {
-            let vl = v.to_lowercase();
-            vl.contains("thesis") || vl.contains("dissertation")
-        });
-        let is_inproc = self.venue.as_ref().is_some_and(|v| {
-            let vl = v.to_lowercase();
-            vl.contains("proc") || vl.contains("symp") || vl.contains("conf")
-        });
-        let is_techrep = self.venue.as_ref().is_some_and(|v| {
-            let vl = v.to_lowercase();
-            vl.contains("tech") || vl.contains("report") || vl.contains("manuscript")
-        });
-        let is_book = self.is_book_like();
-
-        let entry_type =
-            determine_entry_type(is_phd, is_inproc, is_techrep, is_book, self.venue.is_some());
+        let kind = SynthesizedKind::classify(self.venue.as_deref(), self.is_book_like());
+        let entry_type = kind.entry_type();
         let base_key = self.derive_fallback_key();
         let mut entry = BibEntry::new(&base_key, entry_type);
 
@@ -81,20 +105,9 @@ impl ParsedReference {
             entry.fields.insert("volume".to_string(), v.clone());
         }
         if let Some(v) = &self.venue {
-            let field_name = if is_phd {
-                "school"
-            } else if is_inproc {
-                "booktitle"
-            } else if is_techrep {
-                "institution"
-            } else if entry_type == "book" {
-                "publisher"
-            } else if entry_type == "article" {
-                "journal"
-            } else {
-                "howpublished"
-            };
-            entry.fields.insert(field_name.to_string(), v.clone());
+            entry
+                .fields
+                .insert(kind.venue_field().to_string(), v.clone());
         }
 
         entry.fields.insert(
@@ -278,4 +291,104 @@ fn is_suspicious_venue(venue: Option<&str>) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn synthesized_kind_priority_and_mappings() {
+        // Thesis wins over proceedings, proceedings over tech report,
+        // tech report over book-like, and any remaining venue is an article.
+        let cases = [
+            (
+                Some("Doctoral Dissertation, Yale"),
+                false,
+                SynthesizedKind::Thesis,
+            ),
+            (Some("Thesis Proc. Conf."), false, SynthesizedKind::Thesis),
+            (
+                Some("Symposium on Geometry"),
+                false,
+                SynthesizedKind::Proceedings,
+            ),
+            (
+                Some("IEEE Conf. Technical Report"),
+                false,
+                SynthesizedKind::Proceedings,
+            ),
+            (Some("Technical Report"), false, SynthesizedKind::TechReport),
+            (
+                Some("Manuscript, Springer"),
+                true,
+                SynthesizedKind::TechReport,
+            ),
+            (Some("Oxford University Press"), true, SynthesizedKind::Book),
+            (Some("Nature Physics"), false, SynthesizedKind::Article),
+            (None, false, SynthesizedKind::Misc),
+            (None, true, SynthesizedKind::Book),
+        ];
+        for (venue, is_book, expected) in cases {
+            assert_eq!(
+                SynthesizedKind::classify(venue, is_book),
+                expected,
+                "{venue:?} is_book={is_book}"
+            );
+        }
+        assert_eq!(SynthesizedKind::Thesis.entry_type(), "phdthesis");
+        assert_eq!(SynthesizedKind::Proceedings.entry_type(), "inproceedings");
+        assert_eq!(SynthesizedKind::TechReport.entry_type(), "techreport");
+        assert_eq!(SynthesizedKind::Book.entry_type(), "book");
+        assert_eq!(SynthesizedKind::Article.entry_type(), "article");
+        assert_eq!(SynthesizedKind::Misc.entry_type(), "misc");
+        assert_eq!(SynthesizedKind::Thesis.venue_field(), "school");
+        assert_eq!(SynthesizedKind::Proceedings.venue_field(), "booktitle");
+        assert_eq!(SynthesizedKind::TechReport.venue_field(), "institution");
+        assert_eq!(SynthesizedKind::Book.venue_field(), "publisher");
+        assert_eq!(SynthesizedKind::Article.venue_field(), "journal");
+        assert_eq!(SynthesizedKind::Misc.venue_field(), "howpublished");
+    }
+
+    fn parsed_with_venue(venue: Option<&str>) -> ParsedReference {
+        ParsedReference {
+            raw: "raw reference".to_string(),
+            title: Some("Some Title".to_string()),
+            venue: venue.map(str::to_string),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn synthesize_entry_uses_kind_for_type_and_venue_field() {
+        let cases = [
+            ("Doctoral Dissertation", "phdthesis", "school"),
+            ("Proc. IEEE Conf.", "inproceedings", "booktitle"),
+            ("Technical Report", "techreport", "institution"),
+            ("Oxford University Press", "book", "publisher"),
+            ("Nature Physics", "article", "journal"),
+        ];
+        for (venue, entry_type, field) in cases {
+            let entry = parsed_with_venue(Some(venue)).synthesize_entry();
+            assert_eq!(entry.entry_type, entry_type, "{venue}");
+            assert_eq!(
+                entry.fields.get(field).map(String::as_str),
+                Some(venue),
+                "{venue} -> {field}"
+            );
+        }
+
+        let entry = parsed_with_venue(None).synthesize_entry();
+        assert_eq!(entry.entry_type, "misc");
+        for field in [
+            "school",
+            "booktitle",
+            "institution",
+            "publisher",
+            "journal",
+            "howpublished",
+        ] {
+            assert!(!entry.fields.contains_key(field), "{field}");
+        }
+    }
 }
