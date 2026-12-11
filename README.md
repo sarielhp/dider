@@ -57,7 +57,7 @@ The original Ruby gem implementation is preserved under [`ruby/`](ruby/). See [`
 
 ## Command Hierarchy & Usage
 
-`dider` groups commands into 6 logical suites:
+`dider` groups commands into 7 logical suites:
 
 | Command Group | Subcommands | Description |
 | :--- | :--- | :--- |
@@ -68,6 +68,7 @@ The original Ruby gem implementation is preserved under [`ruby/`](ruby/). See [`
 | **`dider enrich`** | `metadata`, `download`, `versions` | 3-tier progressive enrichment, PDF downloading, and companion versions |
 | **`dider latex`** | `check`, `extract`, `fix-keys` | LaTeX manuscript citation synchronization and auditing |
 | **`dider bibfile lint`** | *(file path)* | Syntax, structural, and venue macro validation |
+| **`dider undo`** | *(file path)* | Swap a file with its `<file>.bak` backup (run again to switch back) |
 
 Use the canonical command hierarchy below. `dider enrich paper.bib` is the documented default metadata workflow.
 
@@ -193,6 +194,13 @@ dider bibfile refs paper.pdf
 
 # Run citation authenticity & AI hallucination audit:
 dider bibfile refs paper.pdf --audit
+```
+
+### 11. Undo an In-Place Rewrite
+In-place rewrites (`audit`, `bibfile fix -i`, `bibfile format file -i`, `enrich -i`, ...) keep the pre-dider original in `<file>.bak`. `dider undo` swaps the file with that backup atomically, so running it again switches back:
+```bash
+# Restore paper.bib from paper.bib.bak (the replaced version moves into paper.bib.bak):
+dider undo paper.bib
 ```
 
 ## Documentation

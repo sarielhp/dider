@@ -25,4 +25,5 @@ pub mod refs_report;
 pub mod refs_sync;
 pub mod refs_writer;
 pub mod stats;
+pub mod undo;
 pub mod verify;

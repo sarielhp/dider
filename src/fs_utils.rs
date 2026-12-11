@@ -268,18 +268,25 @@ pub fn replace_atomically(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The backup location for an already resolved `target`: `<file name>.bak`
+/// in the same directory. Shared by every writer and `dider undo`.
+pub fn backup_path(target: &Path) -> PathBuf {
+    match target.file_name() {
+        Some(filename) => {
+            let mut s = filename.to_os_string();
+            s.push(".bak");
+            target.with_file_name(s)
+        }
+        None => PathBuf::from(format!("{}.bak", target.display())),
+    }
+}
+
 pub fn ensure_backup_file(path: &Path) -> anyhow::Result<Option<PathBuf>> {
     if !path.exists() {
         return Ok(None);
     }
     let target = resolved_write_target(path).unwrap_or_else(|_| path.to_path_buf());
-    let bak_path = if let Some(filename) = target.file_name() {
-        let mut s = filename.to_os_string();
-        s.push(".bak");
-        target.with_file_name(s)
-    } else {
-        PathBuf::from(format!("{}.bak", target.display()))
-    };
+    let bak_path = backup_path(&target);
 
     if bak_path.exists() {
         return Ok(None);

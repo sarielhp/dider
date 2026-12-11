@@ -68,13 +68,13 @@ fn test_removed_aliases_and_abbreviations_are_rejected() {
 fn test_canonical_root_pillars_only() {
     let cmd = Cli::command();
     let actual: BTreeSet<&str> = cmd.get_subcommands().map(|s| s.get_name()).collect();
-    let expected: BTreeSet<&str> = ["audit", "bibfile", "config", "enrich", "latex"]
+    let expected: BTreeSet<&str> = ["audit", "bibfile", "config", "enrich", "latex", "undo"]
         .into_iter()
         .collect();
 
     assert_eq!(
         actual, expected,
-        "Violation of AGENTS.md: root CLI must contain strictly the 5 canonical pillars."
+        "Violation of AGENTS.md: root CLI must contain strictly the 6 canonical commands."
     );
 }
 
@@ -477,4 +477,28 @@ fn test_removed_duplicate_commands_do_not_parse() {
         assert!(parse_cli(&args).is_err(), "{args:?} must not parse");
     }
     assert!(parse_cli(&["dider", "config", "set", "main", ""]).is_ok());
+}
+
+#[tokio::test]
+async fn test_undo_command_parses_and_dispatches() {
+    let dir = tempfile::tempdir().unwrap();
+    let bib = dir.path().join("refs.bib");
+    std::fs::write(&bib, "rewritten\n").unwrap();
+    let bib_arg = bib.to_string_lossy().to_string();
+
+    let cli = parse_cli(&["dider", "undo", &bib_arg]).expect("undo parses");
+    let cmd = cli.command.expect("command");
+    assert!(
+        dispatch_command(cmd).await.is_err(),
+        "undo without a backup must fail"
+    );
+    assert_eq!(std::fs::read_to_string(&bib).unwrap(), "rewritten\n");
+
+    std::fs::write(dir.path().join("refs.bib.bak"), "original\n").unwrap();
+    let cli = parse_cli(&["dider", "undo", &bib_arg]).unwrap();
+    dispatch_command(cli.command.unwrap()).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&bib).unwrap(), "original\n");
+
+    assert!(parse_cli(&["dider", "undo"]).is_err());
+    assert!(parse_cli(&["dider", "undo", "a.bib", "b.bib"]).is_err());
 }

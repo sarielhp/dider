@@ -124,6 +124,13 @@ pub enum Commands {
         #[command(subcommand)]
         action: commands::latex::LatexAction,
     },
+
+    #[command(
+        name = "undo",
+        about = "Swap a file with its <file>.bak backup",
+        long_about = "Restores <file> from <file>.bak, the backup dider keeps beside a file before its first in-place rewrite by audit, bibfile add key, bibfile fix/verify/extract, bibfile format file, enrich, or latex extract. Writes that keep no backup (for example bibfile add <doi>, bibfile format keys, bibfile merge, latex fix-keys) cannot be undone.\n\nThe two files are exchanged atomically, so the replaced version moves into <file>.bak and running undo again switches back. Symlinks are followed: the backup beside the link's target is used and the link itself is kept.\n\nIf <file> is missing, <file>.bak is moved into its place. If both hold the same bytes, nothing changes. Without a backup, undo fails with a non-zero exit.\n\n<file>.bak is created once and not refreshed by later rewrites, so undo restores the oldest preserved version, not necessarily the one before the last write."
+    )]
+    Undo(commands::undo::UndoArgs),
 }
 
 pub async fn run_cli() -> anyhow::Result<()> {
@@ -314,6 +321,7 @@ async fn dispatch_command(cmd: Commands) -> anyhow::Result<()> {
         Commands::Config { action } => commands::config::run(action).await,
         Commands::Enrich { action } => commands::enrich::run(action).await,
         Commands::Latex { action } => commands::latex::run(action).await,
+        Commands::Undo(args) => commands::undo::run(&args.file),
     }
 }
 

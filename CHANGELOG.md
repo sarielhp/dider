@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `dider undo <file>`: restores a file from the `<file>.bak` backup that in-place rewrites keep. The file and backup are swapped atomically (`renameat2(RENAME_EXCHANGE)` on Linux, crash-safe staged swap otherwise), so running `undo` again switches back. Symlinks are followed to the file dider actually wrote, a missing file is restored from its backup, an identical backup is reported without changes, and a missing backup fails with a non-zero exit.
+
 ## [0.2.38] - 2026-12-02
 
 ## [0.2.37] - 2026-11-19

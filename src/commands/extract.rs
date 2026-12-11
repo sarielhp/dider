@@ -294,9 +294,7 @@ async fn execute_extraction_pipeline(
 fn backup_path_for(target: &Path) -> PathBuf {
     let resolved =
         crate::fs_utils::resolved_write_target(target).unwrap_or_else(|_| target.to_path_buf());
-    let mut name = resolved.file_name().unwrap_or_default().to_os_string();
-    name.push(".bak");
-    resolved.with_file_name(name)
+    crate::fs_utils::backup_path(&resolved)
 }
 
 /// Backs up `target` (noclobber, `<target>.bak`) when it exists and is not

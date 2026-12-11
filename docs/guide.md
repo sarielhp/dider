@@ -41,6 +41,7 @@ A comprehensive, task-oriented guide with real-world examples for managing BibTe
    - [Auditing Reference Authenticity & AI Hallucinations (`--audit`)](#auditing-reference-authenticity--ai-hallucinations---audit)
 8. [CLI Ergonomics & Productivity Shortcuts](#8-cli-ergonomics--productivity-shortcuts)
    - [Interactive Usage Examples (`-E`)](#interactive-usage-examples--e)
+   - [Undoing In-Place Rewrites (`undo`)](#undoing-in-place-rewrites-undo)
    - [Selecting the Parser Engine](#selecting-the-parser-engine)
 
 ---
@@ -621,6 +622,24 @@ dider bibfile format keys -E
 dider enrich download -E
 dider latex check -E
 ```
+
+### Undoing In-Place Rewrites (`undo`)
+Commands that rewrite a file in place keep the pre-dider original in `<file>.bak` beside it: `dider audit`, `bibfile fix -i`, `bibfile format file -i`, `bibfile add key`, `bibfile verify`, `bibfile extract`, `enrich -i`, `enrich versions -i`, and `latex extract` (for an overwritten output file). `dider undo` restores the file from that backup:
+
+```bash
+# Swap paper.bib with paper.bib.bak (the replaced version moves into paper.bib.bak):
+dider undo paper.bib
+
+# Run it again to switch back to the rewritten version:
+dider undo paper.bib
+```
+
+- The two files are exchanged atomically (a single `renameat2(RENAME_EXCHANGE)` on Linux; a crash-safe staged swap elsewhere), so no version is ever lost and `undo` is itself reversible.
+- Symlinks are followed: for `main.bib -> ~/papers/all.bib`, the backup `~/papers/all.bib.bak` is used and the link is left in place, matching where dider wrote the backup.
+- If `<file>` is missing but `<file>.bak` exists, the backup is moved into place; no backup remains afterwards.
+- If both hold the same bytes, `undo` says so and changes nothing.
+- Without a backup, `undo` reports the expected `.bak` path and exits non-zero.
+- `<file>.bak` is written once, before dider's first in-place rewrite, and is not refreshed by later rewrites. `undo` therefore restores the oldest preserved version, not necessarily the state before the most recent write. Writes that keep no backup (`bibfile add <doi>`, `bibfile format keys -i`, `bibfile merge`, `latex fix-keys`, and any run with `--no-backup`) cannot be undone.
 
 ### Selecting the Parser Engine
 `dider` features dual parsing engines:
