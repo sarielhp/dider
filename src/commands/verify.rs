@@ -51,7 +51,7 @@ pub async fn run(
         let formatted = crate::formatter::format_bibliography_with_options(&db, false);
         let original = std::fs::read(&target_path)?;
         if original != formatted.as_bytes() {
-            crate::fs_utils::ensure_backup_file(&target_path)?;
+            crate::fs_utils::backup_before_rewrite(&target_path, formatted.as_bytes())?;
             crate::fs_utils::replace_atomically(&target_path, formatted.as_bytes())?;
         }
         println!(

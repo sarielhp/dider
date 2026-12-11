@@ -103,8 +103,6 @@ pub async fn run_extract(
     } else {
         None
     };
-    let bak_path = backup_path_for(&target_path);
-    let bak_existed_before = bak_path.exists();
     let original_content = if target_path.exists() {
         Some(std::fs::read(&target_path)?)
     } else {
@@ -121,14 +119,10 @@ pub async fn run_extract(
     };
 
     if let Err(e) = pipeline_res {
-        let note = rollback_target_bib(
-            &target_path,
-            &bak_path,
-            !bak_existed_before,
-            original_content.as_deref(),
-        );
+        let note = rollback_target_bib(&target_path, original_content.as_deref());
         return Err(anyhow::anyhow!("{e:#}\n{note}"));
     }
+    backup_run_original(&target_path, original_content.as_deref())?;
 
     if !is_embedded_bib && target_bib.is_none() && !opts.is_global && original_content.is_none() {
         println!("Created: {}", target_path.display());
@@ -223,11 +217,10 @@ async fn execute_embedded_bib_pipeline(
         no_enrich: opts.no_enrich,
         offline: opts.offline,
         no_ai: opts.no_ai,
+        // run_extract backs up the pre-run target once the whole run succeeds.
+        backup: false,
     };
 
-    // The embedded pipeline replaces the whole target: keep the previous
-    // contents recoverable.
-    backup_before_overwrite(target_path)?;
     let target_str = target_path.to_string_lossy();
     crate::commands::refs_writer::write_resolved_entries(
         &mut resolved,
@@ -289,37 +282,29 @@ async fn execute_extraction_pipeline(
     Ok(())
 }
 
-/// The path `fs_utils::ensure_backup_file` writes for `target`
-/// (`<file name>.bak` beside the resolved target).
-fn backup_path_for(target: &Path) -> PathBuf {
+/// Saves the target as it was before this run to `<target>.bak` once the
+/// run has succeeded and changed it, so `dider undo` reverts the whole run
+/// (which may write the target several times) in one step. The backup is
+/// left untouched while the run is in progress, so a rollback needs no
+/// backup bookkeeping.
+fn backup_run_original(target: &Path, original: Option<&[u8]>) -> anyhow::Result<()> {
+    let Some(original) = original else {
+        return Ok(());
+    };
     let resolved =
         crate::fs_utils::resolved_write_target(target).unwrap_or_else(|_| target.to_path_buf());
-    crate::fs_utils::backup_path(&resolved)
-}
-
-/// Backs up `target` (noclobber, `<target>.bak`) when it exists and is not
-/// empty, so an overwrite never discards the only copy of its contents.
-fn backup_before_overwrite(target: &Path) -> anyhow::Result<()> {
-    if std::fs::metadata(target).is_ok_and(|m| m.len() > 0) {
-        crate::fs_utils::ensure_backup_file(target)?;
+    if std::fs::read(&resolved).ok().as_deref() != Some(original) {
+        crate::fs_utils::write_backup(&resolved, original)?;
     }
     Ok(())
 }
 
 /// Restores the target bibliography after a failed pipeline and returns a
 /// note describing what was done, for inclusion in the error message.
-fn rollback_target_bib(
-    target_path: &Path,
-    bak_path: &Path,
-    remove_created_bak: bool,
-    original_content: Option<&[u8]>,
-) -> String {
+fn rollback_target_bib(target_path: &Path, original_content: Option<&[u8]>) -> String {
     let display = crate::fs_utils::format_display_path(target_path);
     if let Some(orig) = original_content {
         let _ = crate::fs_utils::replace_atomically(target_path, orig);
-        if remove_created_bak && bak_path.exists() {
-            let _ = crate::fs_utils::remove_durably(bak_path);
-        }
         format!("Target bibliography {display} restored to its previous state.")
     } else {
         if target_path.exists() {
@@ -370,9 +355,6 @@ async fn perform_extraction(
             .entries
             .retain(|e| cited_set.contains(e.key.as_str()));
         pruned = before - target_db.entries.len();
-        if pruned > 0 {
-            backup_before_overwrite(target_path)?;
-        }
     }
 
     let added = sync_keys_to_db(&cited_keys, sources_db, target_db);
@@ -795,8 +777,9 @@ async fn run_legacy(
     }
     extracted_bib.macros = extracted_bib.required_macros(&main_bib.macros);
 
-    backup_before_overwrite(&out_path)?;
-    write_target_db(&out_path, &extracted_bib)?;
+    let formatted = formatter::format_bibliography(&extracted_bib);
+    crate::fs_utils::backup_before_rewrite(&out_path, formatted.as_bytes())?;
+    crate::fs_utils::replace_atomically(&out_path, formatted.as_bytes())?;
     println!(
         "Extracted {} entries to {}.",
         count,

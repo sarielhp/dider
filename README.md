@@ -197,7 +197,7 @@ dider bibfile refs paper.pdf --audit
 ```
 
 ### 11. Undo an In-Place Rewrite
-In-place rewrites (`audit`, `bibfile fix -i`, `bibfile format file -i`, `enrich -i`, ...) keep the pre-dider original in `<file>.bak`. `dider undo` swaps the file with that backup atomically, so running it again switches back:
+Every in-place rewrite (`audit`, `bibfile fix -i`, `bibfile format file -i`, `enrich -i`, `latex fix-keys`, ...) first saves the previous version to `<file>.bak`. `dider undo` reverts that last write by swapping the file with the backup atomically, so running it again switches back:
 ```bash
 # Restore paper.bib from paper.bib.bak (the replaced version moves into paper.bib.bak):
 dider undo paper.bib

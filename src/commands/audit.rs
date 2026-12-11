@@ -1074,7 +1074,7 @@ fn write_or_print_results(
         );
     } else {
         let bak_path = if !args.no_backup {
-            crate::fs_utils::ensure_backup_file(target_path)?
+            crate::fs_utils::backup_before_rewrite(target_path, output_content.as_bytes())?
         } else {
             None
         };

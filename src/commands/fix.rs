@@ -235,7 +235,7 @@ fn emit_result(
         println!("Wrote repaired bibliography to {}.", out_path);
     } else if args.in_place {
         if !args.no_backup {
-            crate::fs_utils::ensure_backup_file(target_path)
+            crate::fs_utils::backup_before_rewrite(target_path, formatted.as_bytes())
                 .with_context(|| format!("failed to create backup of '{}'", args.file))?;
         }
         crate::fs_utils::replace_atomically(target_path, formatted.as_bytes())?;

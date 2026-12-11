@@ -80,7 +80,7 @@ pub enum Commands {
     #[command(
         name = "audit",
         about = "Audit and triage bibliography",
-        long_about = "Comprehensive bibliography audit: normalizes syntax, removes duplicate entries (same DOI, or same title, type, and year), verifies DOIs/arXiv IDs against academic registries, flags fabricated citations and semantic mismatches, enriches verified entries, and partitions the file into Verified, Unverified, and Quarantined blocks.\n\nModifies the file in place by default while preserving a pre-dider original in <file>.bak."
+        long_about = "Comprehensive bibliography audit: normalizes syntax, removes duplicate entries (same DOI, or same title, type, and year), verifies DOIs/arXiv IDs against academic registries, flags fabricated citations and semantic mismatches, enriches verified entries, and partitions the file into Verified, Unverified, and Quarantined blocks.\n\nModifies the file in place by default, saving the previous version to <file>.bak (revert with 'dider undo <file>')."
     )]
     Audit(commands::audit::AuditArgs),
 
@@ -128,7 +128,7 @@ pub enum Commands {
     #[command(
         name = "undo",
         about = "Swap a file with its <file>.bak backup",
-        long_about = "Restores <file> from <file>.bak, the backup dider keeps beside a file before its first in-place rewrite by audit, bibfile add key, bibfile fix/verify/extract, bibfile format file, enrich, or latex extract. Writes that keep no backup (for example bibfile add <doi>, bibfile format keys, bibfile merge, latex fix-keys) cannot be undone.\n\nThe two files are exchanged atomically, so the replaced version moves into <file>.bak and running undo again switches back. Symlinks are followed: the backup beside the link's target is used and the link itself is kept.\n\nIf <file> is missing, <file>.bak is moved into its place. If both hold the same bytes, nothing changes. Without a backup, undo fails with a non-zero exit.\n\n<file>.bak is created once and not refreshed by later rewrites, so undo restores the oldest preserved version, not necessarily the one before the last write."
+        long_about = "Reverts the last write dider made to <file> by restoring <file>.bak. Every command that rewrites an existing file in place (audit, bibfile add/extract/fix/merge/pdf/refs/verify, bibfile format file/keys, enrich, latex extract/fix-keys) first saves the previous version there, replacing any older backup; a rewrite that changes nothing keeps the existing backup.\n\nThe two files are exchanged atomically, so the replaced version moves into <file>.bak and running undo again switches back. Symlinks are followed: the backup beside the link's target is used and the link itself is kept.\n\nIf <file> is missing, <file>.bak is moved into its place. If both hold the same bytes, nothing changes. Without a backup, undo fails with a non-zero exit.\n\nOnly one level is kept. A run with --no-backup leaves <file>.bak as it was, so a later undo skips that run and reverts to the version before the earlier backed-up write."
     )]
     Undo(commands::undo::UndoArgs),
 }

@@ -256,8 +256,8 @@ fn sync_macros_and_persist(
     // Nothing added and nothing resolved means nothing to write: do not
     // create an empty target or churn a backup.
     if added_count > 0 || !resolved_macros.is_empty() {
-        crate::fs_utils::ensure_backup_file(target_resolved)?;
         let formatted = formatter::format_bibliography(target_db);
+        crate::fs_utils::backup_before_rewrite(target_resolved, formatted.as_bytes())?;
         crate::fs_utils::replace_atomically(target_resolved, formatted.as_bytes())?;
     }
     Ok(())
@@ -349,6 +349,7 @@ fn append_entry_to_target(entry: &BibEntry, target_file: Option<&str>) -> anyhow
     content.push_str(&formatted);
     content.push('\n');
 
+    crate::fs_utils::backup_before_rewrite(&target, content.as_bytes())?;
     crate::fs_utils::replace_atomically(&target, content.as_bytes())?;
     println!("Added [{}] to {}", entry.key, display_path);
     Ok(())

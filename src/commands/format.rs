@@ -209,7 +209,7 @@ pub async fn run_format_file_dest(
     match destination {
         FormatDestination::InPlace { no_backup } => {
             if !no_backup {
-                let _ = crate::fs_utils::ensure_backup_file(&resolved_path);
+                crate::fs_utils::backup_before_rewrite(&resolved_path, formatted.as_bytes())?;
             }
             write_in_place_formatted(file_path, &resolved_path, &formatted, &fix_log)?;
         }

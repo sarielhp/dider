@@ -1,7 +1,7 @@
 //! `dider undo`: swaps a file with its `<file>.bak` backup.
 //!
 //! The backup lives beside the resolved (symlink-followed) target, exactly
-//! where `fs_utils::ensure_backup_file` writes it. Undo exchanges the two
+//! where `fs_utils::backup_before_rewrite` writes it. Undo exchanges the two
 //! files, so the replaced version lands in the backup and a second undo
 //! switches back.
 
@@ -318,14 +318,65 @@ mod tests {
         assert_eq!(leftovers.len(), 2, "{leftovers:?}");
     }
 
-    #[test]
-    fn test_backup_written_by_ensure_backup_file_is_found() {
+    fn append(path: &Path, text: &str) {
+        let mut content = read(path);
+        content.push_str(text);
+        write(path, &content);
+    }
+
+    async fn format_in_place(path: &Path) {
+        crate::commands::format::run_format_file(&path.to_string_lossy(), true, Some(false), None)
+            .await
+            .unwrap();
+    }
+
+    /// Each in-place rewrite refreshes the backup, so undo reverts exactly
+    /// the most recent write, also after an earlier undo.
+    #[tokio::test]
+    async fn test_undo_reverts_the_most_recent_write() {
         let dir = tempfile::tempdir().unwrap();
-        let bib = dir.path().join("refs.bib");
-        write(&bib, "original\n");
-        crate::fs_utils::ensure_backup_file(&bib).unwrap();
-        crate::fs_utils::replace_atomically(&bib, b"rewritten\n").unwrap();
+        let bib = dir.path().join("r.bib");
+        write(&bib, "@string{j = \"J\"}\n@misc{aa,title={A},journal=j}\n");
+
+        format_in_place(&bib).await;
+        append(&bib, "@misc{bb,title={B}}\n");
+        let before_second = read(&bib);
+        format_in_place(&bib).await;
+        let v2 = read(&bib);
+        assert_ne!(v2, before_second);
+
         assert_eq!(restore(&bib).unwrap().kind, UndoKind::Swapped);
-        assert_eq!(read(&bib), "original\n");
+        assert_eq!(
+            read(&bib),
+            before_second,
+            "undo must revert only the last write"
+        );
+        assert!(read(&bib).contains("@string{j"));
+
+        // Undo again (back to v2), then a new write: undo reverts that write,
+        // not the stale state the earlier undo left in the backup.
+        restore(&bib).unwrap();
+        assert_eq!(read(&bib), v2);
+        append(&bib, "@misc{cc,title={C}}\n");
+        let before_third = read(&bib);
+        format_in_place(&bib).await;
+        restore(&bib).unwrap();
+        assert_eq!(read(&bib), before_third);
+    }
+
+    /// A rewrite that changes nothing keeps the backup of the last real write.
+    #[tokio::test]
+    async fn test_noop_rewrite_keeps_undo_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let bib = dir.path().join("r.bib");
+        let original = "@misc{aa,title={A}}\n";
+        write(&bib, original);
+        format_in_place(&bib).await;
+        let formatted = read(&bib);
+        format_in_place(&bib).await;
+        assert_eq!(read(&bib), formatted);
+        assert_eq!(read(&dir.path().join("r.bib.bak")), original);
+        restore(&bib).unwrap();
+        assert_eq!(read(&bib), original);
     }
 }

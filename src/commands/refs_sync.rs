@@ -154,6 +154,7 @@ pub async fn sync_to_main_bib(
 
     if added > 0 || updated > 0 {
         let formatted = formatter::format_bibliography(&db);
+        crate::fs_utils::backup_before_rewrite(&target_path, formatted.as_bytes())?;
         crate::fs_utils::replace_atomically(&target_path, formatted.as_bytes())?;
         eprintln!(
             "==> Synced with main_bib '{}': {} added, {} updated.",

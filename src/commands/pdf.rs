@@ -598,6 +598,7 @@ fn write_added_versions_to_target(
             crate::fs_utils::format_display_path(out_bib)
         );
     }
+    crate::fs_utils::backup_before_rewrite(target, content.as_bytes())?;
     crate::fs_utils::replace_atomically(target, content.as_bytes())?;
 
     eprintln!(

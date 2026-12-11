@@ -78,6 +78,7 @@ pub async fn run(
 
     let formatted = formatter::format_bibliography(&merged_bib);
 
+    crate::fs_utils::backup_before_rewrite(&target_path, formatted.as_bytes())?;
     crate::fs_utils::replace_atomically(&target_path, formatted.as_bytes())?;
     println!("Merge complete.");
 
