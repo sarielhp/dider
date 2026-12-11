@@ -193,6 +193,31 @@ fn test_fix_keys_swap_failure_restores_every_file() {
 }
 
 #[test]
+fn test_fix_keys_failure_after_rename_restores_that_file_too() {
+    // The last swap renames its file into place and then fails (as a failed
+    // directory sync would); every file, that one included, is restored.
+    let dir = tempfile::tempdir().unwrap();
+    let original_bib = format!("{KNUTH}\n{LAMPORT}");
+    let (main, refs, intro) = paper(dir.path(), &original_bib);
+    let before = (read(&main), read(&intro));
+    let mut calls = 0;
+    let mut failing = |temp: tempfile::NamedTempFile, path: &Path| {
+        calls += 1;
+        crate::fs_utils::persist_staged(temp, path)?;
+        anyhow::ensure!(calls < 3, "simulated sync failure");
+        Ok(())
+    };
+    let mut env = RunEnv {
+        protected_bib: None,
+        swap: &mut failing,
+    };
+    let err = run_with(main.to_str().unwrap(), &opts(), &mut env).unwrap_err();
+    assert!(format!("{err:#}").contains("simulated sync failure"));
+    assert_eq!(read(&refs), original_bib);
+    assert_eq!(before, (read(&main), read(&intro)));
+}
+
+#[test]
 fn test_fix_keys_dry_run_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let original_bib = format!("{KNUTH}\n{LAMPORT}");

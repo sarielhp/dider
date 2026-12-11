@@ -313,8 +313,9 @@ pub(crate) fn collect_writes(
 }
 
 /// Stages every new file beside its target, then swaps them in. A staging
-/// failure changes nothing; a swap failure restores the files already
-/// swapped from their original content.
+/// failure changes nothing; a swap failure restores, from their original
+/// content, the files already swapped and the failing one (a swap may fail
+/// after its rename, e.g. while syncing the directory).
 pub(crate) fn commit_writes(writes: &[PendingWrite], swap: &mut Swap<'_>) -> anyhow::Result<()> {
     let staged = writes
         .iter()
@@ -323,7 +324,7 @@ pub(crate) fn commit_writes(writes: &[PendingWrite], swap: &mut Swap<'_>) -> any
         .map_err(|e| e.context("could not stage the new files; nothing was changed"))?;
     for (done, (temp, w)) in staged.into_iter().zip(writes).enumerate() {
         if let Err(err) = swap(temp, &w.path) {
-            return Err(rollback(&writes[..done], err));
+            return Err(rollback(&writes[..=done], err));
         }
     }
     Ok(())
@@ -342,7 +343,7 @@ fn rollback(done: &[PendingWrite], err: anyhow::Error) -> anyhow::Error {
         err.context("fix-keys failed; every file was restored, nothing was changed")
     } else {
         err.context(format!(
-            "fix-keys failed and could not restore: {} (the .bak files hold the originals)",
+            "fix-keys failed and could not restore: {}",
             failed.join("; ")
         ))
     }
