@@ -399,15 +399,42 @@ fn report_dry_run(writes: &[PendingWrite]) {
     }
 }
 
+/// Keys of this run's renames that are also new keys of this run's renames:
+/// the key moved from one entry to another, so citations of it in other
+/// documents are ambiguous and cannot be rewritten automatically.
+fn moved_keys<'a>(renames: &[(&'a str, &'a str)]) -> Vec<&'a str> {
+    let new_keys: HashSet<&str> = renames.iter().map(|(_, new)| *new).collect();
+    renames
+        .iter()
+        .map(|(old, _)| *old)
+        .filter(|old| new_keys.contains(old))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
 fn report_written(writes: &[PendingWrite], plans: &[BibPlan]) {
     for w in writes {
         println!("Updated {}.", format_display_path(&w.path));
     }
-    for plan in plans.iter().filter(|p| p.renames().next().is_some()) {
-        println!(
-            "Other documents citing {0} can be updated with 'dider latex fix-keys-one <file.tex> -b {0}'.",
-            format_display_path(&plan.path)
-        );
+    for plan in plans {
+        let renames: Vec<_> = plan.renames().collect();
+        if renames.is_empty() {
+            continue;
+        }
+        let moved = moved_keys(&renames);
+        if moved.is_empty() {
+            println!(
+                "Other documents citing {0} can be updated with 'dider latex fix-keys-one <file.tex> -b {0}'.",
+                format_display_path(&plan.path)
+            );
+        } else {
+            println!(
+                "Other documents citing {} cannot be updated automatically: these keys now name a different entry: {}. Update their \\cite commands by hand.",
+                format_display_path(&plan.path),
+                moved.join(", ")
+            );
+        }
     }
 }
 

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `dider latex fix-keys` no longer suggests `fix-keys-one` for a bibliography where a key moved to another entry; it now says those `\cite` commands must be updated by hand.
+
 ## [0.2.39] - 2026-12-11
 
 ### Added

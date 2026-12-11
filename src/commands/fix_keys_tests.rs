@@ -108,6 +108,12 @@ fn test_fix_keys_key_moved_to_another_entry_is_rewritten_once_and_stays_stable()
 }
 
 #[test]
+fn test_moved_keys_empty_without_chain_and_finds_moved_key() {
+    assert!(moved_keys(&[("a", "b"), ("c", "d")]).is_empty());
+    assert_eq!(moved_keys(&[("a", "b"), ("c", "a")]), vec!["a"]);
+}
+
+#[test]
 fn test_fix_keys_conflicting_keys_across_bib_files_change_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let a = dir.path().join("a.bib");
