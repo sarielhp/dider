@@ -71,12 +71,27 @@ pub fn format_bibliography(bib: &BibDatabase) -> String {
 pub fn format_bibliography_with_options(bib: &BibDatabase, prune_junk_fields: bool) -> String {
     let mut parts = Vec::new();
     format_comments(&bib.comments, &mut parts);
-    // Definitions come before every use: entries and `@preamble`
-    // concatenations alike, with each `@string` after the macros its
-    // value references, as BibTeX reads them top to bottom.
+    // Each `@string` comes after the macros its value references, as BibTeX
+    // reads top to bottom. Preambles stay first (the usual layout) unless one
+    // concatenates a macro, which must then be defined before it.
     let ordered_macros = crate::models::order_macro_definitions(&bib.macros);
-    format_macros(&ordered_macros, &mut parts);
-    format_preambles(&bib.preambles, &mut parts);
+    let defined: std::collections::HashSet<String> = bib
+        .macros
+        .iter()
+        .map(|(name, _)| name.to_lowercase())
+        .collect();
+    let preamble_uses_macro = bib.preambles.iter().any(|preamble| {
+        crate::models::macro_identifiers_in(preamble)
+            .iter()
+            .any(|ident| defined.contains(&ident.to_lowercase()))
+    });
+    if preamble_uses_macro {
+        format_macros(&ordered_macros, &mut parts);
+        format_preambles(&bib.preambles, &mut parts);
+    } else {
+        format_preambles(&bib.preambles, &mut parts);
+        format_macros(&ordered_macros, &mut parts);
+    }
 
     let shortcuts = crate::shortcut_registry::ShortcutRegistry::load(None);
 
