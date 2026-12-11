@@ -393,9 +393,8 @@ async fn find_entry_companions(
     new_entries: &[crate::models::BibEntry],
     client: &reqwest::Client,
 ) -> Vec<crate::models::BibEntry> {
-    let title = match entry.fields.get("title") {
-        Some(t) => t,
-        None => return Vec::new(),
+    let Some(title) = entry.fields.get("title") else {
+        return Vec::new();
     };
     let author = entry.fields.get("author").map(|s| s.as_str());
 

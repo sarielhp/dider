@@ -561,9 +561,7 @@ impl Enricher {
                 s.alternatives += 1;
             }
 
-            let source = best_cand
-                .map(|c| c.source)
-                .unwrap_or_else(|| "api".to_string());
+            let source = best_cand.map_or_else(|| "api".to_string(), |c| c.source);
             Self::log_enrichment(&entry.key, &source, best_score, &changes);
         }
 
@@ -607,9 +605,7 @@ impl Enricher {
         }
 
         if !changes.is_empty() {
-            let source = best_cand
-                .map(|c| c.source)
-                .unwrap_or_else(|| "api".to_string());
+            let source = best_cand.map_or_else(|| "api".to_string(), |c| c.source);
             Self::log_enrichment(&entry.key, &source, best_score, &changes);
         }
 

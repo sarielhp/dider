@@ -146,14 +146,13 @@ impl ZbMathResolver {
             format!("ti:{title}")
         };
 
-        let found = match Self::search_by_query(client, &query, 3).await {
-            Ok(f) => f,
-            Err(_) => return Vec::new(),
+        let Ok(found) = Self::search_by_query(client, &query, 3).await else {
+            return Vec::new();
         };
 
         let mut candidates = Vec::new();
         for item in found {
-            let item_title = item.fields.get("title").map(|s| s.as_str()).unwrap_or("");
+            let item_title = item.fields.get("title").map_or("", |s| s.as_str());
             if audit_title_similarity(title, item_title) >= 0.85 {
                 candidates.push(Candidate::from_bib_entry(&item, "zbmath"));
             }

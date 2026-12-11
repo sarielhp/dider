@@ -301,20 +301,13 @@ fn print_flagged_anomalies(audited: &[AuditedItem]) {
             .entry
             .fields
             .get("title")
-            .map(|s| s.as_str())
-            .unwrap_or("Untitled");
+            .map_or("Untitled", |s| s.as_str());
         let auth = a
             .entry
             .fields
             .get("author")
-            .map(|s| s.as_str())
-            .unwrap_or("Unknown");
-        let yr = a
-            .entry
-            .fields
-            .get("year")
-            .map(|s| s.as_str())
-            .unwrap_or("n.d.");
+            .map_or("Unknown", |s| s.as_str());
+        let yr = a.entry.fields.get("year").map_or("n.d.", |s| s.as_str());
 
         println!("  [{}] \"{}\", {}, {}.", key.bold(), title, auth, yr);
         match &a.status {

@@ -356,7 +356,7 @@ fn test_cleanup_audit_entry_fields_variations() {
 
 #[test]
 fn test_clean_content_for_reset() {
-    let content = r#"
+    let content = r"
 % =============================================================================
 % 1. VERIFIED ENTRIES (Ready for production use) (1)
 % =============================================================================
@@ -368,7 +368,7 @@ fn test_clean_content_for_reset() {
   dider_audit = {VERIFIED},
   dider_en = {2026-09-16}
 }
-"#;
+";
     let cleaned = clean_content_for_reset(content, false).unwrap();
     assert!(!cleaned.contains("dider_audit"));
     assert!(!cleaned.contains("dider_en"));

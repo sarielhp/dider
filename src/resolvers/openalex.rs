@@ -54,9 +54,8 @@ impl OpenAlexResolver {
             url_encode(title_trimmed)
         );
 
-        let bytes = match crate::transport::cached_get(client, &url, "openalex").await {
-            Ok(Some(b)) => b,
-            _ => return Vec::new(),
+        let Ok(Some(bytes)) = crate::transport::cached_get(client, &url, "openalex").await else {
+            return Vec::new();
         };
 
         let body: Value = match serde_json::from_slice(&bytes) {
@@ -104,9 +103,8 @@ impl OpenAlexResolver {
             return Self::build_candidate(parsed).into_iter().collect();
         }
 
-        let results = match parsed.get("results").and_then(|r| r.as_array()) {
-            Some(r) => r,
-            None => return Vec::new(),
+        let Some(results) = parsed.get("results").and_then(|r| r.as_array()) else {
+            return Vec::new();
         };
 
         results.iter().filter_map(Self::build_candidate).collect()
@@ -125,7 +123,7 @@ impl OpenAlexResolver {
         let doi = work
             .get("doi")
             .and_then(|d| d.as_str())
-            .map(|d| crate::matcher::Matcher::clean_doi(d).to_string());
+            .map(crate::matcher::Matcher::clean_doi);
 
         let (journal, booktitle, source_type) = Self::extract_venue(work);
         let work_type = work.get("type").and_then(|t| t.as_str());
@@ -252,9 +250,8 @@ impl OpenAlexResolver {
     }
 
     fn extract_authors(work: &Value) -> Vec<String> {
-        let authorships = match work.get("authorships").and_then(|a| a.as_array()) {
-            Some(a) => a,
-            None => return Vec::new(),
+        let Some(authorships) = work.get("authorships").and_then(|a| a.as_array()) else {
+            return Vec::new();
         };
 
         authorships
@@ -460,7 +457,7 @@ mod tests {
             Some("https://example.com/oa.pdf")
         );
 
-        let json_empty = r#"{}"#;
+        let json_empty = r"{}";
         let val: Value = serde_json::from_str(json_empty).unwrap();
         assert_eq!(OpenAlexResolver::extract_oa_pdf(&val), None);
     }

@@ -315,8 +315,8 @@ pub async fn run(action: BibAction) -> anyhow::Result<()> {
             format,
             output,
         } => crate::commands::export::run(&bib_file, format, output.as_deref()),
-        BibAction::Find { query, file } => handle_find(query, file).await,
-        BibAction::Stats { file, json } => handle_stats(file, json).await,
+        BibAction::Find { query, file } => handle_find(query, file),
+        BibAction::Stats { file, json } => handle_stats(file, json),
         BibAction::Merge {
             source,
             target,
@@ -335,7 +335,7 @@ pub async fn run(action: BibAction) -> anyhow::Result<()> {
             )
             .await
         }
-        BibAction::Format { action } => crate::commands::format::run(action).await,
+        BibAction::Format { action } => crate::commands::format::run(action),
         BibAction::Extract {
             latex_file,
             source,
@@ -352,7 +352,7 @@ pub async fn run(action: BibAction) -> anyhow::Result<()> {
             )
             .await
         }
-        BibAction::Lint(args) => crate::commands::lint::run(&args).await,
+        BibAction::Lint(args) => crate::commands::lint::run(&args),
         BibAction::Fix(args) => crate::commands::fix::run(args).await,
         BibAction::Pdf {
             pdf_file,
@@ -395,7 +395,7 @@ pub async fn run(action: BibAction) -> anyhow::Result<()> {
             .await
         }
         BibAction::Verify { keys, file, note } => {
-            crate::commands::verify::run(&keys, file.as_deref(), note.as_deref()).await
+            crate::commands::verify::run(&keys, file.as_deref(), note.as_deref())
         }
     }
 }
@@ -441,12 +441,12 @@ async fn handle_add(
     crate::commands::add::run(&source, &keys, file.as_deref(), no_enrich).await
 }
 
-async fn handle_find(query: Vec<String>, file: Option<String>) -> anyhow::Result<()> {
-    crate::commands::find::run(&query, file.as_deref()).await
+fn handle_find(query: Vec<String>, file: Option<String>) -> anyhow::Result<()> {
+    crate::commands::find::run(&query, file.as_deref())
 }
 
-async fn handle_stats(file: Option<String>, json: bool) -> anyhow::Result<()> {
-    crate::commands::stats::run(file.as_deref(), json).await
+fn handle_stats(file: Option<String>, json: bool) -> anyhow::Result<()> {
+    crate::commands::stats::run(file.as_deref(), json)
 }
 
 async fn handle_merge(

@@ -1,4 +1,6 @@
 use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// An explicit online policy, so a test that flips the global offline
 /// flag (run concurrently) cannot turn these requests into cache misses.
@@ -249,7 +251,6 @@ async fn test_cached_get_fails_when_circuit_breaker_open() {
 #[tokio::test]
 async fn test_cached_get_propagates_http_server_error() {
     let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let cache = crate::http_cache::HttpCache::in_memory().unwrap();
     let client = Client::new();
@@ -284,7 +285,6 @@ async fn test_cached_get_propagates_http_server_error() {
 #[tokio::test]
 async fn test_cached_get_404_returns_ok_none() {
     let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let cache = crate::http_cache::HttpCache::in_memory().unwrap();
     let client = Client::new();
@@ -317,7 +317,6 @@ async fn test_cached_get_404_returns_ok_none() {
 #[tokio::test]
 async fn test_cached_get_retries_on_503_and_succeeds() {
     let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let cache = crate::http_cache::HttpCache::in_memory().unwrap();
     let client = Client::new();
@@ -397,7 +396,6 @@ async fn test_openalex_429_immediately_trips_circuit_breaker() {
     // Trips the process-global OpenAlex breaker: serialize with other
     // global-policy/breaker tests.
     let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let cache = crate::http_cache::HttpCache::in_memory().unwrap();
     let client = Client::new();
@@ -460,7 +458,6 @@ async fn test_openalex_429_immediately_trips_circuit_breaker() {
 #[tokio::test]
 async fn test_cached_get_honours_retry_after_on_429() {
     let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let cache = crate::http_cache::HttpCache::in_memory().unwrap();
     let client = Client::new();
@@ -508,8 +505,6 @@ async fn test_crossref_pool_requests_never_overlap() {
     let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     global_registry().reset(Upstream::Crossref);
     global_registry().reset(Upstream::Doi);
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let cache = crate::http_cache::HttpCache::in_memory().unwrap();
     let client = Client::new();

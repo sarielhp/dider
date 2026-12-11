@@ -37,6 +37,7 @@ pub use zbmath::ZbMathResolver;
 use crate::models::BibEntry;
 use reqwest::Client;
 use serde_json::Value;
+use std::fmt::Write as _;
 
 #[derive(Clone, Debug, Default)]
 pub struct Candidate {
@@ -288,7 +289,7 @@ pub fn url_encode(s: &str) -> String {
         if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.' || b == b'~' {
             encoded.push(b as char);
         } else {
-            encoded.push_str(&format!("%{:02X}", b));
+            let _ = write!(encoded, "%{:02X}", b);
         }
     }
     encoded
@@ -366,19 +367,17 @@ impl CrossrefResolver {
             url_encode(title)
         );
         if let Some(a) = author {
-            url.push_str(&format!("&query.author={}", url_encode(a)));
+            let _ = write!(url, "&query.author={}", url_encode(a));
         }
-        let bytes = match crate::transport::cached_get(client, &url, "crossref").await {
-            Ok(Some(b)) => b,
-            _ => return Vec::new(),
+        let Ok(Some(bytes)) = crate::transport::cached_get(client, &url, "crossref").await else {
+            return Vec::new();
         };
         let body: Value = match serde_json::from_slice(&bytes) {
             Ok(v) => v,
             Err(_) => return Vec::new(),
         };
-        let items = match body.pointer("/message/items").and_then(|v| v.as_array()) {
-            Some(it) => it,
-            None => return Vec::new(),
+        let Some(items) = body.pointer("/message/items").and_then(|v| v.as_array()) else {
+            return Vec::new();
         };
         let works = crossref_updates::CrossrefWorks::global();
         for item in items {
@@ -417,7 +416,7 @@ impl CrossrefResolver {
             doi,
             url,
             journal: if is_journal { container.clone() } else { None },
-            booktitle: if !is_journal { container } else { None },
+            booktitle: if is_journal { None } else { container },
             volume: item
                 .get("volume")
                 .and_then(|v| v.as_str())
@@ -443,9 +442,8 @@ impl CrossrefResolver {
     }
 
     fn extract_authors(val: Option<&Value>) -> Vec<String> {
-        let arr = match val.and_then(|v| v.as_array()) {
-            Some(a) => a,
-            None => return Vec::new(),
+        let Some(arr) = val.and_then(|v| v.as_array()) else {
+            return Vec::new();
         };
         arr.iter()
             .filter_map(|author| {
@@ -499,9 +497,8 @@ pub struct DblpResolver;
 
 impl DblpResolver {
     pub async fn resolve(client: &Client, entry: &BibEntry) -> Vec<Candidate> {
-        let title = match entry.fields.get("title") {
-            Some(t) => t,
-            None => return Vec::new(),
+        let Some(title) = entry.fields.get("title") else {
+            return Vec::new();
         };
 
         let local_matches = Self::resolve_local(entry, title).await;
@@ -546,9 +543,8 @@ impl DblpResolver {
     }
 
     pub async fn resolve_publ_url(client: &Client, url: &str) -> Vec<Candidate> {
-        let bytes = match crate::transport::cached_get(client, url, "dblp").await {
-            Ok(Some(b)) => b,
-            _ => return Vec::new(),
+        let Ok(Some(bytes)) = crate::transport::cached_get(client, url, "dblp").await else {
+            return Vec::new();
         };
 
         let body: Value = match serde_json::from_slice(&bytes) {
@@ -713,12 +709,11 @@ impl ArxivResolver {
 
     pub async fn resolve_by_id(client: &Client, id: &str) -> Option<Candidate> {
         let url = format!("https://export.arxiv.org/api/query?id_list={}", id);
-        let bytes = match crate::transport::cached_get(client, &url, "arxiv").await {
-            Ok(Some(b)) => b,
-            _ => return None,
+        let Ok(Some(bytes)) = crate::transport::cached_get(client, &url, "arxiv").await else {
+            return None;
         };
         let body = std::str::from_utf8(&bytes).ok()?;
-        let entry = crate::fetcher::parse_arxiv_response(id, body).ok()??;
+        let entry = crate::fetcher::parse_arxiv_response(id, body)?;
         Some(Candidate::from_bib_entry(&entry, "arxiv"))
     }
 }

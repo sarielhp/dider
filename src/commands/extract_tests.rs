@@ -139,7 +139,7 @@ async fn test_extract_missing_tex_fails() {
 async fn test_extract_bibtex_integration_valid_pdf() {
     let _guard = TEST_MUTEX.lock().await;
     let temp_dir = tempfile::tempdir().unwrap();
-    let main_bib_content = r#"
+    let main_bib_content = r"
 @article{Knuth1984,
   author = {Donald E. Knuth},
   title = {Literate Programming},
@@ -149,19 +149,19 @@ async fn test_extract_bibtex_integration_valid_pdf() {
   number = {2},
   pages = {97--111}
 }
-"#;
+";
     let (_main_bib, _cfg, _env_guard) =
         setup_test_config_and_bib(temp_dir.path(), main_bib_content);
 
     let tex_file = temp_dir.path().join("paper.tex");
-    let tex_content = r#"
+    let tex_content = r"
 \documentclass{article}
 \begin{document}
 Hello \cite{Knuth1984}
 \bibliographystyle{plain}
 \bibliography{paper}
 \end{document}
-"#;
+";
     std::fs::write(&tex_file, tex_content).unwrap();
 
     let res = run_bibfile_extract(
@@ -191,19 +191,19 @@ Hello \cite{Knuth1984}
 async fn test_extract_biber_biblatex_integration_valid_pdf() {
     let _guard = TEST_MUTEX.lock().await;
     let temp_dir = tempfile::tempdir().unwrap();
-    let main_bib_content = r#"
+    let main_bib_content = r"
 @book{Lamport1994,
   author = {Leslie Lamport},
   title = {LaTeX: A Document Preparation System},
   year = {1994},
   publisher = {Addison-Wesley}
 }
-"#;
+";
     let (_main_bib, _cfg, _env_guard) =
         setup_test_config_and_bib(temp_dir.path(), main_bib_content);
 
     let tex_file = temp_dir.path().join("manuscript.tex");
-    let tex_content = r#"
+    let tex_content = r"
 \documentclass{article}
 \usepackage[backend=biber]{biblatex}
 \addbibresource{manuscript.bib}
@@ -211,7 +211,7 @@ async fn test_extract_biber_biblatex_integration_valid_pdf() {
 Citing \autocite{Lamport1994}
 \printbibliography
 \end{document}
-"#;
+";
     std::fs::write(&tex_file, tex_content).unwrap();
 
     let res = run_bibfile_extract(
@@ -247,12 +247,12 @@ async fn test_extract_syntax_error_fails_and_bails_out() {
     let (_main_bib, _cfg, _env_guard) = setup_test_config_and_bib(temp_dir.path(), "");
 
     let tex_file = temp_dir.path().join("broken.tex");
-    let broken_content = r#"
+    let broken_content = r"
 \documentclass{article}
 \begin{document}
 \invalidlatexcommandXYZDoesNotExist
 \end{document}
-"#;
+";
     std::fs::write(&tex_file, broken_content).unwrap();
 
     let res = run_bibfile_extract(
@@ -300,7 +300,7 @@ fn test_extract_flags_target_resolution() {
 async fn test_extract_keys_discovered_from_aux_second_pass() {
     let _guard = TEST_MUTEX.lock().await;
     let temp_dir = tempfile::tempdir().unwrap();
-    let main_bib_content = r#"
+    let main_bib_content = r"
 @article{Knuth1984,
   author = {Donald E. Knuth},
   title = {Literate Programming},
@@ -310,13 +310,13 @@ async fn test_extract_keys_discovered_from_aux_second_pass() {
   number = {2},
   pages = {97--111}
 }
-"#;
+";
     let (_main_bib, _cfg, _env_guard) =
         setup_test_config_and_bib(temp_dir.path(), main_bib_content);
 
     let tex_file = temp_dir.path().join("indirect.tex");
     // Use an indirect TeX macro \def\citevia{\csname cite\endcsname} so static parser does not match \citevia
-    let tex_content = r#"
+    let tex_content = r"
 \documentclass{article}
 \def\citevia#1{\csname cite\endcsname{#1}}
 \begin{document}
@@ -324,7 +324,7 @@ Indirect: \citevia{Knuth1984}
 \bibliographystyle{plain}
 \bibliography{indirect}
 \end{document}
-"#;
+";
     std::fs::write(&tex_file, tex_content).unwrap();
 
     let res = run_bibfile_extract(

@@ -215,14 +215,11 @@ async fn resolve_versions(
     let (initial_entry, initial_type) = resolve_initial_identifier(extracted).await?;
     let (title_opt, author_opt) = determine_title_and_author(initial_entry.as_ref(), extracted);
 
-    let title = match title_opt {
-        Some(t) => t,
-        None => {
-            if let Some(e) = initial_entry {
-                return Ok(vec![(initial_type.unwrap_or(CandidateType::Other), e)]);
-            }
-            anyhow::bail!("Could not extract title or identifier from PDF");
+    let Some(title) = title_opt else {
+        if let Some(e) = initial_entry {
+            return Ok(vec![(initial_type.unwrap_or(CandidateType::Other), e)]);
         }
+        anyhow::bail!("Could not extract title or identifier from PDF");
     };
 
     let candidates = query_candidates_for_title(&title, author_opt.as_deref()).await?;
@@ -425,6 +422,7 @@ pub fn select_best_candidate(candidates: &[Candidate]) -> Option<Candidate> {
 }
 
 fn select_version_interactive(candidates: &[Candidate]) -> Candidate {
+    use std::io::Write;
     eprintln!("Found {} matching publication versions:", candidates.len());
     for (i, cand) in candidates.iter().enumerate() {
         let label = cand.candidate_type().label();
@@ -445,7 +443,6 @@ fn select_version_interactive(candidates: &[Candidate]) -> Candidate {
         );
     }
     eprint!("Select version [1]: ");
-    use std::io::Write;
     let _ = std::io::stderr().flush();
 
     let mut input = String::new();
@@ -511,7 +508,9 @@ fn output_versions_to_file(
         String::new()
     };
 
-    let existing_db = if !content.trim().is_empty() {
+    let existing_db = if content.trim().is_empty() {
+        crate::models::BibDatabase::new()
+    } else {
         crate::parser::parse_bib(&content).unwrap_or_else(|e| {
             eprintln!(
                 "[WARN] Could not parse {} ({e:#}); appending without duplicate checks",
@@ -519,8 +518,6 @@ fn output_versions_to_file(
             );
             crate::models::BibDatabase::new()
         })
-    } else {
-        crate::models::BibDatabase::new()
     };
 
     let index = crate::merger::MergeIndex::build(&existing_db);

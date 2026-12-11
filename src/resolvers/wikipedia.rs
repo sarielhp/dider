@@ -130,9 +130,8 @@ impl WikipediaResolver {
             crate::resolvers::url_encode(query)
         );
 
-        let bytes = match crate::transport::cached_get(client, &url, "wikipedia").await {
-            Ok(Some(b)) => b,
-            _ => return Vec::new(),
+        let Ok(Some(bytes)) = crate::transport::cached_get(client, &url, "wikipedia").await else {
+            return Vec::new();
         };
 
         let body: Value = match serde_json::from_slice(&bytes) {
@@ -150,9 +149,8 @@ impl WikipediaResolver {
         year: Option<&str>,
         lang: &str,
     ) -> Vec<Candidate> {
-        let search_items = match body["query"]["search"].as_array() {
-            Some(arr) => arr,
-            None => return Vec::new(),
+        let Some(search_items) = body["query"]["search"].as_array() else {
+            return Vec::new();
         };
 
         let mut candidates = Vec::new();

@@ -9,6 +9,7 @@ use super::{
 use crate::formatter;
 use crate::models::{BibDatabase, BibEntry};
 use crate::shortcut_registry::ShortcutRegistry;
+use std::fmt::Write as _;
 
 pub(super) fn sanitize_banner_text(s: &str) -> String {
     s.replace(['\r', '\n'], " ")
@@ -19,16 +20,8 @@ pub(super) fn format_hallucination_banner(
     entry: &BibEntry,
 ) -> String {
     let sep = "%% dider-audit: !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!";
-    let raw_title = entry
-        .fields
-        .get("title")
-        .map(|s| s.as_str())
-        .unwrap_or("Untitled");
-    let raw_author = entry
-        .fields
-        .get("author")
-        .map(|s| s.as_str())
-        .unwrap_or("Unknown");
+    let raw_title = entry.fields.get("title").map_or("Untitled", |s| s.as_str());
+    let raw_author = entry.fields.get("author").map_or("Unknown", |s| s.as_str());
     let title = sanitize_banner_text(raw_title);
     let author = sanitize_banner_text(raw_author);
 
@@ -43,13 +36,14 @@ pub(super) fn format_hallucination_banner(
             let clean_res_title = sanitize_banner_text(resolved_title);
             let mut s =
                 format!("{sep}\n%% dider-audit: [HALLUCINATION: SEMANTIC IDENTIFIER MISMATCH]\n");
-            s.push_str(&format!("%% dider-audit: Cited: \"{title}\" by {author}\n"));
-            s.push_str(&format!(
+            let _ = writeln!(s, "%% dider-audit: Cited: \"{title}\" by {author}");
+            let _ = write!(
+                s,
                 "%% dider-audit: Resolved {clean_id} -> \"{clean_res_title}\""
-            ));
+            );
             if let Some(v) = resolved_venue {
                 let clean_venue = sanitize_banner_text(v);
-                s.push_str(&format!(" ({clean_venue})"));
+                let _ = write!(s, " ({clean_venue})");
             }
             s.push('\n');
             let action = if clean_id.to_lowercase().contains("arxiv")
@@ -59,20 +53,19 @@ pub(super) fn format_hallucination_banner(
             } else {
                 "Remove or replace the bogus DOI field."
             };
-            s.push_str(&format!("%% dider-audit: Action: {action}\n{sep}\n"));
+            let _ = write!(s, "%% dider-audit: Action: {action}\n{sep}\n");
             s
         }
         HallucinationReason::FabricatedDOI { doi, status_code } => {
             let clean_doi = sanitize_banner_text(doi);
             let failure = describe_doi_failure(*status_code);
             let mut s = format!("{sep}\n%% dider-audit: [HALLUCINATION: FABRICATED DOI]\n");
-            s.push_str(&format!("%% dider-audit: Cited: \"{title}\" by {author}\n"));
-            s.push_str(&format!(
-                "%% dider-audit: DOI {clean_doi} returned {failure}.\n"
-            ));
-            s.push_str(&format!(
+            let _ = writeln!(s, "%% dider-audit: Cited: \"{title}\" by {author}");
+            let _ = writeln!(s, "%% dider-audit: DOI {clean_doi} returned {failure}.");
+            let _ = write!(
+                s,
                 "%% dider-audit: Action: Remove or replace the invalid DOI.\n{sep}\n"
-            ));
+            );
             s
         }
     }

@@ -7,13 +7,13 @@ use std::path::Path;
 /// Fields searched besides the citation key.
 const SEARCH_FIELDS: [&str; 4] = ["author", "title", "year", "date"];
 
-pub async fn run(query: &[String], target_file: Option<&str>) -> anyhow::Result<()> {
+pub fn run(query: &[String], target_file: Option<&str>) -> anyhow::Result<()> {
     if query.is_empty() {
         eprintln!("Usage: dider bibfile find <query>... [-f <file>]");
         std::process::exit(1);
     }
 
-    let path = resolve_bib_path(target_file)?;
+    let path = resolve_bib_path(target_file);
     let bib = crate::parser::load_bib_file(&path)
         .map_err(|e| anyhow::anyhow!("Failed to parse bib file: {:#}", e))?;
 
@@ -73,8 +73,7 @@ pub(crate) fn fold_for_search(text: &str) -> String {
 
 fn push_folded_char(out: &mut String, c: char) {
     match c {
-        '\\' => {}
-        '\u{0300}'..='\u{036f}' => {}
+        '\\' | '\u{0300}'..='\u{036f}' => {}
         'ß' => out.push_str("ss"),
         'æ' | 'Æ' => out.push_str("ae"),
         'œ' | 'Œ' => out.push_str("oe"),
@@ -86,7 +85,7 @@ fn push_folded_char(out: &mut String, c: char) {
 
 /// Resolves the bibliography for read-only commands: `-f <file>` when given,
 /// otherwise the effective (project-local or global) `main_bib`.
-pub(crate) fn resolve_bib_path(target_file: Option<&str>) -> anyhow::Result<std::path::PathBuf> {
+pub(crate) fn resolve_bib_path(target_file: Option<&str>) -> std::path::PathBuf {
     if let Some(f) = target_file {
         let path = Path::new(f);
         if !path.exists() {
@@ -96,21 +95,21 @@ pub(crate) fn resolve_bib_path(target_file: Option<&str>) -> anyhow::Result<std:
             );
             std::process::exit(1);
         }
-        return Ok(path.to_path_buf());
+        return path.to_path_buf();
     }
 
     let main_bib_path = Config::get("main_bib").unwrap_or_default();
     if main_bib_path.is_empty() {
-        if !Config::exists() {
-            eprintln!(
-                "{}",
-                crate::ui::hint("Configuration file does not exist. Run \"dider config init\".")
-            );
-        } else {
+        if Config::exists() {
             eprintln!("{}", crate::ui::error("main_bib not configured."));
             eprintln!(
                 "{}",
                 crate::ui::hint("Run \"dider config set main <path>\".")
+            );
+        } else {
+            eprintln!(
+                "{}",
+                crate::ui::hint("Configuration file does not exist. Run \"dider config init\".")
             );
         }
         std::process::exit(1);
@@ -124,7 +123,7 @@ pub(crate) fn resolve_bib_path(target_file: Option<&str>) -> anyhow::Result<std:
         );
         std::process::exit(1);
     }
-    Ok(path.to_path_buf())
+    path.to_path_buf()
 }
 
 fn display_search_results(results: &[&crate::models::BibEntry]) {

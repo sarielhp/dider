@@ -96,9 +96,7 @@ pub async fn write_resolved_entries(
         return Ok(None);
     }
 
-    let target_path = output
-        .map(PathBuf::from)
-        .unwrap_or_else(|| default_output_path(pdf_path));
+    let target_path = output.map_or_else(|| default_output_path(pdf_path), PathBuf::from);
 
     if opts.append {
         append_to_file(&target_path, &formatted_entries, opts.backup)?;

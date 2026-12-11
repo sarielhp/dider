@@ -18,6 +18,7 @@ use crate::resolvers::crossref_updates::{
 };
 use clap::Args;
 use std::collections::{BTreeSet, HashSet};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -371,7 +372,7 @@ fn list_keys<S: AsRef<str>>(keys: &[S]) -> String {
         .collect();
     let mut out = shown.join(", ");
     if keys.len() > MAX_LISTED_KEYS {
-        out.push_str(&format!(", ... ({} more)", keys.len() - MAX_LISTED_KEYS));
+        let _ = write!(out, ", ... ({} more)", keys.len() - MAX_LISTED_KEYS);
     }
     out
 }
@@ -477,7 +478,7 @@ impl Report {
         if failures.is_empty() {
             out.push_str("\nResult: PASS\n");
         } else {
-            out.push_str(&format!("\nResult: FAIL ({})\n", failures.join(", ")));
+            let _ = write!(out, "\nResult: FAIL ({})\n", failures.join(", "));
         }
         out
     }
@@ -485,22 +486,26 @@ impl Report {
     fn render_citations(&self, out: &mut String) {
         let c = &self.citations;
         out.push_str("\n== Citations ==\n");
-        out.push_str(&format!(
-            "  {} cited key(s) in {} file(s); {} found in {}\n",
+        let _ = writeln!(
+            out,
+            "  {} cited key(s) in {} file(s); {} found in {}",
             c.cited.len(),
             self.tex_files,
             c.cited.len() - c.missing.len(),
             self.bib
-        ));
+        );
         if !c.missing.is_empty() {
-            out.push_str(&format!("  [ERROR] missing: {}\n", c.missing.join(", ")));
+            let _ = writeln!(out, "  [ERROR] missing: {}", c.missing.join(", "));
         }
         match &c.unused {
-            Some(unused) if !unused.is_empty() => out.push_str(&format!(
-                "  [WARN]  {} unused entr(ies): {}\n",
-                unused.len(),
-                list_keys(unused)
-            )),
+            Some(unused) if !unused.is_empty() => {
+                let _ = writeln!(
+                    out,
+                    "  [WARN]  {} unused entr(ies): {}",
+                    unused.len(),
+                    list_keys(unused)
+                );
+            }
             Some(_) => out.push_str("  no unused entries\n"),
             None => out.push_str("  unused entries not reported for main_bib (pass -b)\n"),
         }
@@ -509,13 +514,14 @@ impl Report {
     fn render_extracted(&self, out: &mut String) {
         let db = &self.extracted;
         out.push_str("\n== Extracted bibliography ==\n");
-        out.push_str(&format!(
-            "  {} entr(ies), {} @string(s), {} @preamble(s); {}\n",
+        let _ = writeln!(
+            out,
+            "  {} entr(ies), {} @string(s), {} @preamble(s); {}",
             db.entries.len(),
             db.macros.len(),
             db.preambles.len(),
             self.destination
-        ));
+        );
     }
 
     fn render_lint(&self, out: &mut String) {
@@ -524,10 +530,10 @@ impl Report {
             out.push_str("  No issues found.\n");
         }
         for err in &self.lint.errors {
-            out.push_str(&format!("  [ERROR] {err}\n"));
+            let _ = writeln!(out, "  [ERROR] {err}");
         }
         for warn in &self.lint.warnings {
-            out.push_str(&format!("  [WARN]  {warn}\n"));
+            let _ = writeln!(out, "  [WARN]  {warn}");
         }
     }
 
@@ -535,7 +541,7 @@ impl Report {
         out.push_str("\n== Registry audit ==\n");
         let (items, notes) = match &self.audit {
             AuditOutcome::Skipped(reason) => {
-                out.push_str(&format!("  {reason}\n"));
+                let _ = writeln!(out, "  {reason}");
                 self.render_notices(out);
                 return;
             }
@@ -548,30 +554,29 @@ impl Report {
             .map(|i| i.entry.key.as_str())
             .filter(|k| !flagged.contains(k))
             .collect();
-        out.push_str(&format!(
-            "  {} verified, {} unverified, {} flagged\n",
+        let _ = writeln!(
+            out,
+            "  {} verified, {} unverified, {} flagged",
             items.len() - unverified.len() - flagged.len(),
             unverified.len(),
             flagged.len()
-        ));
+        );
         for (key, reason) in self.hallucinations() {
-            out.push_str(&format!("  [ERROR] [{key}] {}\n", describe_finding(reason)));
+            let _ = writeln!(out, "  [ERROR] [{key}] {}", describe_finding(reason));
         }
         for w in self.wrong_dois() {
-            out.push_str(&format!(
-                "  [ERROR] [{}] DOI {} belongs to another record; the registries give {}\n",
+            let _ = writeln!(
+                out,
+                "  [ERROR] [{}] DOI {} belongs to another record; the registries give {}",
                 w.key, w.declared, w.registered
-            ));
+            );
         }
         self.render_notices(out);
         if !unverified.is_empty() {
-            out.push_str(&format!(
-                "  [WARN]  unverified: {}\n",
-                list_keys(&unverified)
-            ));
+            let _ = writeln!(out, "  [WARN]  unverified: {}", list_keys(&unverified));
         }
         for note in notes {
-            out.push_str(&format!("  Note: {note}\n"));
+            let _ = writeln!(out, "  Note: {note}");
         }
     }
 }

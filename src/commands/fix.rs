@@ -88,7 +88,7 @@ pub(crate) fn fix_and_parse(
 
     let shortcuts = crate::shortcut_registry::ShortcutRegistry::load(None);
     let mut db = crate::parser::parse_bib(&normalized_content)?;
-    for entry in db.entries.iter_mut() {
+    for entry in &mut db.entries {
         repair_entry(entry, strip_junk, &shortcuts, &mut report);
     }
 

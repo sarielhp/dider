@@ -324,24 +324,23 @@ mod tests {
         write(path, &content);
     }
 
-    async fn format_in_place(path: &Path) {
+    fn format_in_place(path: &Path) {
         crate::commands::format::run_format_file(&path.to_string_lossy(), true, Some(false), None)
-            .await
             .unwrap();
     }
 
     /// Each in-place rewrite refreshes the backup, so undo reverts exactly
     /// the most recent write, also after an earlier undo.
-    #[tokio::test]
-    async fn test_undo_reverts_the_most_recent_write() {
+    #[test]
+    fn test_undo_reverts_the_most_recent_write() {
         let dir = tempfile::tempdir().unwrap();
         let bib = dir.path().join("r.bib");
         write(&bib, "@string{j = \"J\"}\n@misc{aa,title={A},journal=j}\n");
 
-        format_in_place(&bib).await;
+        format_in_place(&bib);
         append(&bib, "@misc{bb,title={B}}\n");
         let before_second = read(&bib);
-        format_in_place(&bib).await;
+        format_in_place(&bib);
         let v2 = read(&bib);
         assert_ne!(v2, before_second);
 
@@ -359,21 +358,21 @@ mod tests {
         assert_eq!(read(&bib), v2);
         append(&bib, "@misc{cc,title={C}}\n");
         let before_third = read(&bib);
-        format_in_place(&bib).await;
+        format_in_place(&bib);
         restore(&bib).unwrap();
         assert_eq!(read(&bib), before_third);
     }
 
     /// A rewrite that changes nothing keeps the backup of the last real write.
-    #[tokio::test]
-    async fn test_noop_rewrite_keeps_undo_state() {
+    #[test]
+    fn test_noop_rewrite_keeps_undo_state() {
         let dir = tempfile::tempdir().unwrap();
         let bib = dir.path().join("r.bib");
         let original = "@misc{aa,title={A}}\n";
         write(&bib, original);
-        format_in_place(&bib).await;
+        format_in_place(&bib);
         let formatted = read(&bib);
-        format_in_place(&bib).await;
+        format_in_place(&bib);
         assert_eq!(read(&bib), formatted);
         assert_eq!(read(&dir.path().join("r.bib.bak")), original);
         restore(&bib).unwrap();

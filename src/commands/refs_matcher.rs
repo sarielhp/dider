@@ -71,13 +71,11 @@ pub fn is_book_candidate(cand: &Candidate) -> bool {
 }
 
 pub fn check_candidate_year_bounds(cand: &Candidate, cited_year: Option<&str>) -> bool {
-    let cy = match cited_year.and_then(parse_year_num) {
-        Some(y) => y,
-        None => return true,
+    let Some(cy) = cited_year.and_then(parse_year_num) else {
+        return true;
     };
-    let ky = match cand.year.as_deref().and_then(parse_year_num) {
-        Some(y) => y,
-        None => return true,
+    let Some(ky) = cand.year.as_deref().and_then(parse_year_num) else {
+        return true;
     };
     let diff = (cy - ky).abs();
     if is_book_candidate(cand) {
@@ -152,9 +150,8 @@ pub fn find_best_matching_candidate(
 }
 
 pub fn check_author_overlap(entry: &BibEntry, authors: Option<&str>) -> bool {
-    let entry_authors = match entry.fields.get("author") {
-        Some(a) => a,
-        None => return false,
+    let Some(entry_authors) = entry.fields.get("author") else {
+        return false;
     };
     let raw_authors = match authors {
         Some(a) if !a.trim().is_empty() => a,

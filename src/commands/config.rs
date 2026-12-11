@@ -104,16 +104,22 @@ pub async fn run(action: ConfigAction) -> anyhow::Result<()> {
 
 async fn dispatch_action(action: ConfigAction) -> anyhow::Result<()> {
     match action {
-        ConfigAction::Init => handle_init().await,
-        ConfigAction::Show => handle_show(),
+        ConfigAction::Init => handle_init(),
+        ConfigAction::Show => {
+            handle_show();
+            Ok(())
+        }
         ConfigAction::Set { key, value, local } => handle_set(&key, &value, local),
-        ConfigAction::GuideGemini => handle_guide_gemini(),
+        ConfigAction::GuideGemini => {
+            handle_guide_gemini();
+            Ok(())
+        }
         ConfigAction::Dblp { action } => handle_dblp(action).await,
-        ConfigAction::Cache { action } => handle_cache(action).await,
+        ConfigAction::Cache { action } => handle_cache(action),
     }
 }
 
-async fn handle_cache(action: CacheAction) -> anyhow::Result<()> {
+fn handle_cache(action: CacheAction) -> anyhow::Result<()> {
     // Inspect the on-disk cache directly: neither command may create a
     // missing cache, and an unreadable one must fail instead of silently
     // reporting the empty in-memory fallback of `global_cache()`.
@@ -145,11 +151,11 @@ async fn handle_dblp(action: DblpAction) -> anyhow::Result<()> {
     crate::dblp_local::handle_cli_action(action).await
 }
 
-async fn handle_init() -> anyhow::Result<()> {
-    crate::commands::init::run().await
+fn handle_init() -> anyhow::Result<()> {
+    crate::commands::init::run()
 }
 
-fn handle_show() -> anyhow::Result<()> {
+fn handle_show() {
     show_config()
 }
 
@@ -196,7 +202,7 @@ fn set_local_config(key: &str, value: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn handle_guide_gemini() -> anyhow::Result<()> {
+fn handle_guide_gemini() {
     show_gemini_guide()
 }
 
@@ -211,18 +217,17 @@ fn expand_path(path: &str) -> String {
         return home.to_string_lossy().to_string();
     }
     std::fs::canonicalize(path)
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_else(|_| path.to_string())
+        .map_or_else(|_| path.to_string(), |p| p.to_string_lossy().to_string())
 }
 
-fn show_config() -> anyhow::Result<()> {
+fn show_config() {
     if crate::config::is_nocfg() {
         println!("--nocfg is active: ignoring configuration files, AI keys, and local DBLP.");
-        return Ok(());
+        return;
     }
     if !Config::exists() && Config::find_local_config_file().is_none() {
         println!("Configuration file does not exist. Run \"dider config init\".");
-        return Ok(());
+        return;
     }
     if !Config::exists() {
         println!("(no global configuration file; showing project-local settings)");
@@ -273,10 +278,10 @@ fn show_config() -> anyhow::Result<()> {
         crate::fs_utils::format_display_path(&config.shortcuts_bib)
     );
 
-    let display_key = if !config.gemini_api_key.is_empty() {
-        "[REDACTED]".yellow().to_string()
+    let display_key = if config.gemini_api_key.is_empty() {
+        String::new()
     } else {
-        "".to_string()
+        "[REDACTED]".yellow().to_string()
     };
     println!("  gemini_api_key: {}", display_key);
     println!("  enable_ai: {}", config.enable_ai);
@@ -302,7 +307,6 @@ fn show_config() -> anyhow::Result<()> {
     }
 
     print_resolved_key_status(resolved_key);
-    Ok(())
 }
 
 pub fn is_secret_key(k: &str) -> bool {
@@ -384,9 +388,9 @@ fn set_boolean_config(key: &str, value: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn show_gemini_guide() -> anyhow::Result<()> {
+fn show_gemini_guide() {
     println!(
-        r#"{}
+        r"{}
 
 dider uses Google Gemini Flash (e.g. gemini-3.8-flash) for:
   - Resolving unpublished/working titles to archival published papers
@@ -405,7 +409,7 @@ dider uses Google Gemini Flash (e.g. gemini-3.8-flash) for:
     {}
   Or set it as an environment variable in your ~/.bashrc or ~/.zshrc:
     {}
-"#,
+",
         "=== How to Get a Free Google Gemini API Key ==="
             .cyan()
             .bold(),
@@ -417,7 +421,6 @@ dider uses Google Gemini Flash (e.g. gemini-3.8-flash) for:
         "dider config set key <YOUR_COPIED_KEY>".cyan(),
         "export GEMINI_API_KEY=\"<YOUR_COPIED_KEY>\"".cyan()
     );
-    Ok(())
 }
 
 #[cfg(test)]

@@ -1,11 +1,7 @@
 use anyhow::Context;
 use std::path::Path;
 
-pub async fn run(
-    keys: &[String],
-    file_opt: Option<&str>,
-    note: Option<&str>,
-) -> anyhow::Result<()> {
+pub fn run(keys: &[String], file_opt: Option<&str>, note: Option<&str>) -> anyhow::Result<()> {
     if keys.is_empty() {
         eprintln!("Usage: dider bibfile verify <key>... [-f <target.bib>] [--note <note>]");
         std::process::exit(1);
@@ -111,8 +107,8 @@ fn stamp_manual(
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn test_verify_marks_entry_manual() {
+    #[test]
+    fn test_verify_marks_entry_manual() {
         let temp_dir = tempfile::tempdir().unwrap();
         let target_bib = temp_dir.path().join("target.bib");
 
@@ -127,8 +123,7 @@ mod tests {
             &keys,
             Some(target_bib.to_str().unwrap()),
             Some("Personal note from family"),
-        )
-        .await;
+        );
         assert!(res.is_ok());
 
         let content = std::fs::read_to_string(&target_bib).unwrap();
@@ -136,8 +131,8 @@ mod tests {
         assert!(content.contains("dider_note   = {Personal note from family}"));
     }
 
-    #[tokio::test]
-    async fn test_verify_unknown_key_is_error_but_known_keys_are_stamped() {
+    #[test]
+    fn test_verify_unknown_key_is_error_but_known_keys_are_stamped() {
         let temp_dir = tempfile::tempdir().unwrap();
         let target_bib = temp_dir.path().join("target.bib");
         std::fs::write(
@@ -147,7 +142,7 @@ mod tests {
         .unwrap();
 
         let keys = vec!["known".to_string(), "nokey".to_string()];
-        let res = run(&keys, Some(target_bib.to_str().unwrap()), None).await;
+        let res = run(&keys, Some(target_bib.to_str().unwrap()), None);
         let err = format!("{:#}", res.expect_err("missing key must be an error"));
         assert!(err.contains("nokey"), "{err}");
 
@@ -157,8 +152,8 @@ mod tests {
 
     /// Regression: verify used `format_bibliography`, which prunes junk
     /// fields (biburl, timestamp, ...) from every entry in the file.
-    #[tokio::test]
-    async fn test_verify_preserves_unrelated_content_and_backs_up() {
+    #[test]
+    fn test_verify_preserves_unrelated_content_and_backs_up() {
         let temp_dir = tempfile::tempdir().unwrap();
         let target_bib = temp_dir.path().join("target.bib");
         let original = "@comment{keep me}\n\
@@ -171,9 +166,7 @@ mod tests {
         std::fs::write(&target_bib, original).unwrap();
 
         let keys = vec!["note-24".to_string()];
-        run(&keys, Some(target_bib.to_str().unwrap()), None)
-            .await
-            .unwrap();
+        run(&keys, Some(target_bib.to_str().unwrap()), None).unwrap();
 
         let content = std::fs::read_to_string(&target_bib).unwrap();
         for needle in [
@@ -195,8 +188,8 @@ mod tests {
         assert_eq!(std::fs::read_to_string(backup).unwrap(), original);
     }
 
-    #[tokio::test]
-    async fn test_verify_is_idempotent_and_dedupes_keys() {
+    #[test]
+    fn test_verify_is_idempotent_and_dedupes_keys() {
         let temp_dir = tempfile::tempdir().unwrap();
         let target_bib = temp_dir.path().join("target.bib");
         std::fs::write(
@@ -206,13 +199,13 @@ mod tests {
         .unwrap();
         let path = target_bib.to_str().unwrap();
         let keys = vec!["k".to_string(), "k".to_string()];
-        run(&keys, Some(path), None).await.unwrap();
+        run(&keys, Some(path), None).unwrap();
         let first = std::fs::read_to_string(&target_bib).unwrap();
         // Without --note an existing note is kept; the stamp appears once.
         assert!(first.contains("dider_note   = {old}"), "{first}");
         assert_eq!(first.matches("dider_audit").count(), 1);
 
-        run(&keys, Some(path), None).await.unwrap();
+        run(&keys, Some(path), None).unwrap();
         assert_eq!(std::fs::read_to_string(&target_bib).unwrap(), first);
 
         let mut db = crate::parser::load_bib_file(&target_bib).unwrap();

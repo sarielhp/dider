@@ -840,9 +840,7 @@ async fn fetch_published_md5(url: &str) -> Option<String> {
 }
 
 pub async fn install_dblp(dump: Option<&Path>, db_path: Option<&Path>) -> anyhow::Result<usize> {
-    let target_db = db_path
-        .map(|p| p.to_path_buf())
-        .unwrap_or_else(dblp_db_path);
+    let target_db = db_path.map_or_else(dblp_db_path, |p| p.to_path_buf());
     if let Some(dump_path) = dump {
         println!(
             "Indexing DBLP dump from {} into {} ...",

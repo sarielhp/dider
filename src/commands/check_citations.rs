@@ -19,7 +19,7 @@ pub(crate) struct CitationCheck {
     pub ok: bool,
 }
 
-pub async fn run(file: &str, bib_arg: Option<String>, json: bool) -> anyhow::Result<()> {
+pub fn run(file: &str, bib_arg: Option<String>, json: bool) -> anyhow::Result<()> {
     if file.is_empty() {
         anyhow::bail!("Usage: dider latex check <file.tex> [--bib local.bib]");
     }
@@ -181,14 +181,13 @@ pub(crate) fn missing_keys(keys: &[String], bib: &BibDatabase) -> Vec<String> {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn test_check_citations_missing_file_fails() {
+    #[test]
+    fn test_check_citations_missing_file_fails() {
         let result = run(
             "nonexistent_manuscript.tex",
             Some("dummy.bib".to_string()),
             false,
-        )
-        .await;
+        );
         assert!(result.is_err());
         assert!(
             result
@@ -264,7 +263,7 @@ mod tests {
         assert!(check.ok, "{check:?}");
         assert_eq!(check.bib_file, paths[0].display().to_string());
 
-        run(tex.to_str().unwrap(), None, false).await.unwrap();
+        run(tex.to_str().unwrap(), None, false).unwrap();
     }
 
     #[test]
@@ -303,7 +302,6 @@ mod tests {
             Some(explicit_bib.to_string_lossy().to_string()),
             false,
         )
-        .await
         .unwrap();
     }
 
@@ -321,7 +319,6 @@ mod tests {
             "{err}"
         );
         let err = run(tex.to_str().unwrap(), None, false)
-            .await
             .unwrap_err()
             .to_string();
         assert!(

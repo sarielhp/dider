@@ -130,9 +130,7 @@ pub(crate) fn arxiv_pdf_url(entry: &crate::models::BibEntry) -> Option<String> {
 
 /// True when the URL's path (ignoring query and fragment) names a .pdf file.
 pub(crate) fn is_pdf_link(raw: &str) -> bool {
-    reqwest::Url::parse(raw.trim())
-        .map(|u| u.path().to_ascii_lowercase().ends_with(".pdf"))
-        .unwrap_or(false)
+    reqwest::Url::parse(raw.trim()).is_ok_and(|u| u.path().to_ascii_lowercase().ends_with(".pdf"))
 }
 
 /// Contact address sent to Unpaywall, which rejects placeholder domains.
@@ -140,8 +138,7 @@ pub(crate) fn is_pdf_link(raw: &str) -> bool {
 pub(crate) fn unpaywall_contact_email() -> &'static str {
     let ua = crate::transport::DEFAULT_USER_AGENT;
     ua.split_once("mailto:")
-        .map(|(_, rest)| rest.trim_end_matches(')').trim())
-        .unwrap_or("")
+        .map_or("", |(_, rest)| rest.trim_end_matches(')').trim())
 }
 
 pub struct Downloader;
@@ -421,6 +418,7 @@ impl Downloader {
         overwrite: bool,
         max_bytes: usize,
     ) -> anyhow::Result<()> {
+        use tokio::io::{AsyncWriteExt, BufWriter};
         if let Some(len) = res.content_length()
             && len > max_bytes as u64
         {
@@ -436,7 +434,6 @@ impl Downloader {
             .unwrap_or("unknown")
             .to_string();
 
-        use tokio::io::{AsyncWriteExt, BufWriter};
         let temp = tempfile::NamedTempFile::new_in(canonical_dir)?;
         let mut head: Vec<u8> = Vec::with_capacity(PDF_HEADER_WINDOW);
         let std_file = temp.reopen()?;

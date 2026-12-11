@@ -1,4 +1,5 @@
 use super::*;
+use std::fmt::Write as _;
 
 #[tokio::test]
 async fn test_download_zero_threads_aborts() {
@@ -361,7 +362,7 @@ async fn test_build_download_client_blocks_dns_rebinding_to_local_server() {
     let mut err_msg = format!("{err}");
     let mut source = std::error::Error::source(&err);
     while let Some(s) = source {
-        err_msg.push_str(&format!(": {s}"));
+        let _ = write!(err_msg, ": {s}");
         source = s.source();
     }
     assert!(

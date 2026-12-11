@@ -1,4 +1,5 @@
 use super::*;
+use std::fmt::Write as _;
 
 #[test]
 fn test_xml_entity_references_survive_stream_ingestion() {
@@ -159,10 +160,10 @@ fn test_dblp_status_and_remove() {
         year: "2024".to_string(),
         venue: "TestConf".to_string(),
         entry_type: "inproceedings".to_string(),
-        doi: "".to_string(),
-        url: "".to_string(),
-        publisher: "".to_string(),
-        isbn: "".to_string(),
+        doi: String::new(),
+        url: String::new(),
+        publisher: String::new(),
+        isbn: String::new(),
     };
     commit_batch(&mut conn, &[row]).unwrap();
 
@@ -190,8 +191,8 @@ async fn test_dblp_resolver_offline_fallback() {
         entry_type: "article".to_string(),
         doi: "10.48550/arXiv.1706.03762".to_string(),
         url: "https://dblp.org/rec/journals/corr/abs-1706-03762".to_string(),
-        publisher: "".to_string(),
-        isbn: "".to_string(),
+        publisher: String::new(),
+        isbn: String::new(),
     };
     commit_batch(&mut conn, &[row]).unwrap();
 
@@ -234,8 +235,8 @@ async fn test_nocfg_disables_local_dblp_queries_and_status() {
         entry_type: "article".to_string(),
         doi: "10.48550/arXiv.1706.03762".to_string(),
         url: "https://dblp.org/rec/journals/corr/abs-1706-03762".to_string(),
-        publisher: "".to_string(),
-        isbn: "".to_string(),
+        publisher: String::new(),
+        isbn: String::new(),
     };
     commit_batch(&mut conn, &[row]).unwrap();
 
@@ -431,9 +432,10 @@ fn test_truncated_dump_fails_and_keeps_existing_database() {
 
     let mut long = String::from("<dblp>");
     for i in 0..2000 {
-        long.push_str(&format!(
+        let _ = write!(
+            long,
             "<article key=\"k/{i}\"><title>Title {i}</title><year>2000</year></article>"
-        ));
+        );
     }
     long.push_str("</dblp>");
     write_gz(&bad, &long);

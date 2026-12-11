@@ -683,12 +683,11 @@ async fn verify_declared_arxiv(
         .trim_start_matches("arxiv:")
         .trim();
 
-    let resolved_entry = match Fetcher::fetch_arxiv(clean_id).await {
-        Ok(Some(entry)) => Some(entry),
-        _ => {
-            let arxiv_doi = format!("10.48550/arXiv.{}", clean_id);
-            doi_cache.get_or_fetch(client, &arxiv_doi).await
-        }
+    let resolved_entry = if let Ok(Some(entry)) = Fetcher::fetch_arxiv(clean_id).await {
+        Some(entry)
+    } else {
+        let arxiv_doi = format!("10.48550/arXiv.{}", clean_id);
+        doi_cache.get_or_fetch(client, &arxiv_doi).await
     };
 
     if let Some(resolved) = resolved_entry {

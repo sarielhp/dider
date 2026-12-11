@@ -113,13 +113,12 @@ impl GallicaResolver {
                 "https://gallica.bnf.fr/SRU?operation=searchRetrieve&version=1.2&query={}&maximumRecords=5",
                 url_encode(&q)
             );
-            let bytes = match crate::transport::cached_get(client, &url, "gallica").await {
-                Ok(Some(b)) => b,
-                _ => continue,
+            let Ok(Some(bytes)) = crate::transport::cached_get(client, &url, "gallica").await
+            else {
+                continue;
             };
-            let xml_str = match std::str::from_utf8(&bytes) {
-                Ok(s) => s,
-                Err(_) => continue,
+            let Ok(xml_str) = std::str::from_utf8(&bytes) else {
+                continue;
             };
 
             let cands = Self::parse_gallica_sru_response(xml_str, title, author, year);

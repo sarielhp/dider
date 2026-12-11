@@ -60,7 +60,7 @@ pub(crate) struct PendingWrite {
     pub updated: String,
 }
 
-pub async fn run(file_path: &str, opts: FixKeysOptions) -> anyhow::Result<()> {
+pub fn run(file_path: &str, opts: FixKeysOptions) -> anyhow::Result<()> {
     let protected_bib = protected_main_bib();
     let mut swap = crate::fs_utils::persist_staged;
     let mut env = RunEnv {

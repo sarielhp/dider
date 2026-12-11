@@ -230,7 +230,7 @@ fn test_evaluate_doi_match_mismatch_and_canonical() {
 
 fn generate_test_pdf(temp_dir: &Path) -> bool {
     let tex_file = temp_dir.join("paper.tex");
-    let tex_content = r#"
+    let tex_content = r"
 \documentclass{article}
 \begin{document}
 Test document.
@@ -238,7 +238,7 @@ Test document.
 [1] D. E. Knuth. Literate Programming. The Computer Journal, 1984.
 [2] A. Vaswani et al. Attention is all you need. NeurIPS, 2017.
 \end{document}
-"#;
+";
     if std::fs::write(&tex_file, tex_content).is_err() {
         return false;
     }
@@ -247,8 +247,7 @@ Test document.
         .current_dir(temp_dir)
         .args(["-interaction=nonstopmode", "paper.tex"])
         .status()
-        .map(|st| st.success())
-        .unwrap_or(false)
+        .is_ok_and(|st| st.success())
 }
 
 #[tokio::test]
@@ -710,9 +709,8 @@ async fn test_format_single_resolved_citation_dblp_verified_no_doi_key() {
 #[tokio::test]
 #[ignore = "network"]
 async fn test_resolve_by_search_dblp_book_network() {
-    let client = match Fetcher::build_resilient_client() {
-        Ok(c) => c,
-        Err(_) => return,
+    let Ok(client) = Fetcher::build_resilient_client() else {
+        return;
     };
     let parsed = ParsedReference {
         title: Some("The Design and Analysis of Computer Algorithms".to_string()),
@@ -1015,7 +1013,7 @@ async fn test_write_resolved_entries_offline_does_not_fabricate_verification() {
 #[test]
 fn test_candidate_matching_requires_title_and_author() {
     let empty_title = Candidate {
-        title: Some("".to_string()),
+        title: Some(String::new()),
         authors: vec!["Smith".to_string()],
         year: Some("1978".to_string()),
         ..Default::default()

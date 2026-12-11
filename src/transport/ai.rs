@@ -587,9 +587,8 @@ impl GeminiResolver {
         endpoint: &str,
         api_key: &str,
     ) -> Option<ExtractedMetadata> {
-        assert_google_endpoint(endpoint)?;
-
         use base64::prelude::*;
+        assert_google_endpoint(endpoint)?;
         let b64_data = BASE64_STANDARD.encode(image_png_bytes);
         let prompt = "Extract bibliographic metadata for this academic paper. Return ONLY a JSON object: {\"title\": \"...\", \"authors\": [\"...\"], \"venue\": \"...\", \"year\": \"...\", \"doi\": \"...\", \"arxiv_id\": \"...\"}";
 

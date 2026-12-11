@@ -163,7 +163,7 @@ fn resolve_fixes_source(
     );
 }
 
-pub async fn run(file_path: &str, bib_arg: Option<&str>) -> anyhow::Result<()> {
+pub fn run(file_path: &str, bib_arg: Option<&str>) -> anyhow::Result<()> {
     if file_path.is_empty() {
         anyhow::bail!("Usage: dider latex fix-keys-one <file.tex> [--bib <file.bib>]");
     }
@@ -181,7 +181,7 @@ pub async fn run(file_path: &str, bib_arg: Option<&str>) -> anyhow::Result<()> {
     }
 
     let docs = crate::latex_parser::LatexParser::extract_document_files(&tex_path)
-        .unwrap_or_else(|_| vec![tex_path.to_path_buf()]);
+        .unwrap_or_else(|_| vec![tex_path.clone()]);
 
     for doc in &docs {
         let _lock = crate::fs_utils::lock_file_exclusive(doc)?;
@@ -196,12 +196,12 @@ fn apply_to_document(tex_path: &Path, fixes: &HashMap<String, String>) -> anyhow
     let content = std::fs::read_to_string(tex_path)?;
 
     let updated = replace_citation_keys(&content, fixes);
-    if updated != content {
+    if updated == content {
+        println!("No keys to update in {}.", file_path);
+    } else {
         crate::fs_utils::backup_before_rewrite(tex_path, updated.as_bytes())?;
         crate::fs_utils::replace_atomically(tex_path, updated.as_bytes())?;
         println!("Updated keys in {}.", file_path);
-    } else {
-        println!("No keys to update in {}.", file_path);
     }
 
     Ok(())
@@ -250,8 +250,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn test_fix_keys_root_relative_nested_input() {
+    #[test]
+    fn test_fix_keys_root_relative_nested_input() {
         let temp_dir = tempfile::tempdir().unwrap();
         std::fs::write(
             temp_dir.path().join("refs.bib"),
@@ -271,7 +271,7 @@ mod tests {
         )
         .unwrap();
 
-        run(main.to_str().unwrap(), None).await.unwrap();
+        run(main.to_str().unwrap(), None).unwrap();
         assert!(
             std::fs::read_to_string(&sub)
                 .unwrap()
@@ -296,8 +296,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn test_changed_bib_reapplies_to_document() {
+    #[test]
+    fn test_changed_bib_reapplies_to_document() {
         let dir = tempfile::tempdir().unwrap();
         let bib = dir.path().join("paper.bib");
         let tex = dir.path().join("paper.tex");
@@ -311,7 +311,7 @@ mod tests {
             "\\documentclass{article}\n\\begin{document}\n\\cite{old}\n\\bibliography{paper}\n\\end{document}",
         )
         .unwrap();
-        run(tex.to_str().unwrap(), None).await.unwrap();
+        run(tex.to_str().unwrap(), None).unwrap();
         assert!(
             std::fs::read_to_string(&tex)
                 .unwrap()
@@ -323,14 +323,14 @@ mod tests {
             "% former-key: middle\n@article{final,\n  author = {A},\n  title = {T},\n  year = {2020}\n}\n",
         )
         .unwrap();
-        run(tex.to_str().unwrap(), None).await.unwrap();
+        run(tex.to_str().unwrap(), None).unwrap();
         assert!(
             std::fs::read_to_string(&tex)
                 .unwrap()
                 .contains(r"\cite{final}")
         );
 
-        run(tex.to_str().unwrap(), None).await.unwrap();
+        run(tex.to_str().unwrap(), None).unwrap();
         assert!(
             std::fs::read_to_string(&tex)
                 .unwrap()
@@ -387,8 +387,8 @@ mod tests {
         assert_eq!(updated, r"\cite{vuln_key, safe_key_2026}");
     }
 
-    #[tokio::test]
-    async fn test_fix_keys_e2e_holds_lock_and_updates_manuscript() {
+    #[test]
+    fn test_fix_keys_e2e_holds_lock_and_updates_manuscript() {
         let temp_dir = tempfile::tempdir().unwrap();
         let bib_path = temp_dir.path().join("paper.bib");
         std::fs::write(
@@ -404,7 +404,7 @@ mod tests {
         )
         .unwrap();
 
-        let result = run(paper_path.to_str().unwrap(), None).await;
+        let result = run(paper_path.to_str().unwrap(), None);
         assert!(result.is_ok());
 
         let updated = std::fs::read_to_string(&paper_path).unwrap();
@@ -426,8 +426,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn test_regression_issue_2_rejects_ambiguous_rename_chain() {
+    #[test]
+    fn test_regression_issue_2_rejects_ambiguous_rename_chain() {
         let temp_dir = tempfile::tempdir().unwrap();
         let bib_path = temp_dir.path().join("paper.bib");
         std::fs::write(
@@ -443,14 +443,14 @@ mod tests {
         )
         .unwrap();
 
-        let result = run(paper_path.to_str().unwrap(), None).await;
+        let result = run(paper_path.to_str().unwrap(), None);
         assert!(result.is_err());
         let err_msg = result.unwrap_err().to_string();
         assert!(err_msg.contains("rename chain"));
     }
 
-    #[tokio::test]
-    async fn test_regression_issue_2_idempotent_application_tracking() {
+    #[test]
+    fn test_regression_issue_2_idempotent_application_tracking() {
         let temp_dir = tempfile::tempdir().unwrap();
         let bib_path = temp_dir.path().join("paper.bib");
         std::fs::write(
@@ -466,47 +466,47 @@ mod tests {
         )
         .unwrap();
 
-        let res1 = run(paper_path.to_str().unwrap(), None).await;
+        let res1 = run(paper_path.to_str().unwrap(), None);
         assert!(res1.is_ok());
         let updated1 = std::fs::read_to_string(&paper_path).unwrap();
         assert!(updated1.contains(r"We cite \cite{newkey}."));
 
         // Running a second time on the same file skips re-application cleanly
-        let res2 = run(paper_path.to_str().unwrap(), None).await;
+        let res2 = run(paper_path.to_str().unwrap(), None);
         assert!(res2.is_ok());
         let updated2 = std::fs::read_to_string(&paper_path).unwrap();
         assert_eq!(updated1, updated2);
     }
 
-    #[tokio::test]
-    async fn test_fix_keys_from_bib_former_key_comments() {
+    #[test]
+    fn test_fix_keys_from_bib_former_key_comments() {
         let temp_dir = tempfile::tempdir().unwrap();
         let bib_path = temp_dir.path().join("refs.bib");
-        let bib_content = r#"
+        let bib_content = r"
 % former-key: knuth1984
 @article{k-lp-84,
   author = {Donald E. Knuth},
   title = {Literate Programming},
   year = {1984}
 }
-"#;
+";
         std::fs::write(&bib_path, bib_content).unwrap();
 
         let paper_path = temp_dir.path().join("paper.tex");
-        let paper_content = r#"
+        let paper_content = r"
 \documentclass{article}
 \begin{document}
 See \cite{knuth1984} for details.
 \bibliography{refs}
 \end{document}
-"#;
+";
         std::fs::write(&paper_path, paper_content).unwrap();
 
         // No .fix_bibliography file exists in temp_dir
         assert!(!temp_dir.path().join(".fix_bibliography").exists());
 
         // Run fix-keys with auto-discovery from \bibliography{refs}
-        let res = run(paper_path.to_str().unwrap(), None).await;
+        let res = run(paper_path.to_str().unwrap(), None);
         assert!(res.is_ok(), "fix_keys failed: {:?}", res.err());
 
         let updated = std::fs::read_to_string(&paper_path).unwrap();
@@ -514,18 +514,18 @@ See \cite{knuth1984} for details.
         assert!(!updated.contains(r"\cite{knuth1984}"));
     }
 
-    #[tokio::test]
-    async fn test_fix_keys_with_input_subdocuments() {
+    #[test]
+    fn test_fix_keys_with_input_subdocuments() {
         let temp_dir = tempfile::tempdir().unwrap();
         let bib_path = temp_dir.path().join("refs.bib");
-        let bib_content = r#"
+        let bib_content = r"
 % former-key: lamport94
 @book{l-ldps-94,
   author = {Leslie Lamport},
   title = {LaTeX},
   year = {1994}
 }
-"#;
+";
         std::fs::write(&bib_path, bib_content).unwrap();
 
         let sub_dir = temp_dir.path().join("chapters");
@@ -534,16 +534,16 @@ See \cite{knuth1984} for details.
         std::fs::write(&chapter_path, r"Introduction citing \cite{lamport94}.").unwrap();
 
         let main_path = temp_dir.path().join("main.tex");
-        let main_content = r#"
+        let main_content = r"
 \documentclass{book}
 \begin{document}
 \input{chapters/intro.tex}
 \bibliography{refs}
 \end{document}
-"#;
+";
         std::fs::write(&main_path, main_content).unwrap();
 
-        let res = run(main_path.to_str().unwrap(), None).await;
+        let res = run(main_path.to_str().unwrap(), None);
         assert!(res.is_ok(), "fix_keys failed: {:?}", res.err());
 
         let updated_ch = std::fs::read_to_string(&chapter_path).unwrap();
@@ -555,7 +555,7 @@ See \cite{knuth1984} for details.
     fn test_load_fixes_rejects_conflicting_mappings() {
         let temp_dir = tempfile::tempdir().unwrap();
         let bib_path = temp_dir.path().join("conflict.bib");
-        let bib_content = r#"
+        let bib_content = r"
 % former-key: dupkey
 @article{k1,
   author = {Author One},
@@ -569,7 +569,7 @@ See \cite{knuth1984} for details.
   title = {Title Two},
   year = {2021}
 }
-"#;
+";
         std::fs::write(&bib_path, bib_content).unwrap();
         let res = load_fixes_from_bib(&bib_path);
         assert!(res.is_err());
@@ -582,14 +582,14 @@ See \cite{knuth1984} for details.
     fn test_load_fixes_ignores_self_mappings() {
         let temp_dir = tempfile::tempdir().unwrap();
         let bib_path = temp_dir.path().join("self.bib");
-        let bib_content = r#"
+        let bib_content = r"
 % former-key: knuth84
 @article{knuth84,
   author = {Donald Knuth},
   title = {Literate Programming},
   year = {1984}
 }
-"#;
+";
         std::fs::write(&bib_path, bib_content).unwrap();
         let fixes = load_fixes_from_bib(&bib_path).unwrap();
         assert!(fixes.is_empty());

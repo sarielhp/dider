@@ -128,13 +128,13 @@ async fn extract_and_parse_references(
     force_ocr: bool,
     stdout: bool,
 ) -> anyhow::Result<Vec<ParsedReference>> {
-    let mut spinner = if !stdout {
+    let mut spinner = if stdout {
+        None
+    } else {
         Some(crate::Spinner::new(format!(
             "Extracting references from '{}'...",
             pdf_path.display()
         )))
-    } else {
-        None
     };
 
     let raw_items =
@@ -360,9 +360,7 @@ fn build_paper_resolved_citation(
     output: Option<&str>,
     offline: bool,
 ) -> ResolvedCitation {
-    let target_path = output
-        .map(PathBuf::from)
-        .unwrap_or_else(|| default_output_path(pdf_path));
+    let target_path = output.map_or_else(|| default_output_path(pdf_path), PathBuf::from);
     let rel_file = crate::pdf_extractor::compute_relative_pdf_path(&target_path, pdf_path);
     entry.fields.insert("file".to_string(), rel_file);
 
@@ -394,12 +392,7 @@ fn build_paper_resolved_citation(
 }
 
 fn load_source_db(source: &[String]) -> Option<BibDatabase> {
-    if !source.is_empty() {
-        match crate::commands::extract::load_sources(source) {
-            Ok(db) => return Some(db),
-            Err(e) => eprintln!("Warning: Failed to load source bibliographies: {e}"),
-        }
-    } else {
+    if source.is_empty() {
         let main_bib = Config::get("main_bib").unwrap_or_default();
         if !main_bib.is_empty() {
             let p = Path::new(&main_bib);
@@ -408,6 +401,11 @@ fn load_source_db(source: &[String]) -> Option<BibDatabase> {
             {
                 return Some(db);
             }
+        }
+    } else {
+        match crate::commands::extract::load_sources(source) {
+            Ok(db) => return Some(db),
+            Err(e) => eprintln!("Warning: Failed to load source bibliographies: {e}"),
         }
     }
     None
@@ -1038,7 +1036,7 @@ async fn resolve_by_search(parsed: &ParsedReference, client: &reqwest::Client) -
                 .doi
                 .as_ref()
                 .is_some_and(|d| d.to_lowercase().contains("arxiv"));
-        let resolved_title = best.title.clone().unwrap_or_else(|| title.to_string());
+        let resolved_title = best.title.clone().unwrap_or_else(|| title.clone());
         let mut entry = resolve_candidate_entry(&best, client).await;
 
         if let Some(ref mut e) = entry
@@ -1062,7 +1060,7 @@ async fn resolve_by_search(parsed: &ParsedReference, client: &reqwest::Client) -
         }
     } else {
         CitationStatus::UnindexedOrHallucinated {
-            title: title.to_string(),
+            title: title.clone(),
             authors: parsed.authors.clone(),
             year: parsed.year.clone(),
         }

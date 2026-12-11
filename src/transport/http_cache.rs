@@ -191,8 +191,7 @@ impl HttpCache {
             .map_err(|e| anyhow::anyhow!("cache lock poisoned: {e}"))?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_secs());
         conn.execute(
             "INSERT OR REPLACE INTO http_cache (url, service, status, body, cached_at)
              VALUES (?1, ?2, ?3, ?4, ?5)",
@@ -216,8 +215,7 @@ impl HttpCache {
             .map_err(|e| anyhow::anyhow!("cache lock poisoned: {e}"))?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_secs());
         conn.execute(
             "INSERT OR REPLACE INTO ocr_cache (pdf_hash, page_count, text, cached_at)
              VALUES (?1, ?2, ?3, ?4)",
@@ -277,7 +275,7 @@ impl HttpCache {
         let Some(path) = &self.db_path else {
             return 0;
         };
-        let mut total = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        let mut total = std::fs::metadata(path).map_or(0, |m| m.len());
         let path_str = path.to_string_lossy();
         let wal_path = PathBuf::from(format!("{path_str}-wal"));
         let shm_path = PathBuf::from(format!("{path_str}-shm"));

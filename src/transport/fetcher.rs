@@ -105,18 +105,15 @@ impl Fetcher {
         client: &Client,
         bib_url: &str,
     ) -> anyhow::Result<Option<BibEntry>> {
-        let bytes = match crate::transport::cached_get(client, bib_url, "dblp").await? {
-            Some(b) => b,
-            None => return Ok(None),
+        let Some(bytes) = crate::transport::cached_get(client, bib_url, "dblp").await? else {
+            return Ok(None);
         };
-        let body = match std::str::from_utf8(&bytes) {
-            Ok(b) => b,
-            Err(_) => return Ok(None),
+        let Ok(body) = std::str::from_utf8(&bytes) else {
+            return Ok(None);
         };
 
-        let bib = match crate::parser::parse_bib(body) {
-            Ok(b) => b,
-            Err(_) => return Ok(None),
+        let Ok(bib) = crate::parser::parse_bib(body) else {
+            return Ok(None);
         };
 
         let mut entry = bib.into_iter().next();
@@ -157,13 +154,12 @@ impl Fetcher {
     pub async fn fetch_arxiv(id: &str) -> anyhow::Result<Option<BibEntry>> {
         let client = Self::build_resilient_client()?;
         let url = format!("https://export.arxiv.org/api/query?id_list={}", id);
-        let bytes = match crate::transport::cached_get(&client, &url, "arxiv").await? {
-            Some(b) => b,
-            None => return Ok(None),
+        let Some(bytes) = crate::transport::cached_get(&client, &url, "arxiv").await? else {
+            return Ok(None);
         };
         let body = std::str::from_utf8(&bytes)
             .with_context(|| format!("invalid UTF-8 response for arXiv ID: {id}"))?;
-        parse_arxiv_response(id, body)
+        Ok(parse_arxiv_response(id, body))
     }
 }
 
@@ -199,13 +195,11 @@ fn parse_doi_bibtex(body: &str) -> anyhow::Result<Option<BibEntry>> {
     Ok(entry)
 }
 
-pub(crate) fn parse_arxiv_response(id: &str, body: &str) -> anyhow::Result<Option<BibEntry>> {
+pub(crate) fn parse_arxiv_response(id: &str, body: &str) -> Option<BibEntry> {
     let Ok(doc) = roxmltree::Document::parse(body) else {
-        return Ok(None);
+        return None;
     };
-    let Some(entry_node) = doc.descendants().find(|n| n.has_tag_name("entry")) else {
-        return Ok(None);
-    };
+    let entry_node = doc.descendants().find(|n| n.has_tag_name("entry"))?;
 
     let title = entry_node
         .descendants()
@@ -215,7 +209,7 @@ pub(crate) fn parse_arxiv_response(id: &str, body: &str) -> anyhow::Result<Optio
     if let Some(ref t) = title
         && t == "Error"
     {
-        return Ok(None);
+        return None;
     }
 
     let mut entry = BibEntry::new(id, "article");
@@ -227,10 +221,9 @@ pub(crate) fn parse_arxiv_response(id: &str, body: &str) -> anyhow::Result<Optio
         .find(|n| n.has_tag_name("summary"))
         .and_then(|n| n.text())
     {
-        entry.fields.insert(
-            "abstract".to_string(),
-            summary.trim().replace('\n', " ").to_string(),
-        );
+        entry
+            .fields
+            .insert("abstract".to_string(), summary.trim().replace('\n', " "));
     }
     if let Some(published) = entry_node
         .descendants()
@@ -262,7 +255,7 @@ pub(crate) fn parse_arxiv_response(id: &str, body: &str) -> anyhow::Result<Optio
         .fields
         .insert("archiveprefix".to_string(), "arXiv".to_string());
 
-    Ok(Some(entry))
+    Some(entry)
 }
 
 pub fn extract_arxiv_year(published: &str) -> Option<String> {

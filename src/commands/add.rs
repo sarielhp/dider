@@ -117,18 +117,17 @@ async fn add_from_source(
 fn validate_target_and_load_main(
     target_file: Option<&str>,
 ) -> anyhow::Result<(String, PathBuf, BibDatabase)> {
-    let target_str = match target_file {
-        Some(f) => f.to_string(),
-        None => {
-            eprintln!(
-                "{}",
-                crate::ui::error(
-                    "Target bibliography file must be specified with -f/--file when adding by key."
-                )
-            );
-            eprintln!("Usage: dider bibfile add key <key>... -f <target.bib>");
-            std::process::exit(1);
-        }
+    let target_str = if let Some(f) = target_file {
+        f.to_string()
+    } else {
+        eprintln!(
+            "{}",
+            crate::ui::error(
+                "Target bibliography file must be specified with -f/--file when adding by key."
+            )
+        );
+        eprintln!("Usage: dider bibfile add key <key>... -f <target.bib>");
+        std::process::exit(1);
     };
 
     let main_bib_path_str = Config::get("main_bib").unwrap_or_default();
@@ -555,7 +554,7 @@ mod tests {
 
         std::fs::write(
             &main_bib,
-            r#"
+            r"
 @article{apt-79,
   author = {Aspvall, Bengt and Plass, Michael F. and Tarjan, Robert Endre},
   title = {A Linear-Time Algorithm for Testing the Truth of Certain Quantified Boolean Formulas},
@@ -568,7 +567,7 @@ mod tests {
   journal = SICOMP,
   year = 1977
 }
-"#,
+",
         )
         .unwrap();
 

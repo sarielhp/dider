@@ -124,8 +124,10 @@ fn collect_from_recorder(fls_path: &Path, found: &mut Vec<PathBuf>) {
     let root = content
         .lines()
         .find_map(|line| line.strip_prefix("PWD "))
-        .map(|dir| PathBuf::from(dir.trim()))
-        .unwrap_or_else(|| fls_path.parent().unwrap_or(Path::new(".")).to_path_buf());
+        .map_or_else(
+            || fls_path.parent().unwrap_or(Path::new(".")).to_path_buf(),
+            |dir| PathBuf::from(dir.trim()),
+        );
 
     for line in content.lines() {
         let Some(rest) = line.strip_prefix("OUTPUT ") else {

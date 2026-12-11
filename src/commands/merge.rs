@@ -66,7 +66,7 @@ pub async fn run(
 
     let config = Config::load();
     if !no_enrich && config.auto_enrich {
-        for entry in merged_bib.entries[initial_len..].iter_mut() {
+        for entry in &mut merged_bib.entries[initial_len..] {
             let _ = crate::enricher::Enricher::auto_enrich_single_entry(
                 entry,
                 &config,
@@ -148,7 +148,7 @@ mod tests {
         };
 
         // Enrich when no_enrich is false: auto-enrich runs, doesn't poison on empty changes
-        for e in merged.entries.iter_mut() {
+        for e in &mut merged.entries {
             let res = crate::enricher::Enricher::auto_enrich_single_entry(e, &config, false).await;
             assert!(res.is_ok());
             assert!(!res.unwrap());
@@ -204,13 +204,13 @@ mod tests {
         let target_file = temp_dir.path().join("target.bib");
         let source_file = temp_dir.path().join("source.bib");
 
-        let target_content = r#"@misc{knuth1984,
+        let target_content = r"@misc{knuth1984,
   author = {D. E. Knuth},
   title  = {Literate Programming},
   year   = {1984},
 }
-"#;
-        let source_content = r#"@article{knuth1984,
+";
+        let source_content = r"@article{knuth1984,
   author         = {Donald E. Knuth},
   title          = {Literate Programming},
   year           = {1984},
@@ -222,7 +222,7 @@ mod tests {
   dider_verified = {true},
   dider_en       = {2026-09-12},
 }
-"#;
+";
         std::fs::write(&target_file, target_content).unwrap();
         std::fs::write(&source_file, source_content).unwrap();
 

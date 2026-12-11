@@ -27,9 +27,8 @@ impl Importer {
         source: &str,
         _shortcuts: &ShortcutRegistry,
     ) -> anyhow::Result<Option<BibEntry>> {
-        let mut entry = match Self::resolve_source(source).await? {
-            Some(e) => e,
-            None => return Ok(None),
+        let Some(mut entry) = Self::resolve_source(source).await? else {
+            return Ok(None);
         };
 
         // In full parity, we would call Normalizer::normalize(&mut entry, shortcuts);

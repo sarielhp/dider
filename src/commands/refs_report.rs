@@ -247,8 +247,7 @@ fn print_flagged_anomalies(resolved: &[ResolvedCitation]) {
             CitationStatus::FabricatedDOI { doi, status_code } => {
                 println!("       Cited DOI: {}", doi.cyan());
                 let code_str = status_code
-                    .map(|c| format!("HTTP {}", c))
-                    .unwrap_or_else(|| "unreachable".to_string());
+                    .map_or_else(|| "unreachable".to_string(), |c| format!("HTTP {}", c));
                 println!("       Issue: Fabricated DOI ({code_str} on doi.org).");
             }
             CitationStatus::UnindexedOrHallucinated { .. } => {

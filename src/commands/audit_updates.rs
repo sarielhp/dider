@@ -18,6 +18,7 @@ use crate::resolvers::crossref_updates::{
     CrossrefWorks, UPDATE_FIELD, UpdateNotice, WorkLookup, decode_update_field,
     encode_update_field, parse_update_notices, update_field_is_for,
 };
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 /// What the audit knows about an entry's publisher update notices.
@@ -197,23 +198,24 @@ pub(super) fn format_update_banner(check: &UpdateCheck) -> Option<String> {
         s.push_str(NOTICE_SEPARATOR);
         s.push('\n');
     }
-    s.push_str(&format!(
-        "%% dider-audit: [PUBLISHER NOTICE: {}]\n",
+    let _ = writeln!(
+        s,
+        "%% dider-audit: [PUBLISHER NOTICE: {}]",
         first.kind.label()
-    ));
+    );
     for n in notices {
         let line = super::output::sanitize_banner_text(&n.describe());
-        s.push_str(&format!("%% dider-audit: {line}\n"));
+        let _ = writeln!(s, "%% dider-audit: {line}");
     }
     if let Some(note) = check.carry_note() {
-        s.push_str(&format!("%% dider-audit: {note}\n"));
+        let _ = writeln!(s, "%% dider-audit: {note}");
     }
     let action = if serious {
         "Do not cite as valid work; cite the notice or replace the reference."
     } else {
         "Check the notice; cite it alongside the work where relevant."
     };
-    s.push_str(&format!("%% dider-audit: Action: {action}\n"));
+    let _ = writeln!(s, "%% dider-audit: Action: {action}");
     if serious {
         s.push_str(NOTICE_SEPARATOR);
         s.push('\n');

@@ -100,7 +100,7 @@ pub enum LatexAction {
 
 pub async fn run(action: LatexAction) -> anyhow::Result<()> {
     match action {
-        LatexAction::Check { file, bib, json } => handle_check(file, bib, json).await,
+        LatexAction::Check { file, bib, json } => handle_check(file, bib, json),
         LatexAction::Extract {
             file,
             output,
@@ -126,17 +126,17 @@ pub async fn run(action: LatexAction) -> anyhow::Result<()> {
                 dry_run,
                 no_backup,
             };
-            crate::commands::fix_keys::run(&file, opts).await
+            crate::commands::fix_keys::run(&file, opts)
         }
-        LatexAction::FixKeysOne { file, bib } => handle_fix_keys_one(file, bib).await,
+        LatexAction::FixKeysOne { file, bib } => handle_fix_keys_one(file, bib),
         LatexAction::Preflight(args) => crate::commands::preflight::run(args).await,
     }
 }
 
-async fn handle_check(file: String, bib: Option<String>, json: bool) -> anyhow::Result<()> {
-    crate::commands::check_citations::run(&file, bib, json).await
+fn handle_check(file: String, bib: Option<String>, json: bool) -> anyhow::Result<()> {
+    crate::commands::check_citations::run(&file, bib, json)
 }
 
-async fn handle_fix_keys_one(file: String, bib: Option<String>) -> anyhow::Result<()> {
-    crate::commands::fix_keys_one::run(&file, bib.as_deref()).await
+fn handle_fix_keys_one(file: String, bib: Option<String>) -> anyhow::Result<()> {
+    crate::commands::fix_keys_one::run(&file, bib.as_deref())
 }

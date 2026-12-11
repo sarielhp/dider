@@ -98,10 +98,10 @@ pub async fn run_extract(
         anyhow::bail!("latexmk is not installed or not found in PATH");
     }
 
-    let _lock = if !is_embedded_bib {
-        Some(crate::fs_utils::lock_file_exclusive(&target_path)?)
-    } else {
+    let _lock = if is_embedded_bib {
         None
+    } else {
+        Some(crate::fs_utils::lock_file_exclusive(&target_path)?)
     };
     let original_content = if target_path.exists() {
         Some(std::fs::read(&target_path)?)
@@ -453,8 +453,7 @@ pub fn is_latexmk_installed() -> bool {
     std::process::Command::new("latexmk")
         .arg("-v")
         .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+        .is_ok_and(|o| o.status.success())
 }
 
 pub fn resolve_target_bib(
@@ -480,10 +479,10 @@ pub fn resolve_target_bib(
 /// neither is set.
 pub(crate) fn configured_source_bib() -> String {
     let global_main = Config::get("global_main_bib").unwrap_or_default();
-    if !global_main.is_empty() {
-        global_main
-    } else {
+    if global_main.is_empty() {
         Config::get("main_bib").unwrap_or_default()
+    } else {
+        global_main
     }
 }
 
@@ -506,16 +505,16 @@ pub(crate) fn effective_cited_keys(cited: CitedKeys, source: &BibDatabase) -> Ve
 fn load_main_bib() -> anyhow::Result<(PathBuf, BibDatabase)> {
     let main_bib_path = configured_source_bib();
     if main_bib_path.is_empty() {
-        if !Config::exists() {
-            eprintln!(
-                "{}",
-                crate::ui::hint("Configuration file does not exist. Run \"dider config init\".")
-            );
-        } else {
+        if Config::exists() {
             eprintln!("{}", crate::ui::error("main_bib not configured."));
             eprintln!(
                 "{}",
                 crate::ui::hint("Run \"dider config set main <path>\".")
+            );
+        } else {
+            eprintln!(
+                "{}",
+                crate::ui::hint("Configuration file does not exist. Run \"dider config init\".")
             );
         }
         anyhow::bail!("main_bib not configured");

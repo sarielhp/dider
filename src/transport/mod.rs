@@ -33,9 +33,7 @@ impl Upstream {
     pub fn failure_threshold(&self) -> usize {
         match self {
             Upstream::OpenAlex => 1,
-            Upstream::Gemini => 2,
-            Upstream::SemanticScholar => 2,
-            Upstream::ZbMath => 2,
+            Upstream::Gemini | Upstream::SemanticScholar | Upstream::ZbMath => 2,
             _ => 3,
         }
     }
@@ -43,8 +41,7 @@ impl Upstream {
     pub fn cooldown(&self) -> Duration {
         match self {
             Upstream::OpenAlex => Duration::from_secs(600),
-            Upstream::SemanticScholar => Duration::from_secs(60),
-            Upstream::ZbMath => Duration::from_secs(60),
+            Upstream::SemanticScholar | Upstream::ZbMath => Duration::from_secs(60),
             _ => Duration::from_secs(30),
         }
     }
@@ -118,7 +115,7 @@ impl CircuitBreaker {
 
     pub fn is_open(&mut self, now_secs: u64) -> bool {
         match self.state {
-            CircuitState::Closed => false,
+            CircuitState::Closed | CircuitState::HalfOpen => false,
             CircuitState::Open => {
                 if now_secs >= self.cooldown_until {
                     self.state = CircuitState::HalfOpen;
@@ -127,7 +124,6 @@ impl CircuitBreaker {
                     true
                 }
             }
-            CircuitState::HalfOpen => false,
         }
     }
 
@@ -799,8 +795,7 @@ fn handle_rate_limited(res: &reqwest::Response, url: &str, service: &str, last: 
 pub(crate) fn system_now_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_secs())
 }
 
 #[cfg(test)]

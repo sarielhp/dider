@@ -2,6 +2,7 @@ use crate::models::BibEntry;
 use crate::resolvers::Candidate;
 use reqwest::Client;
 use serde_json::Value;
+use std::fmt::Write as _;
 
 pub struct OpenLibraryResolver;
 
@@ -34,16 +35,13 @@ impl OpenLibraryResolver {
             let lastnames = crate::matcher::Matcher::extract_lastnames(a);
             let auth_clean = lastnames.join(" ");
             if !auth_clean.is_empty() {
-                url.push_str(&format!(
-                    "&author={}",
-                    crate::resolvers::url_encode(&auth_clean)
-                ));
+                let _ = write!(url, "&author={}", crate::resolvers::url_encode(&auth_clean));
             }
         }
 
-        let bytes = match crate::transport::cached_get(client, &url, "openlibrary").await {
-            Ok(Some(b)) => b,
-            _ => return Vec::new(),
+        let Ok(Some(bytes)) = crate::transport::cached_get(client, &url, "openlibrary").await
+        else {
+            return Vec::new();
         };
 
         let body: Value = match serde_json::from_slice(&bytes) {
@@ -63,9 +61,8 @@ impl OpenLibraryResolver {
     }
 
     pub fn parse_openlibrary_value(parsed: &Value) -> Vec<Candidate> {
-        let docs = match parsed.get("docs").and_then(|d| d.as_array()) {
-            Some(d) => d,
-            None => return Vec::new(),
+        let Some(docs) = parsed.get("docs").and_then(|d| d.as_array()) else {
+            return Vec::new();
         };
 
         let mut candidates = Vec::new();

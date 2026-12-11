@@ -14,6 +14,7 @@ use crate::matcher::Matcher;
 use reqwest::Client;
 use serde_json::Value;
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::sync::{Arc, LazyLock};
 use tokio::sync::{Mutex, OnceCell};
 
@@ -247,7 +248,7 @@ fn parse_update_date(updated: &Value) -> Option<String> {
     {
         let mut out = year.to_string();
         for p in parts.iter().skip(1).take(2) {
-            out.push_str(&format!("-{p:02}"));
+            let _ = write!(out, "-{p:02}");
         }
         return Some(out);
     }

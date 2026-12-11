@@ -2,7 +2,7 @@ use crate::config::Config;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub async fn run() -> anyhow::Result<()> {
+pub fn run() -> anyhow::Result<()> {
     anyhow::ensure!(
         !crate::config::is_nocfg(),
         "cannot initialize configuration while --nocfg is active"

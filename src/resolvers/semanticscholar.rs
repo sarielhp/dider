@@ -82,9 +82,9 @@ impl SemanticScholarResolver {
             url_encode(trimmed)
         );
 
-        let bytes = match crate::transport::cached_get(client, &url, "semanticscholar").await {
-            Ok(Some(b)) => b,
-            _ => return Vec::new(),
+        let Ok(Some(bytes)) = crate::transport::cached_get(client, &url, "semanticscholar").await
+        else {
+            return Vec::new();
         };
 
         let body: Value = match serde_json::from_slice(&bytes) {
@@ -101,9 +101,8 @@ impl SemanticScholarResolver {
         author: Option<&str>,
         year: Option<&str>,
     ) -> Vec<Candidate> {
-        let items = match body.get("data").and_then(|d| d.as_array()) {
-            Some(arr) => arr,
-            None => return Vec::new(),
+        let Some(items) = body.get("data").and_then(|d| d.as_array()) else {
+            return Vec::new();
         };
 
         let mut candidates = Vec::new();

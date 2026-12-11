@@ -35,7 +35,7 @@ pub(crate) fn rekey_bib_text(content: &str, path: &Path, style: &str) -> anyhow:
     })
 }
 
-pub async fn run(file_path: &str, in_place: bool, key_style: Option<String>) -> anyhow::Result<()> {
+pub fn run(file_path: &str, in_place: bool, key_style: Option<String>) -> anyhow::Result<()> {
     if file_path.is_empty() {
         eprintln!("Usage: dider bibfile format keys <file.bib> [-i] [-s <style>]");
         std::process::exit(1);
@@ -69,11 +69,15 @@ pub async fn run(file_path: &str, in_place: bool, key_style: Option<String>) -> 
         crate::fs_utils::replace_atomically(&resolved_path, formatted.as_bytes())?;
         println!("Formatted {} in place.", file_path);
         let lines = crate::commands::format::rename_lines(&fix_log);
-        lines.iter().for_each(|l| println!("{l}"));
+        for l in &lines {
+            println!("{l}");
+        }
     } else {
         print!("{}", formatted);
         let lines = crate::commands::format::rename_lines(&fix_log);
-        lines.iter().for_each(|l| eprintln!("{l}"));
+        for l in &lines {
+            eprintln!("{l}");
+        }
     }
 
     Ok(())
@@ -83,8 +87,8 @@ pub async fn run(file_path: &str, in_place: bool, key_style: Option<String>) -> 
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn test_format_keys_does_not_create_fix_bibliography() {
+    #[test]
+    fn test_format_keys_does_not_create_fix_bibliography() {
         let temp_dir = tempfile::tempdir().unwrap();
         let sub_dir = temp_dir.path().join("nested_bib");
         std::fs::create_dir_all(&sub_dir).unwrap();
@@ -93,7 +97,7 @@ mod tests {
         let initial_content = "@article{legacy_key,\n  title = {Another Paper},\n  author = {Bob Jones},\n  year = {2021}\n}\n";
         std::fs::write(&bib_path, initial_content).unwrap();
 
-        let result = run(bib_path.to_str().unwrap(), true, Some("specs".to_string())).await;
+        let result = run(bib_path.to_str().unwrap(), true, Some("specs".to_string()));
         assert!(result.is_ok());
 
         assert!(
@@ -106,14 +110,14 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn test_format_keys_writes_former_key_comment_in_bib() {
+    #[test]
+    fn test_format_keys_writes_former_key_comment_in_bib() {
         let temp_dir = tempfile::tempdir().unwrap();
         let bib_path = temp_dir.path().join("entries.bib");
         let initial_content = "@article{knuth1984,\n  title = {Literate Programming},\n  author = {Donald E. Knuth},\n  year = {1984}\n}\n";
         std::fs::write(&bib_path, initial_content).unwrap();
 
-        let result = run(bib_path.to_str().unwrap(), true, Some("specs".to_string())).await;
+        let result = run(bib_path.to_str().unwrap(), true, Some("specs".to_string()));
         assert!(result.is_ok());
 
         let formatted = std::fs::read_to_string(&bib_path).unwrap();

@@ -15,7 +15,7 @@ pub struct LintArgs {
     pub json: bool,
 }
 
-pub async fn run(args: &LintArgs) -> anyhow::Result<()> {
+pub fn run(args: &LintArgs) -> anyhow::Result<()> {
     let file_path = args.file.as_str();
     if file_path.is_empty() {
         eprintln!("Usage: dider bibfile lint <file.bib>");
@@ -37,7 +37,8 @@ pub async fn run(args: &LintArgs) -> anyhow::Result<()> {
     if args.json {
         return report_lint_json(file_path, &results);
     }
-    report_lint_results(&results)
+    report_lint_results(&results);
+    Ok(())
 }
 
 /// Lints BibTeX source text (`name` labels parse diagnostics); shared by
@@ -107,7 +108,7 @@ fn add_source_findings(
     }
 }
 
-fn report_lint_results(results: &crate::linter::LintResult) -> anyhow::Result<()> {
+fn report_lint_results(results: &crate::linter::LintResult) {
     for info in &results.infos {
         println!("[INFO]  {}", info);
     }
@@ -124,6 +125,4 @@ fn report_lint_results(results: &crate::linter::LintResult) -> anyhow::Result<()
             std::process::exit(1);
         }
     }
-
-    Ok(())
 }

@@ -151,7 +151,7 @@ pub async fn check_archive_url_live(client: &Client, url: &str) -> bool {
 }
 
 pub fn is_candidate_match(cand: &Candidate, entry: &BibEntry, min_sim: f64) -> bool {
-    let cited_title = entry.fields.get("title").map(|s| s.as_str()).unwrap_or("");
+    let cited_title = entry.fields.get("title").map_or("", |s| s.as_str());
     let cand_title = cand.title.as_deref().unwrap_or("");
     let sim = audit_title_similarity(cand_title, cited_title);
     if sim < min_sim {
@@ -362,7 +362,7 @@ pub async fn evaluate_consensus(
     }
 
     let mut agreeing_sources = HashSet::new();
-    let cited_title = entry.fields.get("title").map(|s| s.as_str()).unwrap_or("");
+    let cited_title = entry.fields.get("title").map_or("", |s| s.as_str());
     let mut best_cand: Option<Candidate> = None;
     let mut best_score = f64::NEG_INFINITY;
 
@@ -428,8 +428,7 @@ pub async fn verify_by_consensus(
     let has_verified_doi = best_cand
         .as_ref()
         .and_then(|c| c.doi.as_ref())
-        .map(|d| crate::matcher::DOI_OK.is_match(d))
-        .unwrap_or(false);
+        .is_some_and(|d| crate::matcher::DOI_OK.is_match(d));
 
     if agreeing_sources.len() >= 2 || has_verified_doi {
         let canonical = best_cand.unwrap_or_default();
@@ -472,8 +471,7 @@ pub fn is_historical(entry: &BibEntry) -> bool {
         .get("year")
         .and_then(|y| crate::matcher::YEAR_RE.find(y))
         .and_then(|m| m.as_str().parse::<i32>().ok())
-        .map(|y| y < 1950)
-        .unwrap_or(false)
+        .is_some_and(|y| y < 1950)
 }
 
 /// Fills a venue field from the candidate. An existing value is kept unless the

@@ -82,7 +82,7 @@ pub enum FormatDestination {
     Stdout,
 }
 
-pub async fn run(action: FormatAction) -> anyhow::Result<()> {
+pub fn run(action: FormatAction) -> anyhow::Result<()> {
     match action {
         FormatAction::File {
             file,
@@ -93,29 +93,26 @@ pub async fn run(action: FormatAction) -> anyhow::Result<()> {
             rewrite_keys,
             no_rewrite_keys,
             key_style,
-        } => {
-            handle_format_file(
-                file,
-                dry_run,
-                in_place,
-                output,
-                no_backup,
-                rewrite_keys,
-                no_rewrite_keys,
-                key_style,
-            )
-            .await
-        }
+        } => handle_format_file(
+            file,
+            dry_run,
+            in_place,
+            output,
+            no_backup,
+            rewrite_keys,
+            no_rewrite_keys,
+            key_style,
+        ),
         FormatAction::Keys {
             file,
             in_place,
             key_style,
-        } => handle_format_keys(file, in_place, key_style).await,
+        } => handle_format_keys(file, in_place, key_style),
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn handle_format_file(
+fn handle_format_file(
     file: String,
     dry_run: bool,
     in_place: bool,
@@ -147,19 +144,19 @@ async fn handle_format_file(
         FormatDestination::Stdout
     };
 
-    run_format_file_dest(&file, destination, rewrite_opt, key_style).await
+    run_format_file_dest(&file, destination, rewrite_opt, key_style)
 }
 
-async fn handle_format_keys(
+fn handle_format_keys(
     file: String,
     in_place: bool,
     key_style: Option<String>,
 ) -> anyhow::Result<()> {
-    crate::commands::format_keys::run(&file, in_place, key_style).await
+    crate::commands::format_keys::run(&file, in_place, key_style)
 }
 
 #[allow(dead_code)]
-pub async fn run_format_file(
+pub fn run_format_file(
     file_path: &str,
     in_place: bool,
     rewrite_keys: Option<bool>,
@@ -170,10 +167,10 @@ pub async fn run_format_file(
     } else {
         FormatDestination::Stdout
     };
-    run_format_file_dest(file_path, dest, rewrite_keys, key_style).await
+    run_format_file_dest(file_path, dest, rewrite_keys, key_style)
 }
 
-pub async fn run_format_file_dest(
+pub fn run_format_file_dest(
     file_path: &str,
     destination: FormatDestination,
     rewrite_keys: Option<bool>,
@@ -230,11 +227,15 @@ pub async fn run_format_file_dest(
                 crate::fs_utils::format_display_path(file_path),
                 crate::fs_utils::format_display_path(out_file)
             );
-            rename_lines(&fix_log).iter().for_each(|l| println!("{l}"));
+            for l in &rename_lines(&fix_log) {
+                println!("{l}");
+            }
         }
         FormatDestination::Stdout => {
             formatter::print_bibtex(&formatted);
-            rename_lines(&fix_log).iter().for_each(|l| eprintln!("{l}"));
+            for l in &rename_lines(&fix_log) {
+                eprintln!("{l}");
+            }
         }
     }
 
@@ -249,7 +250,9 @@ fn write_in_place_formatted(
 ) -> anyhow::Result<()> {
     crate::fs_utils::replace_atomically(resolved_path, formatted.as_bytes())?;
     println!("Formatted {} in place.", file_path);
-    rename_lines(fix_log).iter().for_each(|l| println!("{l}"));
+    for l in &rename_lines(fix_log) {
+        println!("{l}");
+    }
     Ok(())
 }
 
@@ -275,8 +278,8 @@ pub(crate) fn rename_lines(fix_log: &[String]) -> Vec<String> {
 mod tests {
     use super::*;
 
-    #[tokio::test]
-    async fn test_format_file_in_place_embeds_former_key_comments() {
+    #[test]
+    fn test_format_file_in_place_embeds_former_key_comments() {
         let temp_dir = tempfile::tempdir().unwrap();
         let bib_path = temp_dir.path().join("test.bib");
         let initial_content = "@article{oldkey,\n  title = {Literate Programming},\n  author = {Donald E. Knuth},\n  year = {1984}\n}\n";
@@ -287,8 +290,7 @@ mod tests {
             true,
             Some(true),
             Some("specs".to_string()),
-        )
-        .await;
+        );
         assert!(result.is_ok());
 
         let content = std::fs::read_to_string(&bib_path).unwrap();
@@ -333,8 +335,8 @@ mod tests {
         assert!(res_ic.is_err(), "'-i' and '-c' should conflict");
     }
 
-    #[tokio::test]
-    async fn test_format_file_default_stdout_preserves_file() {
+    #[test]
+    fn test_format_file_default_stdout_preserves_file() {
         let temp_dir = tempfile::tempdir().unwrap();
         let bib_path = temp_dir.path().join("test.bib");
         let initial_content = "@article{oldkey,\n  title = {Unformatted},\n  year = {1984}\n}\n";
@@ -349,8 +351,7 @@ mod tests {
             false,
             false,
             None,
-        )
-        .await;
+        );
         assert!(res.is_ok());
 
         let content_after = std::fs::read_to_string(&bib_path).unwrap();
@@ -361,7 +362,7 @@ mod tests {
     }
 
     /// `bibfile format file <src> -o <out> [--no-backup] --no-rewrite-keys`.
-    async fn format_to_output(src: &Path, out: &Path, no_backup: bool) {
+    fn format_to_output(src: &Path, out: &Path, no_backup: bool) {
         handle_format_file(
             src.to_str().unwrap().to_string(),
             false,
@@ -372,19 +373,18 @@ mod tests {
             true,
             None,
         )
-        .await
         .unwrap();
     }
 
-    #[tokio::test]
-    async fn test_format_file_output_backup_respects_no_backup() {
+    #[test]
+    fn test_format_file_output_backup_respects_no_backup() {
         let temp_dir = tempfile::tempdir().unwrap();
         let src = temp_dir.path().join("refs.bib");
         std::fs::write(&src, "@article{k,\n  title = {T},\n  year = {1984}\n}\n").unwrap();
 
         let out = temp_dir.path().join("out.bib");
         std::fs::write(&out, "old\n").unwrap();
-        format_to_output(&src, &out, true).await;
+        format_to_output(&src, &out, true);
         assert!(
             std::fs::read_to_string(&out)
                 .unwrap()
@@ -394,7 +394,7 @@ mod tests {
 
         let out2 = temp_dir.path().join("out2.bib");
         std::fs::write(&out2, "old\n").unwrap();
-        format_to_output(&src, &out2, false).await;
+        format_to_output(&src, &out2, false);
         let bak = std::fs::read_to_string(temp_dir.path().join("out2.bib.bak")).unwrap();
         assert_eq!(bak, "old\n");
     }

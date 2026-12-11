@@ -111,10 +111,10 @@ pub async fn sync_to_main_bib(
     config: &Config,
 ) -> anyhow::Result<()> {
     let global_main = Config::get("global_main_bib").unwrap_or_default();
-    let main_bib_path = if !global_main.is_empty() {
-        global_main
-    } else {
+    let main_bib_path = if global_main.is_empty() {
         Config::get("main_bib").unwrap_or_default()
+    } else {
+        global_main
     };
     if main_bib_path.is_empty() {
         anyhow::bail!("main_bib is not configured. Run 'dider config set main <path>'");
