@@ -9,9 +9,20 @@ use std::collections::HashSet;
 
 pub fn normalize_for_consensus(text: &str) -> String {
     let stripped = Matcher::strip_latex(text);
-    let mut out = String::with_capacity(stripped.len());
+    // Ligatures and ß expand to two letters *before* the one-char folding:
+    // folding `æ` to `e` would make "Æther" disagree with "Aether".
+    let mut expanded = String::with_capacity(stripped.len());
+    for c in stripped.chars() {
+        match c {
+            'æ' | 'Æ' => expanded.push_str("ae"),
+            'œ' | 'Œ' => expanded.push_str("oe"),
+            'ß' | 'ẞ' => expanded.push_str("ss"),
+            other => expanded.push(other),
+        }
+    }
+    let mut out = String::with_capacity(expanded.len());
     let mut in_whitespace = false;
-    for raw_c in stripped.chars() {
+    for raw_c in expanded.chars() {
         let c = Matcher::fold_diacritic_to_ascii(raw_c);
         if c.is_alphanumeric() {
             out.push(c);
@@ -72,12 +83,40 @@ pub fn audit_title_similarity(s1: &str, s2: &str) -> f64 {
     0.5 * jw + 0.5 * jaccard
 }
 
+/// Drops a trailing `et al.` / `et al` so the surname before it is read as
+/// the author: `extract_lastnames("Doe et al.")` alone yields `["al"]`,
+/// which would report every et-al entry as author-mismatched.
+fn strip_trailing_et_al(authors: &str) -> &str {
+    let mut s = authors.trim();
+    loop {
+        let t = s.trim_end().trim_end_matches('.').trim_end();
+        let at_tail = t
+            .get(t.len().saturating_sub(5)..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case("et al"));
+        let before = at_tail.then(|| t.get(..t.len() - 5)).flatten();
+        let Some(before) =
+            before.filter(|b| b.is_empty() || b.ends_with(|c: char| c.is_whitespace() || c == ','))
+        else {
+            return t;
+        };
+        s = before.trim_end().trim_end_matches(',');
+    }
+}
+
+fn audit_lastnames(authors: &str) -> Vec<String> {
+    let mut lasts = Matcher::extract_lastnames(strip_trailing_et_al(authors));
+    if lasts.len() > 1 {
+        lasts.retain(|last| last != "al");
+    }
+    lasts
+}
+
 pub fn check_author_mismatch(cited_author: Option<&str>, resolved_author: Option<&str>) -> bool {
     let (Some(cited_a), Some(resolved_a)) = (cited_author, resolved_author) else {
         return false;
     };
-    let cited_lasts = Matcher::extract_lastnames(cited_a);
-    let res_lasts = Matcher::extract_lastnames(resolved_a);
+    let cited_lasts = audit_lastnames(cited_a);
+    let res_lasts = audit_lastnames(resolved_a);
     if cited_lasts.is_empty() || res_lasts.is_empty() {
         return false;
     }
@@ -474,17 +513,38 @@ pub fn is_historical(entry: &BibEntry) -> bool {
         .is_some_and(|y| y < 1950)
 }
 
-/// Fills a venue field from the candidate. An existing value is kept unless the
-/// shortcut registry normalizes the candidate venue to a canonical macro.
+/// Fills a venue field from the candidate. An existing value is kept; it is
+/// canonicalized to a macro only when it already names the candidate's venue
+/// (so "Communications of the ACM" becomes `CACM`, but an existing "Nature"
+/// is never replaced by the candidate's venue). A macro reference is kept.
 fn apply_consensus_venue(entry: &mut BibEntry, field: &str, value: Option<&str>) {
     let Some(v) = value.map(str::trim).filter(|v| !v.is_empty()) else {
         return;
     };
     let shortcuts = crate::shortcut_registry::ShortcutRegistry::load(None);
-    if let Some(canonical_macro) = shortcuts.normalize_venue_field(v) {
-        entry.fields.insert(field.to_string(), canonical_macro);
-    } else if !entry.fields.contains_key(field) {
-        entry.fields.insert(field.to_string(), v.to_string());
+    let canonical_macro = shortcuts.normalize_venue_field(v);
+    if let Some(existing) = entry
+        .fields
+        .get(field)
+        .filter(|existing| !existing.trim().is_empty())
+        .cloned()
+    {
+        if !entry.is_macro_reference(field)
+            && let (Some(canonical), Some(existing_canonical)) =
+                (&canonical_macro, shortcuts.normalize_venue_field(&existing))
+            && existing_canonical == *canonical
+        {
+            entry.fields.insert(field.to_string(), canonical.clone());
+        }
+        return;
+    }
+    match canonical_macro {
+        Some(canonical) => {
+            entry.fields.insert(field.to_string(), canonical);
+        }
+        None => {
+            entry.fields.insert(field.to_string(), v.to_string());
+        }
     }
 }
 

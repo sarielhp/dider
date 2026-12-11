@@ -9,7 +9,8 @@ use crate::fetcher::Fetcher;
 use crate::matcher::Matcher;
 use crate::models::BibEntry;
 use crate::resolvers::{
-    apply_consensus_fixes, audit_title_similarity, check_author_mismatch, verify_by_consensus,
+    Candidate, apply_consensus_fixes, audit_title_similarity, check_author_mismatch,
+    verify_by_consensus,
 };
 use std::sync::Arc;
 
@@ -149,7 +150,16 @@ pub(crate) async fn audit_single_entry(
         .await;
     }
 
-    let declared_doi = entry.fields.get("doi").or(url_doi.as_ref()).cloned();
+    // A `doi_wrong`-only entry is the output of an earlier audit that already
+    // demoted this DOI; re-verify it (instead of treating the entry as
+    // identifier-free) so a hallucination verdict is reproduced on re-runs
+    // rather than silently decaying into a generic unverified.
+    let declared_doi = entry
+        .fields
+        .get("doi")
+        .or(url_doi.as_ref())
+        .or_else(|| entry.fields.get("doi_wrong"))
+        .cloned();
     let (status, consensus_cand) = if let Some(doi) = declared_doi {
         (
             verify_declared_doi(
@@ -169,8 +179,15 @@ pub(crate) async fn audit_single_entry(
         .or_else(|| entry.fields.get("arxiv"))
     {
         (
-            verify_declared_arxiv(arxiv_id, &cited_title, client, doi_cache, author.as_deref())
-                .await,
+            verify_declared_arxiv(
+                arxiv_id,
+                &cited_title,
+                client,
+                doi_cache,
+                author.as_deref(),
+                sources,
+            )
+            .await,
             None,
         )
     } else {
@@ -204,7 +221,14 @@ async fn audit_manually_verified_entry(
     author: Option<&str>,
     url_doi: Option<&str>,
 ) -> AuditedItem {
-    let declared_doi = entry.fields.get("doi").map(|s| s.as_str()).or(url_doi);
+    // `doi_wrong` counts too: a manual claim attached to an already-demoted
+    // DOI is re-checked by the same guardrail as a declared one.
+    let declared_doi = entry
+        .fields
+        .get("doi")
+        .map(|s| s.as_str())
+        .or(url_doi)
+        .or_else(|| entry.fields.get("doi_wrong").map(|s| s.as_str()));
     if let Some(raw_doi) = declared_doi {
         let clean_doi = Matcher::clean_doi(raw_doi);
         if !clean_doi.is_empty() && crate::matcher::DOI_OK.is_match(&clean_doi) {
@@ -312,6 +336,71 @@ fn delete_doi_url_if_present(entry: &mut BibEntry) {
 
 pub(crate) const DOI_UNREACHABLE_REASON: &str = "DOI_UNREACHABLE";
 
+/// arXiv could not be consulted this run (offline, timeout, 429, 5xx): the
+/// eprint is unchecked, neither verified nor fabricated.
+pub(crate) const ARXIV_UNREACHABLE_REASON: &str = "ARXIV_UNREACHABLE";
+
+/// The declared arXiv ID resolves nowhere, but title consensus matched a
+/// different (or no) arXiv record: the entry may be genuine, its ID is not
+/// corroborated, so it stays unverified instead of verified-by-title.
+pub(crate) const ARXIV_ID_NOT_FOUND_REASON: &str = "ARXIV_ID_NOT_FOUND";
+
+/// Cited or resolved title is missing, so there is nothing to compare the
+/// identifier against: insufficient evidence, never a hallucination.
+pub(crate) const INSUFFICIENT_EVIDENCE_REASON: &str = "INSUFFICIENT_EVIDENCE";
+
+/// Verdict for an identifier (DOI or arXiv ID) that resolved to `resolved`.
+/// A semantic mismatch is a near-unrelated title, or cited and resolved
+/// authors sharing no surname while the titles are also not near-identical
+/// (an author disagreement alone does not override an exact title match;
+/// see the `design_question_` test for the disjoint-authors question).
+/// Missing titles on either side are insufficient evidence, not a mismatch.
+fn identifier_status(
+    identifier: String,
+    cited_title: &str,
+    author: Option<&str>,
+    resolved: &BibEntry,
+    resolved_venue: Option<String>,
+    source: &str,
+) -> AuditStatus {
+    let resolved_title = resolved.fields.get("title").cloned().unwrap_or_default();
+    if cited_title.trim().is_empty() || resolved_title.trim().is_empty() {
+        return AuditStatus::Unverified {
+            reason: INSUFFICIENT_EVIDENCE_REASON.to_string(),
+        };
+    }
+    let sim = audit_title_similarity(&resolved_title, cited_title);
+    let author_mismatch =
+        check_author_mismatch(author, resolved.fields.get("author").map(|s| s.as_str()));
+    if sim < 0.50 || (author_mismatch && sim < 0.85) {
+        AuditStatus::Hallucination(HallucinationReason::SemanticMismatch {
+            identifier,
+            cited_title: cited_title.to_string(),
+            resolved_title,
+            resolved_venue,
+        })
+    } else {
+        AuditStatus::Verified {
+            source: source.to_string(),
+            resolved_title,
+            fixed_doi: None,
+        }
+    }
+}
+
+fn title_author_query_entry(cited_title: &str, author: Option<&str>) -> BibEntry {
+    let mut query_entry = BibEntry::new("temp", "article");
+    query_entry
+        .fields
+        .insert("title".to_string(), cited_title.to_string());
+    if let Some(a) = author {
+        query_entry
+            .fields
+            .insert("author".to_string(), a.to_string());
+    }
+    query_entry
+}
+
 /// Verifies a declared DOI. Only a definitive 404 (or malformed syntax) can
 /// classify the DOI as fabricated; when doi.org cannot be reached (offline,
 /// timeout, 429, 5xx) the entry is reported as unverified and left untouched.
@@ -331,29 +420,19 @@ async fn verify_declared_doi(
 
     match doi_cache.lookup(client, &clean_doi).await {
         DoiLookup::Found(resolved) => {
-            let resolved_title = resolved.fields.get("title").cloned().unwrap_or_default();
-            let sim = audit_title_similarity(&resolved_title, cited_title);
-            let author_mismatch =
-                check_author_mismatch(author, resolved.fields.get("author").map(|s| s.as_str()));
-
-            if sim < 0.50 || (author_mismatch && sim < 0.85) {
-                AuditStatus::Hallucination(HallucinationReason::SemanticMismatch {
-                    identifier: format!("DOI {}", clean_doi),
-                    cited_title: cited_title.to_string(),
-                    resolved_title,
-                    resolved_venue: resolved
-                        .fields
-                        .get("journal")
-                        .or(resolved.fields.get("booktitle"))
-                        .cloned(),
-                })
-            } else {
-                AuditStatus::Verified {
-                    source: "doi".to_string(),
-                    resolved_title,
-                    fixed_doi: None,
-                }
-            }
+            let resolved_venue = resolved
+                .fields
+                .get("journal")
+                .or(resolved.fields.get("booktitle"))
+                .cloned();
+            identifier_status(
+                format!("DOI {}", clean_doi),
+                cited_title,
+                author,
+                &resolved,
+                resolved_venue,
+                "doi",
+            )
         }
         DoiLookup::NotFound => {
             verify_dead_doi_or_search(client, &clean_doi, cited_title, author, sources, Some(404))
@@ -373,15 +452,7 @@ async fn verify_dead_doi_or_search(
     sources: &[String],
     status_code: Option<u16>,
 ) -> AuditStatus {
-    let mut query_entry = BibEntry::new("temp", "article");
-    query_entry
-        .fields
-        .insert("title".to_string(), cited_title.to_string());
-    if let Some(a) = author {
-        query_entry
-            .fields
-            .insert("author".to_string(), a.to_string());
-    }
+    let query_entry = title_author_query_entry(cited_title, author);
 
     let (status, cand) = verify_by_consensus(client, &query_entry, sources).await;
     if matches!(status, AuditStatus::Verified { .. })
@@ -405,56 +476,116 @@ pub(crate) fn describe_doi_failure(status_code: Option<u16>) -> String {
     }
 }
 
+/// Normalizes a declared arXiv ID: bare (`2401.01234`, `math/0601001`),
+/// `arXiv:`-prefixed in any case, or given as an abs/pdf URL. A trailing
+/// version (`v2`) is kept for the by-version API query.
+pub(crate) fn normalize_arxiv_id(raw: &str) -> String {
+    let trimmed = raw.trim().trim_matches('"').trim();
+    if let Some(id) = crate::pdf_extractor::extract_arxiv_id(trimmed) {
+        return id;
+    }
+    // A DOI pasted into the eprint field (`10.48550/arXiv.<id>`).
+    let as_doi = Candidate {
+        doi: Some(trimmed.to_string()),
+        ..Default::default()
+    };
+    if let Some(id) = as_doi.extract_arxiv_id() {
+        return id;
+    }
+    if trimmed
+        .get(..6)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("arxiv:"))
+    {
+        return trimmed[6..].trim().to_string();
+    }
+    trimmed.to_string()
+}
+
+/// Strips a trailing version suffix (`2401.01234v2` -> `2401.01234`): every
+/// version is the same paper, and the concept DOI `10.48550/arXiv.<id>`
+/// carries no version.
+pub(crate) fn strip_arxiv_version(id: &str) -> &str {
+    let bytes = id.as_bytes();
+    let mut digits_start = bytes.len();
+    while digits_start > 0 && bytes[digits_start - 1].is_ascii_digit() {
+        digits_start -= 1;
+    }
+    if digits_start < bytes.len()
+        && digits_start >= 2
+        && matches!(bytes[digits_start - 1], b'v' | b'V')
+        && bytes[digits_start - 2].is_ascii_digit()
+    {
+        id.get(..digits_start - 1).unwrap_or(id)
+    } else {
+        id
+    }
+}
+
+/// Whether a consensus candidate carries this very arXiv ID (version aside).
+pub(crate) fn arxiv_candidate_matches_id(cand: &Candidate, clean_id: &str) -> bool {
+    let wanted = strip_arxiv_version(clean_id);
+    cand.extract_arxiv_id()
+        .is_some_and(|id| strip_arxiv_version(&id) == wanted)
+}
+
 async fn verify_declared_arxiv(
     arxiv_id: &str,
     cited_title: &str,
     client: &reqwest::Client,
     doi_cache: &DoiCache,
     author: Option<&str>,
+    sources: &[String],
 ) -> AuditStatus {
-    let clean_id = arxiv_id
-        .trim()
-        .trim_start_matches("arXiv:")
-        .trim_start_matches("arxiv:")
-        .trim();
-
-    let resolved_entry = if let Ok(Some(entry)) = Fetcher::fetch_arxiv(clean_id).await {
-        Some(entry)
-    } else {
-        let arxiv_doi = format!("10.48550/arXiv.{}", clean_id);
-        doi_cache.get_or_fetch(client, &arxiv_doi).await
+    let clean_id = normalize_arxiv_id(arxiv_id);
+    if cited_title.trim().is_empty() {
+        return AuditStatus::Unverified {
+            reason: INSUFFICIENT_EVIDENCE_REASON.to_string(),
+        };
+    }
+    let identifier = format!("arXiv:{}", clean_id);
+    let compare = |resolved: &BibEntry| {
+        identifier_status(
+            identifier.clone(),
+            cited_title,
+            author,
+            resolved,
+            Some("arXiv preprint".to_string()),
+            "arxiv",
+        )
     };
 
-    if let Some(resolved) = resolved_entry {
-        let resolved_title = resolved.fields.get("title").cloned().unwrap_or_default();
-        let sim = audit_title_similarity(&resolved_title, cited_title);
-        let author_mismatch =
-            check_author_mismatch(author, resolved.fields.get("author").map(|s| s.as_str()));
+    // A definitive "no such ID" (Ok(None)) differs from an unreachable
+    // registry (Err): only the former may fall through to the title-consensus
+    // rescue below, and even that rescue must corroborate this ID.
+    let mut unreachable = false;
+    match Fetcher::fetch_arxiv_with_client(client, &clean_id).await {
+        Ok(Some(entry)) => return compare(&entry),
+        Ok(None) => {}
+        Err(_) => unreachable = true,
+    }
 
-        if sim < 0.50 || (author_mismatch && sim < 0.85) {
-            return AuditStatus::Hallucination(HallucinationReason::SemanticMismatch {
-                identifier: format!("arXiv:{}", clean_id),
-                cited_title: cited_title.to_string(),
-                resolved_title,
-                resolved_venue: Some("arXiv preprint".to_string()),
-            });
-        }
-        return AuditStatus::Verified {
-            source: "arxiv".to_string(),
-            resolved_title,
-            fixed_doi: None,
+    let arxiv_doi = format!("10.48550/arXiv.{}", strip_arxiv_version(&clean_id));
+    match doi_cache.lookup(client, &arxiv_doi).await {
+        DoiLookup::Found(entry) => return compare(&entry),
+        DoiLookup::NotFound | DoiLookup::Malformed => {}
+        DoiLookup::Unreachable => unreachable = true,
+    }
+
+    if unreachable {
+        return AuditStatus::Unverified {
+            reason: ARXIV_UNREACHABLE_REASON.to_string(),
         };
     }
 
-    let mut query_entry = BibEntry::new("temp", "article");
-    query_entry
-        .fields
-        .insert("title".to_string(), cited_title.to_string());
-    if let Some(a) = author {
-        query_entry
-            .fields
-            .insert("author".to_string(), a.to_string());
+    let query_entry = title_author_query_entry(cited_title, author);
+    let (status, cand) = verify_by_consensus(client, &query_entry, sources).await;
+    let corroborated = cand
+        .as_ref()
+        .is_some_and(|c| arxiv_candidate_matches_id(c, &clean_id));
+    if matches!(status, AuditStatus::Verified { .. }) && !corroborated {
+        return AuditStatus::Unverified {
+            reason: ARXIV_ID_NOT_FOUND_REASON.to_string(),
+        };
     }
-    let (status, _) = verify_by_consensus(client, &query_entry, &[]).await;
     status
 }

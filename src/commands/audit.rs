@@ -106,9 +106,15 @@ pub async fn run(args: AuditArgs) -> anyhow::Result<()> {
         anyhow::bail!("file not found: {}", args.file);
     }
     let target_path = crate::fs_utils::resolved_write_target(raw_path)?;
-    let should_in_place = !args.dry_run && args.output.is_none();
+    // `-o` that resolves back to the input file rewrites it just like an
+    // in-place audit, so it takes the same exclusive lock for the whole run.
+    let output_is_input = args
+        .output
+        .as_ref()
+        .is_some_and(|out| output_targets_input(Path::new(out), &target_path));
+    let should_lock = !args.dry_run && (args.output.is_none() || output_is_input);
 
-    let _lock = if should_in_place {
+    let _lock = if should_lock {
         Some(crate::fs_utils::lock_file_exclusive(&target_path)?)
     } else {
         None
@@ -125,6 +131,15 @@ pub async fn run(args: AuditArgs) -> anyhow::Result<()> {
 
     let outcome = run_audit_pipeline(&args, &effective_content).await?;
     write_or_print_results(&args, &target_path, &outcome)
+}
+
+/// Whether an `-o` output path resolves to the same file as the audited
+/// input (relative spellings and symlinks included).
+fn output_targets_input(output: &Path, target: &Path) -> bool {
+    match (output.canonicalize(), target.canonicalize()) {
+        (Ok(out), Ok(input)) => out == input,
+        _ => false,
+    }
 }
 
 async fn run_audit_pipeline(args: &AuditArgs, content: &str) -> anyhow::Result<AuditOutcome> {
@@ -224,10 +239,14 @@ pub(crate) use reset::{AUDIT_COMMENT_SENTINEL, is_dider_generated_comment};
 #[path = "audit_verify.rs"]
 mod verify;
 pub(crate) use verify::{
-    DOI_UNREACHABLE_REASON, audit_sources, describe_doi_failure, verify_all_entries,
+    ARXIV_ID_NOT_FOUND_REASON, ARXIV_UNREACHABLE_REASON, DOI_UNREACHABLE_REASON,
+    INSUFFICIENT_EVIDENCE_REASON, audit_sources, describe_doi_failure, verify_all_entries,
 };
 #[cfg(test)]
-use verify::{audit_single_entry, cleanup_audit_entry_fields};
+use verify::{
+    arxiv_candidate_matches_id, audit_single_entry, cleanup_audit_entry_fields, normalize_arxiv_id,
+    strip_arxiv_version,
+};
 
 #[path = "audit_enrich.rs"]
 mod enrich;

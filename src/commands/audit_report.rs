@@ -3,7 +3,10 @@
 //! module of `commands::audit`; the data model lives there.
 
 use super::updates::UpdateCheck;
-use super::{AuditArgs, AuditStatus, AuditedItem, DOI_UNREACHABLE_REASON, HallucinationReason};
+use super::{
+    ARXIV_ID_NOT_FOUND_REASON, ARXIV_UNREACHABLE_REASON, AuditArgs, AuditStatus, AuditedItem,
+    DOI_UNREACHABLE_REASON, HallucinationReason, INSUFFICIENT_EVIDENCE_REASON,
+};
 use crate::resolvers::crossref_updates::UpdateRelation;
 use colored::Colorize;
 use std::path::PathBuf;
@@ -341,6 +344,18 @@ fn print_flagged_anomalies(audited: &[AuditedItem]) {
                 } else if reason == DOI_UNREACHABLE_REASON {
                     println!(
                         "       Issue: doi.org could not be reached (offline, timeout, or rate limited); DOI left unchanged, re-run online."
+                    );
+                } else if reason == ARXIV_UNREACHABLE_REASON {
+                    println!(
+                        "       Issue: arXiv could not be reached (offline, timeout, or rate limited); eprint left unchanged, re-run online."
+                    );
+                } else if reason == ARXIV_ID_NOT_FOUND_REASON {
+                    println!(
+                        "       Issue: Declared arXiv ID was not found in arXiv or doi.org, although the title/author match a real work; check the eprint ID."
+                    );
+                } else if reason == INSUFFICIENT_EVIDENCE_REASON {
+                    println!(
+                        "       Issue: Insufficient bibliographic evidence to verify this identifier (missing title); identifier left unchanged."
                     );
                 } else {
                     println!("       Issue: Not found in Crossref, DBLP, arXiv, or OpenAlex.");

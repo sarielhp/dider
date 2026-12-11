@@ -321,3 +321,141 @@ fn test_audit_title_similarity_ignores_retraction_marker() {
     );
     assert_eq!(strip_retraction_marker("RETRACTED"), "RETRACTED");
 }
+
+#[test]
+fn test_audit_title_similarity_expands_ligatures_and_sharp_s() {
+    // Folding them to a single letter made these disagree with the expanded
+    // registry spelling (Æther vs Aether scored below the 0.50 veto).
+    for (a, b) in [
+        ("Æther and Œuvres", "Aether and Oeuvres"),
+        ("Die Maßzahl", "Die Masszahl"),
+        ("Straße und Wege", "Strasse und Wege"),
+    ] {
+        let sim = audit_title_similarity(a, b);
+        assert!((sim - 1.0).abs() < 1e-9, "{a} vs {b}: {sim}");
+    }
+}
+
+#[test]
+fn test_check_author_mismatch_handles_et_al() {
+    assert!(!check_author_mismatch(
+        Some("Doe et al."),
+        Some("Doe, Jane and Smith, John")
+    ));
+    assert!(!check_author_mismatch(
+        Some("Doe et al"),
+        Some("Doe, Jane and Smith, John")
+    ));
+    assert!(!check_author_mismatch(
+        Some("Doe, J. et al."),
+        Some("Doe and Brown")
+    ));
+    assert!(!check_author_mismatch(
+        Some("Doe and Smith et al."),
+        Some("Smith, John and Doe, Jane")
+    ));
+    assert!(!check_author_mismatch(
+        Some("Doe, Jane and Smith, John"),
+        Some("Doe et al.")
+    ));
+    assert!(check_author_mismatch(
+        Some("Doe et al."),
+        Some("Smith, John and Brown, Bob")
+    ));
+}
+
+#[test]
+fn test_apply_consensus_fixes_never_replaces_existing_venue_with_registered_one() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
+    let temp_dir = tempfile::tempdir().unwrap();
+    let shortcuts_path = temp_dir.path().join("shortcuts.bib");
+    std::fs::write(
+        &shortcuts_path,
+        "@string{CACM = {Communications of the ACM}}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        temp_dir.path().join("config.toml"),
+        format!("shortcuts_bib = \"{}\"\n", shortcuts_path.display()),
+    )
+    .unwrap();
+    let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", temp_dir.path());
+
+    let cand = Candidate {
+        source: "crossref".to_string(),
+        journal: Some("Communications of the ACM".to_string()),
+        ..Default::default()
+    };
+
+    // A different existing venue is the user's record: never overwritten by
+    // the candidate's (registered) venue.
+    let mut entry = BibEntry::new("k", "article");
+    entry.set_field("journal", "Nature");
+    apply_consensus_fixes(&mut entry, &cand);
+    assert_eq!(entry.fields.get("journal").unwrap(), "Nature");
+
+    // The same venue spelled out canonicalizes to its macro.
+    let mut entry = BibEntry::new("k", "article");
+    entry.set_field("journal", "Communications of the ACM");
+    apply_consensus_fixes(&mut entry, &cand);
+    assert_eq!(entry.fields.get("journal").unwrap(), "CACM");
+
+    // A macro reference is kept as a macro reference.
+    let mut entry = BibEntry::new("k", "article");
+    entry.set_macro_field("journal", "CACM");
+    apply_consensus_fixes(&mut entry, &cand);
+    assert_eq!(entry.fields.get("journal").unwrap(), "CACM");
+    assert!(entry.is_macro_reference("journal"));
+}
+
+#[test]
+#[ignore = "design_question: an exact title match currently overrides a total \
+            author disagreement in is_candidate_match (veto only below sim \
+            0.88). Should disjoint authors alone reject a candidate?"]
+fn design_question_candidate_match_exact_title_disjoint_authors() {
+    let mut entry = BibEntry::new("k", "article");
+    entry.set_field("title", "Exact Same Title");
+    entry.set_field("author", "Jane Doe");
+    entry.set_field("year", "2020");
+    let cand = Candidate {
+        source: "crossref".to_string(),
+        title: Some("Exact Same Title".to_string()),
+        authors: vec!["John Smith".to_string()],
+        year: Some("2020".to_string()),
+        ..Default::default()
+    };
+    assert!(
+        !is_candidate_match(&cand, &entry, 0.70),
+        "desired: disjoint authors reject the candidate"
+    );
+}
+
+#[tokio::test]
+#[ignore = "design_question: evaluate_consensus counts the entry's own \
+            shape-valid archive URL (e.g. a Gallica ark: link) as an \
+            independent agreeing source, so one registry hit plus the user's \
+            own URL verifies. Should self-supplied URLs corroborate?"]
+async fn design_question_evaluate_consensus_entry_url_self_corroboration() {
+    let mut entry = BibEntry::new("knuth1984", "article");
+    entry.set_field("title", "Literate Programming");
+    entry.set_field("author", "Donald E. Knuth");
+    entry.set_field("year", "1984");
+    entry.set_field(
+        "url",
+        "https://gallica.bnf.fr/ark:/12148/bpt6k29948/f309.item",
+    );
+    let cand = Candidate {
+        source: "crossref".to_string(),
+        title: Some("Literate Programming".to_string()),
+        authors: vec!["Donald E. Knuth".to_string()],
+        year: Some("1984".to_string()),
+        ..Default::default()
+    };
+    let client = reqwest::Client::new();
+    let (sources, _) = evaluate_consensus(&[cand], &entry, &client).await;
+    assert_eq!(
+        sources.len(),
+        1,
+        "desired: only the registry source agrees, got {sources:?}"
+    );
+}

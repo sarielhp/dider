@@ -748,6 +748,676 @@ fn test_restore_verified_doi_undoes_enricher_demotion() {
     );
 }
 
+fn seeded_doi_entry(title: &str, author: &str) -> BibEntry {
+    let mut entry = BibEntry::new("resolved", "article");
+    entry.fields.insert("title".to_string(), title.to_string());
+    entry
+        .fields
+        .insert("author".to_string(), author.to_string());
+    entry.fields.insert("year".to_string(), "2020".to_string());
+    entry
+}
+
+async fn cache_with_resolved_doi(doi: &str, title: &str, author: &str) -> DoiCache {
+    let cache = DoiCache::new();
+    cache.seed(doi, Some(seeded_doi_entry(title, author))).await;
+    cache
+}
+
+#[tokio::test]
+async fn test_audit_doi_same_work_despite_case_latex_accents_and_initials() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    // Krivošija (registry) vs Krivosija (bib), LaTeX accents/case in the
+    // title, and initials-only given names: the same work, must verify.
+    let mut entry = BibEntry::new("krivosija2020", "inproceedings");
+    entry.fields.insert(
+        "title".to_string(),
+        r"{Krivosija's} {\'S}pectral bounds on graphs".to_string(),
+    );
+    entry
+        .fields
+        .insert("author".to_string(), "Amer Krivosija".to_string());
+    entry
+        .fields
+        .insert("doi".to_string(), "10.1000/krivo".to_string());
+    entry
+        .fields
+        .insert("crossref".to_string(), "proc2020".to_string());
+    let cache = cache_with_resolved_doi(
+        "10.1000/krivo",
+        "Krivošija's Spectral Bounds on Graphs",
+        "A. Krivošija",
+    )
+    .await;
+    let audited = audit_single_entry(entry, &unreachable_client(), &[], &cache).await;
+    assert!(
+        matches!(audited.status, AuditStatus::Verified { .. }),
+        "{:?}",
+        audited.status
+    );
+    assert_eq!(
+        audited.entry.fields.get("doi").map(|s| s.as_str()),
+        Some("10.1000/krivo")
+    );
+    assert!(!audited.entry.fields.contains_key("doi_wrong"));
+    assert_eq!(
+        audited.entry.fields.get("crossref").map(|s| s.as_str()),
+        Some("proc2020"),
+        "crossref children keep their crossref field"
+    );
+}
+
+#[tokio::test]
+async fn test_audit_doi_without_title_is_unverified_not_hallucination() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    // No cited title: nothing to disagree with the resolved record, so the
+    // DOI must be left alone (unverified), never demoted to doi_wrong.
+    let mut entry = BibEntry::new("notitle2020", "article");
+    entry
+        .fields
+        .insert("author".to_string(), "Jane Doe".to_string());
+    entry
+        .fields
+        .insert("doi".to_string(), "10.1000/notitle".to_string());
+    let cache = cache_with_resolved_doi("10.1000/notitle", "Some Real Title", "Jane Doe").await;
+    let audited = audit_single_entry(entry, &unreachable_client(), &[], &cache).await;
+    assert!(
+        matches!(&audited.status, AuditStatus::Unverified { reason } if reason == INSUFFICIENT_EVIDENCE_REASON),
+        "{:?}",
+        audited.status
+    );
+    assert_eq!(
+        audited.entry.fields.get("doi").map(|s| s.as_str()),
+        Some("10.1000/notitle")
+    );
+    assert!(!audited.entry.fields.contains_key("doi_wrong"));
+    assert!(audited.banner.is_none());
+}
+
+#[tokio::test]
+async fn test_audit_doi_resolving_without_title_is_unverified_not_hallucination() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let mut entry = BibEntry::new("resolvednotitle", "article");
+    entry
+        .fields
+        .insert("title".to_string(), "Cited Title".to_string());
+    entry
+        .fields
+        .insert("author".to_string(), "Jane Doe".to_string());
+    entry
+        .fields
+        .insert("doi".to_string(), "10.1000/blank".to_string());
+    let cache = cache_with_resolved_doi("10.1000/blank", "", "Jane Doe").await;
+    let audited = audit_single_entry(entry, &unreachable_client(), &[], &cache).await;
+    assert!(
+        matches!(&audited.status, AuditStatus::Unverified { reason } if reason == INSUFFICIENT_EVIDENCE_REASON),
+        "{:?}",
+        audited.status
+    );
+    assert!(audited.entry.fields.contains_key("doi"));
+    assert!(!audited.entry.fields.contains_key("doi_wrong"));
+}
+
+#[tokio::test]
+async fn test_audit_rerun_keeps_fabricated_doi_hallucination() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    // Output of a first audit: the dead DOI lives only in doi_wrong. The
+    // second run must reproduce the hallucination verdict (idempotent),
+    // not decay into a generic unverified via title consensus.
+    let mut entry = fake_entry_with_doi("fake2026");
+    entry.fields.remove("doi");
+    entry
+        .fields
+        .insert("doi_wrong".to_string(), DEAD_DOI.to_string());
+    entry.fields.insert(
+        "dider_audit".to_string(),
+        "HALLUCINATION: FABRICATED_DOI (HTTP 404 on doi.org)".to_string(),
+    );
+    let audited = audit_single_entry(
+        entry,
+        &unreachable_client(),
+        &["dblp".to_string()],
+        &cache_with_dead_doi().await,
+    )
+    .await;
+    assert!(
+        matches!(
+            &audited.status,
+            AuditStatus::Hallucination(HallucinationReason::FabricatedDOI { .. })
+        ),
+        "{:?}",
+        audited.status
+    );
+    assert_eq!(
+        audited.entry.fields.get("doi_wrong").map(|s| s.as_str()),
+        Some(DEAD_DOI)
+    );
+    assert!(!audited.entry.fields.contains_key("doi"));
+    assert!(audited.banner.is_some(), "hallucination banner regenerated");
+}
+
+#[tokio::test]
+async fn test_audit_rerun_keeps_semantic_mismatch_hallucination() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let mut entry = BibEntry::new("swap2020", "article");
+    entry
+        .fields
+        .insert("title".to_string(), "Cited Quantum Widgets".to_string());
+    entry
+        .fields
+        .insert("author".to_string(), "Jane Doe".to_string());
+    entry
+        .fields
+        .insert("doi_wrong".to_string(), "10.1000/swap".to_string());
+    let cache =
+        cache_with_resolved_doi("10.1000/swap", "Completely Unrelated Botany", "John Smith").await;
+    let audited = audit_single_entry(entry, &unreachable_client(), &[], &cache).await;
+    assert!(
+        matches!(
+            &audited.status,
+            AuditStatus::Hallucination(HallucinationReason::SemanticMismatch { .. })
+        ),
+        "{:?}",
+        audited.status
+    );
+    assert_eq!(
+        audited.entry.fields.get("doi_wrong").map(|s| s.as_str()),
+        Some("10.1000/swap")
+    );
+    assert!(audited.banner.is_some());
+}
+
+#[tokio::test]
+async fn test_audit_manual_entry_with_demoted_doi_is_still_checked() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let mut entry = fake_entry_with_doi("manual-demoted");
+    entry.fields.remove("doi");
+    entry
+        .fields
+        .insert("doi_wrong".to_string(), DEAD_DOI.to_string());
+    entry
+        .fields
+        .insert("dider_audit".to_string(), "MANUAL".to_string());
+    let audited = audit_single_entry(
+        entry,
+        &unreachable_client(),
+        &[],
+        &cache_with_dead_doi().await,
+    )
+    .await;
+    assert!(
+        matches!(audited.status, AuditStatus::Hallucination(_)),
+        "{:?}",
+        audited.status
+    );
+}
+
+#[tokio::test]
+async fn test_audit_arxiv_verifies_via_doi_fallback_with_version_suffix() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    // The arXiv API lookup fails (unreachable client); the seeded concept-DOI
+    // record (10.48550/arXiv.<id without version>) corroborates the entry.
+    let mut entry = BibEntry::new("doe2024", "misc");
+    entry
+        .fields
+        .insert("title".to_string(), "Widgets Revisited".to_string());
+    entry
+        .fields
+        .insert("author".to_string(), "Jane Doe".to_string());
+    entry
+        .fields
+        .insert("eprint".to_string(), "arXiv:2401.01234v2".to_string());
+    entry
+        .fields
+        .insert("archiveprefix".to_string(), "arXiv".to_string());
+    let cache = cache_with_resolved_doi(
+        "10.48550/arXiv.2401.01234",
+        "Widgets Revisited",
+        "Doe, Jane",
+    )
+    .await;
+    let audited = audit_single_entry(entry, &unreachable_client(), &[], &cache).await;
+    assert!(
+        matches!(&audited.status, AuditStatus::Verified { source, .. } if source == "arxiv"),
+        "{:?}",
+        audited.status
+    );
+    assert_eq!(
+        audited.entry.fields.get("eprint").map(|s| s.as_str()),
+        Some("arXiv:2401.01234v2"),
+        "the cited (versioned) eprint is kept verbatim"
+    );
+}
+
+#[tokio::test]
+async fn test_audit_arxiv_id_of_different_paper_is_hallucination() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let mut entry = BibEntry::new("doe2024", "misc");
+    entry
+        .fields
+        .insert("title".to_string(), "Widgets Revisited".to_string());
+    entry
+        .fields
+        .insert("author".to_string(), "Jane Doe".to_string());
+    entry
+        .fields
+        .insert("eprint".to_string(), "2401.01234".to_string());
+    entry
+        .fields
+        .insert("archiveprefix".to_string(), "arXiv".to_string());
+    let cache = cache_with_resolved_doi(
+        "10.48550/arXiv.2401.01234",
+        "Unrelated Paper About Soil",
+        "John Smith",
+    )
+    .await;
+    let audited = audit_single_entry(entry, &unreachable_client(), &[], &cache).await;
+    match &audited.status {
+        AuditStatus::Hallucination(HallucinationReason::SemanticMismatch {
+            identifier,
+            resolved_title,
+            ..
+        }) => {
+            assert_eq!(identifier, "arXiv:2401.01234");
+            assert_eq!(resolved_title, "Unrelated Paper About Soil");
+        }
+        other => panic!("expected semantic mismatch, got {other:?}"),
+    }
+    assert!(audited.banner.is_some());
+}
+
+#[tokio::test]
+async fn test_audit_unreachable_arxiv_is_unchecked_and_keeps_eprint() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let mut entry = BibEntry::new("offline-arxiv", "misc");
+    entry
+        .fields
+        .insert("title".to_string(), "Offline Widgets".to_string());
+    entry
+        .fields
+        .insert("author".to_string(), "Jane Doe".to_string());
+    entry
+        .fields
+        .insert("eprint".to_string(), "2401.99999".to_string());
+    entry
+        .fields
+        .insert("archiveprefix".to_string(), "arXiv".to_string());
+    let started = std::time::Instant::now();
+    let audited = audit_single_entry(entry, &unreachable_client(), &[], &DoiCache::new()).await;
+    assert!(started.elapsed() < std::time::Duration::from_secs(60));
+    assert!(
+        matches!(&audited.status, AuditStatus::Unverified { reason } if reason == ARXIV_UNREACHABLE_REASON),
+        "{:?}",
+        audited.status
+    );
+    assert_eq!(
+        audited.entry.fields.get("eprint").map(|s| s.as_str()),
+        Some("2401.99999"),
+        "eprint must stay intact when arXiv cannot be reached"
+    );
+    assert!(audited.banner.is_none());
+}
+
+#[test]
+fn test_arxiv_id_normalization() {
+    assert_eq!(normalize_arxiv_id("2401.01234"), "2401.01234");
+    assert_eq!(normalize_arxiv_id("arXiv:2401.01234v2"), "2401.01234v2");
+    assert_eq!(normalize_arxiv_id("ARXIV:2401.01234"), "2401.01234");
+    assert_eq!(normalize_arxiv_id("math/0601001"), "math/0601001");
+    assert_eq!(normalize_arxiv_id("arXiv:math/0601001"), "math/0601001");
+    assert_eq!(
+        normalize_arxiv_id("https://arxiv.org/abs/2401.01234"),
+        "2401.01234"
+    );
+    assert_eq!(
+        normalize_arxiv_id("10.48550/arXiv.2401.01234"),
+        "2401.01234"
+    );
+    assert_eq!(
+        normalize_arxiv_id("10.48550/arXiv.math/0601001"),
+        "math/0601001"
+    );
+    assert_eq!(normalize_arxiv_id(" 2401.01234 "), "2401.01234");
+
+    assert_eq!(strip_arxiv_version("2401.01234v2"), "2401.01234");
+    assert_eq!(strip_arxiv_version("2401.01234"), "2401.01234");
+    assert_eq!(strip_arxiv_version("math/0601001"), "math/0601001");
+    assert_eq!(strip_arxiv_version("math/0601001v3"), "math/0601001");
+    assert_eq!(strip_arxiv_version("v2"), "v2");
+
+    let matching = crate::resolvers::Candidate {
+        doi: Some("10.48550/arXiv.2401.01234".to_string()),
+        ..Default::default()
+    };
+    assert!(arxiv_candidate_matches_id(&matching, "2401.01234v2"));
+    let other = crate::resolvers::Candidate {
+        url: Some("https://arxiv.org/abs/2402.99999".to_string()),
+        ..Default::default()
+    };
+    assert!(!arxiv_candidate_matches_id(&other, "2401.01234"));
+    let journal = crate::resolvers::Candidate {
+        doi: Some("10.1145/1234567".to_string()),
+        ..Default::default()
+    };
+    assert!(!arxiv_candidate_matches_id(&journal, "2401.01234"));
+}
+
+#[test]
+fn test_output_targets_input_predicate() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let input = temp_dir.path().join("refs.bib");
+    std::fs::write(&input, "").unwrap();
+    assert!(output_targets_input(&input, &input));
+    assert!(
+        output_targets_input(&temp_dir.path().join("./refs.bib"), &input),
+        "relative ./ spelling of the same file"
+    );
+    assert!(!output_targets_input(
+        &temp_dir.path().join("other.bib"),
+        &input
+    ));
+    assert!(!output_targets_input(
+        &temp_dir.path().join("missing/refs.bib"),
+        &input
+    ));
+}
+
+#[tokio::test]
+async fn test_audit_string_only_and_empty_files_are_stable() {
+    let _lock = crate::config::TEST_ENV_MUTEX.lock().await;
+    let cfg_dir = tempfile::tempdir().unwrap();
+    let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", cfg_dir.path());
+
+    let temp = tempfile::tempdir().unwrap();
+    let bib = temp.path().join("strings.bib");
+    std::fs::write(&bib, "@string{CACM = {Communications of the ACM}}\n").unwrap();
+    run(audit_args(&bib, None)).await.unwrap();
+    let first = std::fs::read_to_string(&bib).unwrap();
+    assert!(first.contains("@string{CACM"), "{first}");
+    run(audit_args(&bib, None)).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&bib).unwrap(), first);
+
+    let empty = temp.path().join("empty.bib");
+    std::fs::write(&empty, "").unwrap();
+    run(audit_args(&empty, None)).await.unwrap();
+    let first = std::fs::read_to_string(&empty).unwrap();
+    run(audit_args(&empty, None)).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&empty).unwrap(), first);
+}
+
+#[tokio::test]
+async fn test_audit_old_style_arxiv_id_verifies_via_doi_fallback() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let mut entry = BibEntry::new("oldstyle2024", "misc");
+    entry
+        .fields
+        .insert("title".to_string(), "Old Style Widgets".to_string());
+    entry
+        .fields
+        .insert("author".to_string(), "Jane Doe".to_string());
+    entry
+        .fields
+        .insert("eprint".to_string(), "math/0601001".to_string());
+    entry
+        .fields
+        .insert("archiveprefix".to_string(), "arXiv".to_string());
+    let cache = cache_with_resolved_doi(
+        "10.48550/arXiv.math/0601001",
+        "Old Style Widgets",
+        "Doe, Jane",
+    )
+    .await;
+    let audited = audit_single_entry(entry, &unreachable_client(), &[], &cache).await;
+    assert!(
+        matches!(&audited.status, AuditStatus::Verified { source, .. } if source == "arxiv"),
+        "{:?}",
+        audited.status
+    );
+}
+
+#[tokio::test]
+async fn test_audit_malformed_doi_rerun_is_byte_idempotent() {
+    let _lock = crate::config::TEST_ENV_MUTEX.lock().await;
+    let cfg_dir = tempfile::tempdir().unwrap();
+    let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", cfg_dir.path());
+    let temp = tempfile::tempdir().unwrap();
+    let bib = temp.path().join("fake.bib");
+    let original = "@article{fake, author={Zzznobody, A.}, title={Nonexistent Widgets Zzz}, year={2020}, doi={not-a-doi}}\n";
+    std::fs::write(&bib, original).unwrap();
+    let mut args = audit_args(&bib, None);
+    args.no_backup = true;
+    args.sources = Some(String::new());
+    run(args.clone()).await.unwrap();
+    let first = std::fs::read_to_string(&bib).unwrap();
+    assert!(first.contains("[HALLUCINATION: FABRICATED DOI]"), "{first}");
+    assert!(first.contains("doi_wrong"), "{first}");
+    assert!(!first.contains("doi ="), "{first}");
+    run(args).await.unwrap();
+    let second = std::fs::read_to_string(&bib).unwrap();
+    assert_eq!(second, first, "second audit must not change a byte");
+    assert_eq!(second.matches("[HALLUCINATION: FABRICATED DOI]").count(), 1);
+}
+
+#[tokio::test]
+async fn test_audit_dry_run_leaves_file_and_backup_untouched() {
+    let _lock = crate::config::TEST_ENV_MUTEX.lock().await;
+    let cfg_dir = tempfile::tempdir().unwrap();
+    let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", cfg_dir.path());
+    let temp = tempfile::tempdir().unwrap();
+    let bib = temp.path().join("strings.bib");
+    let original = "@string{CACM = {Communications of the ACM}}\n";
+    std::fs::write(&bib, original).unwrap();
+    let mut args = audit_args(&bib, None);
+    args.dry_run = true;
+    run(args).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&bib).unwrap(), original);
+    assert!(!bib.with_extension("bib.bak").exists());
+}
+
+#[test]
+fn test_reset_with_fixed_doi_drops_doi_wrong_and_keeps_doi() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
+    let content = "@article{k, title={T}, author={A}, doi={10.1000/new}, doi_wrong={10.1000/old}, dider_audit={VERIFIED}, dider_en={2026-01-01}, dider_update={RETRACTION for:10.1000/new}, note={keep me}}\n";
+    let cleaned = clean_content_for_reset(content, false).unwrap();
+    assert!(cleaned.contains("10.1000/new"), "{cleaned}");
+    assert!(!cleaned.contains("10.1000/old"), "{cleaned}");
+    assert!(!cleaned.contains("doi_wrong"), "{cleaned}");
+    assert!(!cleaned.contains("dider_audit"), "{cleaned}");
+    assert!(!cleaned.contains("dider_update"), "{cleaned}");
+    assert!(
+        cleaned.contains("keep me"),
+        "user fields survive: {cleaned}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "design_question: when both a DOI and an arXiv eprint are declared, \
+            audit verifies only the DOI. Should a bogus eprint next to a good \
+            DOI quarantine the entry (and which identifier is demoted)?"]
+async fn design_question_good_doi_with_bogus_eprint() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let mut entry = BibEntry::new("dual2020", "article");
+    entry
+        .fields
+        .insert("title".to_string(), "Exact Same Title".to_string());
+    entry
+        .fields
+        .insert("author".to_string(), "Jane Doe".to_string());
+    entry
+        .fields
+        .insert("doi".to_string(), "10.1000/dual".to_string());
+    entry
+        .fields
+        .insert("eprint".to_string(), "9999.99999".to_string());
+    entry
+        .fields
+        .insert("archiveprefix".to_string(), "arXiv".to_string());
+    let cache = cache_with_resolved_doi("10.1000/dual", "Exact Same Title", "Jane Doe").await;
+    let audited = audit_single_entry(entry, &unreachable_client(), &[], &cache).await;
+    assert!(
+        matches!(audited.status, AuditStatus::Hallucination(_)),
+        "desired: the bogus eprint is reported, got {:?}",
+        audited.status
+    );
+}
+
+#[tokio::test]
+#[ignore = "design_question: a MANUAL entry's eprint is never checked (only its \
+            DOI is). Should the manual guardrail extend to arXiv IDs?"]
+async fn design_question_manual_entry_with_bogus_eprint() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let mut entry = BibEntry::new("manual2020", "misc");
+    entry
+        .fields
+        .insert("title".to_string(), "Personal note".to_string());
+    entry
+        .fields
+        .insert("author".to_string(), "Sister In Law".to_string());
+    entry
+        .fields
+        .insert("eprint".to_string(), "9999.99999".to_string());
+    entry
+        .fields
+        .insert("dider_audit".to_string(), "MANUAL".to_string());
+    let audited = audit_single_entry(entry, &unreachable_client(), &[], &DoiCache::new()).await;
+    assert!(
+        matches!(audited.status, AuditStatus::Hallucination(_)),
+        "desired: bogus eprint overrides the manual claim, got {:?}",
+        audited.status
+    );
+}
+
+#[tokio::test]
+#[ignore = "design_question: the DOI of the journal version on the conference-\
+            version entry (same title/authors, different year/venue) currently \
+            verifies. Nothing in `audit -H` or the guide documents version \
+            handling for identifiers; consensus rejects year gaps > 2."]
+async fn design_question_doi_year_or_version_mismatch() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let mut entry = BibEntry::new("conf2010", "inproceedings");
+    entry
+        .fields
+        .insert("title".to_string(), "Exact Same Title".to_string());
+    entry
+        .fields
+        .insert("author".to_string(), "Jane Doe".to_string());
+    entry.fields.insert("year".to_string(), "2010".to_string());
+    entry
+        .fields
+        .insert("booktitle".to_string(), "Proc. Widgets 2010".to_string());
+    entry
+        .fields
+        .insert("doi".to_string(), "10.1000/journal-version".to_string());
+    let cache =
+        cache_with_resolved_doi("10.1000/journal-version", "Exact Same Title", "Jane Doe").await;
+    let audited = audit_single_entry(entry, &unreachable_client(), &[], &cache).await;
+    assert!(
+        matches!(audited.status, AuditStatus::Hallucination(_)),
+        "desired: a far-off year/version is reported, got {:?}",
+        audited.status
+    );
+}
+
+#[tokio::test]
+#[ignore = "design_question: identical title but zero author overlap currently \
+            verifies the DOI (author mismatch only vetoes below sim 0.85, and \
+            an existing retraction-marker test relies on that). Should disjoint \
+            authors alone block identifier verification?"]
+async fn design_question_doi_exact_title_disjoint_authors() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let mut entry = BibEntry::new("doe2020", "article");
+    entry
+        .fields
+        .insert("title".to_string(), "Exact Same Title".to_string());
+    entry
+        .fields
+        .insert("author".to_string(), "Jane Doe".to_string());
+    entry
+        .fields
+        .insert("doi".to_string(), "10.1000/same-title".to_string());
+    let cache =
+        cache_with_resolved_doi("10.1000/same-title", "Exact Same Title", "John Smith").await;
+    let audited = audit_single_entry(entry, &unreachable_client(), &[], &cache).await;
+    assert!(
+        matches!(audited.status, AuditStatus::Hallucination(_)),
+        "desired: disjoint authors are reported, got {:?}",
+        audited.status
+    );
+}
+
+#[test]
+#[ignore = "design_question: triage sections can place a crossref parent before \
+            its child (parent verified in section 1, child quarantined in \
+            section 4), while `bibfile fix` moves crossref targets last. \
+            Should audit keep crossref families together or ordered?"]
+fn design_question_crossref_parent_after_child_in_output() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
+    let mut parent = BibEntry::new("proc2020", "proceedings");
+    parent
+        .fields
+        .insert("title".to_string(), "Proc Foo".to_string());
+    let mut child = BibEntry::new("child2020", "inproceedings");
+    child
+        .fields
+        .insert("title".to_string(), "Child".to_string());
+    child
+        .fields
+        .insert("crossref".to_string(), "proc2020".to_string());
+    let items = vec![
+        AuditedItem {
+            entry: parent,
+            status: AuditStatus::Verified {
+                source: "doi".to_string(),
+                resolved_title: "Proc Foo".to_string(),
+                fixed_doi: None,
+            },
+            banner: None,
+            updates: UpdateCheck::default(),
+        },
+        AuditedItem {
+            entry: child,
+            status: AuditStatus::Hallucination(HallucinationReason::FabricatedDOI {
+                doi: "10.1/x".to_string(),
+                status_code: Some(404),
+            }),
+            banner: None,
+            updates: UpdateCheck::default(),
+        },
+    ];
+    let mut db = BibDatabase::new();
+    let out =
+        partition_and_format_bibliography(&items, &ShortcutRegistry::default(), true, &mut db);
+    let child_pos = out.find("child2020").expect("child present");
+    let parent_pos = out.find("proc2020").expect("parent present");
+    assert!(
+        child_pos < parent_pos,
+        "desired: crossref child before its target\n{out}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "design_question: a completed audit exits 0 even with hallucinations; \
+            only the JSON sameness is documented (unlike preflight, which \
+            documents a non-zero FAIL status). Should hallucinations fail?"]
+async fn design_question_audit_exits_nonzero_on_hallucination() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let cfg_dir = tempfile::tempdir().unwrap();
+    let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", cfg_dir.path());
+    let temp = tempfile::tempdir().unwrap();
+    let bib = temp.path().join("fake.bib");
+    std::fs::write(
+        &bib,
+        "@article{fake, author={A}, title={Fake Title Zzz}, doi={not-a-doi}}\n",
+    )
+    .unwrap();
+    let mut args = audit_args(&bib, None);
+    args.sources = Some(String::new());
+    assert!(
+        run(args).await.is_err(),
+        "desired: hallucinations produce a non-zero exit status"
+    );
+}
+
 #[path = "audit_report_tests.rs"]
 mod report_tests;
 

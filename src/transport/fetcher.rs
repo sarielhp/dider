@@ -153,8 +153,23 @@ impl Fetcher {
 
     pub async fn fetch_arxiv(id: &str) -> anyhow::Result<Option<BibEntry>> {
         let client = Self::build_resilient_client()?;
+        Self::fetch_arxiv_with_client(&client, id).await
+    }
+
+    /// Like [`Self::fetch_doi_with_client`]: `Ok(None)` means the arXiv API
+    /// definitively has no such ID (HTTP 404, or its `Error` entry for a
+    /// malformed/nonexistent ID); offline, timeouts, 429 and 5xx are `Err`,
+    /// so callers can tell "no such paper" from "could not be checked".
+    pub async fn fetch_arxiv_with_client(
+        client: &Client,
+        id: &str,
+    ) -> anyhow::Result<Option<BibEntry>> {
         let url = format!("https://export.arxiv.org/api/query?id_list={}", id);
-        let Some(bytes) = crate::transport::cached_get(&client, &url, "arxiv").await? else {
+        let policy = crate::transport::current_policy();
+        let Some(bytes) = crate::transport::cached_get(client, &url, "arxiv").await? else {
+            if !policy.can_request_online() {
+                bail!("offline: arXiv ID {id} is not available in the local cache");
+            }
             return Ok(None);
         };
         let body = std::str::from_utf8(&bytes)

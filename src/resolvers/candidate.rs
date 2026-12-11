@@ -240,8 +240,37 @@ impl Candidate {
         {
             return Some(id);
         }
+        if let Some(d) = &self.doi
+            && let Some(id) = arxiv_id_from_doi(d)
+        {
+            return Some(id);
+        }
         None
     }
+}
+
+/// The `10.48550/arXiv.<id>` DOI form (a dot, not the `arXiv:` prefix the
+/// text extractor looks for), including old-style IDs (`.../math/0601001`).
+fn arxiv_id_from_doi(doi: &str) -> Option<String> {
+    const MARKER: &str = "10.48550/arxiv.";
+    let bytes = doi.as_bytes();
+    if bytes.len() < MARKER.len() {
+        return None;
+    }
+    for start in 0..=bytes.len() - MARKER.len() {
+        let matched = doi
+            .get(start..start + MARKER.len())
+            .is_some_and(|segment| segment.eq_ignore_ascii_case(MARKER));
+        if matched {
+            let rest = &doi[start + MARKER.len()..];
+            let end = rest
+                .find(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '/' | '-' | '+')))
+                .unwrap_or(rest.len());
+            let id = &rest[..end];
+            return (!id.is_empty()).then(|| id.to_string());
+        }
+    }
+    None
 }
 
 #[cfg(test)]
