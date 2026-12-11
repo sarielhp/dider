@@ -96,12 +96,14 @@ pub fn restore(path: &Path) -> anyhow::Result<UndoReport> {
     })
 }
 
-/// Resolves `path` to the file dider actually writes. Unlike
-/// `fs_utils::resolved_write_target`, a dangling symlink is followed to its
-/// missing referent, so restoring a deleted file never replaces the link.
+/// Resolves `path` to the file dider actually writes. A dangling symlink
+/// is followed to its missing referent, so restoring a deleted file never
+/// replaces the link.
 fn undo_target(path: &Path) -> anyhow::Result<PathBuf> {
     let mut current = path.to_path_buf();
-    for _ in 0..MAX_LINK_HOPS {
+    // `0..=`: the final iteration resolves the referent a chain of exactly
+    // MAX_LINK_HOPS links lands on.
+    for _ in 0..=MAX_LINK_HOPS {
         if current.exists() {
             return Ok(current.canonicalize()?);
         }
@@ -377,5 +379,291 @@ mod tests {
         assert_eq!(read(&dir.path().join("r.bib.bak")), original);
         restore(&bib).unwrap();
         assert_eq!(read(&bib), original);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_undo_through_forty_link_dangling_chain_restores_referent() {
+        let dir = tempfile::tempdir().unwrap();
+        let real_dir = dir.path().join("real");
+        fs::create_dir(&real_dir).unwrap();
+        write(&real_dir.join("main.bib.bak"), "previous\n");
+        // link0 -> link1 -> ... -> link39 -> real/main.bib (missing): 40 hops.
+        for i in (0..40).rev() {
+            let target = if i == 39 {
+                "real/main.bib".to_string()
+            } else {
+                format!("link{}.bib", i + 1)
+            };
+            std::os::unix::fs::symlink(&target, dir.path().join(format!("link{i}.bib"))).unwrap();
+        }
+
+        let report = restore(&dir.path().join("link0.bib")).unwrap();
+        assert_eq!(report.kind, UndoKind::RestoredMissing);
+        assert!(
+            fs::symlink_metadata(dir.path().join("link0.bib"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        assert_eq!(read(&real_dir.join("main.bib")), "previous\n");
+        assert!(!real_dir.join("main.bib.bak").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_undo_symlink_loop_fails_and_preserves_links() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.bib");
+        let b = dir.path().join("b.bib");
+        std::os::unix::fs::symlink("b.bib", &a).unwrap();
+        std::os::unix::fs::symlink("a.bib", &b).unwrap();
+        write(&dir.path().join("a.bib.bak"), "previous\n");
+
+        let err = restore(&a).unwrap_err().to_string();
+        assert!(err.contains("too many"), "{err}");
+        for p in [&a, &b] {
+            assert!(
+                fs::symlink_metadata(p).unwrap().file_type().is_symlink(),
+                "{} must stay a symlink",
+                p.display()
+            );
+        }
+        assert_eq!(read(&dir.path().join("a.bib.bak")), "previous\n");
+        assert!(!dir.path().join("a.bib.lock").exists());
+    }
+
+    #[test]
+    fn test_undo_refuses_directory_backup_and_leaves_files_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let bib = dir.path().join("refs.bib");
+        let bak = dir.path().join("refs.bib.bak");
+        write(&bib, "new\n");
+        fs::create_dir(&bak).unwrap();
+        write(&bak.join("inside.txt"), "old\n");
+
+        let err = restore(&bib).unwrap_err().to_string();
+        assert!(err.contains("not a regular file"), "{err}");
+        assert_eq!(read(&bib), "new\n");
+        assert_eq!(read(&bak.join("inside.txt")), "old\n");
+        assert!(!dir.path().join("refs.bib.lock").exists());
+    }
+
+    #[test]
+    fn test_undo_refuses_directory_target_and_leaves_files_untouched() {
+        let dir = tempfile::tempdir().unwrap();
+        let bib = dir.path().join("refs.bib");
+        fs::create_dir(&bib).unwrap();
+        let bak = dir.path().join("refs.bib.bak");
+        write(&bak, "old\n");
+
+        let err = restore(&bib).unwrap_err().to_string();
+        assert!(err.contains("not a regular file"), "{err}");
+        assert!(bib.is_dir());
+        assert_eq!(read(&bak), "old\n");
+        assert!(!dir.path().join("refs.bib.lock").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[ignore = "design question: undo refuses a symlinked .bak via symlink_metadata instead of following it like the target link; following would swap with a file outside the directory (planted-link risk), refusing may be intended"]
+    fn test_undo_follows_symlinked_backup_design_question() {
+        let dir = tempfile::tempdir().unwrap();
+        let bib = dir.path().join("refs.bib");
+        let archive = dir.path().join("archive.bib");
+        write(&bib, "new\n");
+        write(&archive, "old\n");
+        std::os::unix::fs::symlink("archive.bib", dir.path().join("refs.bib.bak")).unwrap();
+
+        let report = restore(&bib).unwrap();
+        assert_eq!(report.kind, UndoKind::Swapped);
+        assert_eq!(read(&bib), "old\n");
+        assert_eq!(read(&archive), "new\n");
+        assert!(
+            fs::symlink_metadata(dir.path().join("refs.bib.bak"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_undo_swaps_contents_and_modes_including_readonly_target() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bib = dir.path().join("refs.bib");
+        let bak = dir.path().join("refs.bib.bak");
+        write(&bib, "new\n");
+        write(&bak, "old\n");
+        fs::set_permissions(&bib, fs::Permissions::from_mode(0o444)).unwrap();
+        fs::set_permissions(&bak, fs::Permissions::from_mode(0o600)).unwrap();
+
+        assert_eq!(restore(&bib).unwrap().kind, UndoKind::Swapped);
+        assert_eq!(read(&bib), "old\n");
+        assert_eq!(read(&bak), "new\n");
+        let mode = |p: &Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&bib), 0o600, "the restored content keeps its mode");
+        assert_eq!(mode(&bak), 0o444, "the replaced content keeps its mode");
+    }
+
+    #[test]
+    fn test_undo_preserves_exact_bytes() {
+        let cases: &[(&[u8], &[u8])] = &[
+            (b"", b"old"),
+            (b"new", b""),
+            (b"no trailing newline", b"old no trailing newline"),
+            (b"a\r\nb\r\n", b"c\r\nd"),
+            ("héllo 🌍\n".as_bytes(), b"@misc{x,title={{N}}}}\n"),
+            (b"\x00\xff\xfe binary", b"\x01\x02"),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        for (idx, (current, backup)) in cases.iter().enumerate() {
+            let sub = dir.path().join(format!("case{idx}"));
+            fs::create_dir(&sub).unwrap();
+            let bib = sub.join("refs.bib");
+            let bak = sub.join("refs.bib.bak");
+            fs::write(&bib, *current).unwrap();
+            fs::write(&bak, *backup).unwrap();
+
+            assert_eq!(restore(&bib).unwrap().kind, UndoKind::Swapped, "case {idx}");
+            assert_eq!(&fs::read(&bib).unwrap(), *backup, "case {idx} after undo");
+            assert_eq!(&fs::read(&bak).unwrap(), *current, "case {idx} backup");
+            assert_eq!(restore(&bib).unwrap().kind, UndoKind::Swapped, "case {idx}");
+            assert_eq!(
+                &fs::read(&bib).unwrap(),
+                *current,
+                "case {idx} switched back"
+            );
+        }
+
+        let empty = dir.path().join("empty");
+        fs::create_dir(&empty).unwrap();
+        write(&empty.join("refs.bib"), "");
+        write(&empty.join("refs.bib.bak"), "");
+        assert_eq!(
+            restore(&empty.join("refs.bib")).unwrap().kind,
+            UndoKind::Identical
+        );
+    }
+
+    #[test]
+    fn test_undo_with_stale_lock_file_succeeds_and_removes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let bib = dir.path().join("refs.bib");
+        write(&bib, "new\n");
+        write(&dir.path().join("refs.bib.bak"), "old\n");
+        // A lock file left behind by a crashed process must not block undo.
+        write(&dir.path().join("refs.bib.lock"), "");
+
+        assert_eq!(restore(&bib).unwrap().kind, UndoKind::Swapped);
+        assert_eq!(read(&bib), "old\n");
+        assert!(!dir.path().join("refs.bib.lock").exists());
+    }
+
+    #[test]
+    fn test_undo_fails_when_lock_path_is_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let bib = dir.path().join("refs.bib");
+        write(&bib, "new\n");
+        write(&dir.path().join("refs.bib.bak"), "old\n");
+        fs::create_dir(dir.path().join("refs.bib.lock")).unwrap();
+
+        assert!(restore(&bib).is_err());
+        assert_eq!(read(&bib), "new\n");
+        assert_eq!(read(&dir.path().join("refs.bib.bak")), "old\n");
+        assert!(dir.path().join("refs.bib.lock").is_dir());
+    }
+
+    #[test]
+    fn test_undo_supports_unicode_and_long_filenames() {
+        let dir = tempfile::tempdir().unwrap();
+        let names = [
+            "références 📚.bib".to_string(),
+            format!("{}.bib", "x".repeat(200)),
+        ];
+        for (idx, name) in names.iter().enumerate() {
+            let sub = dir.path().join(format!("case{idx}"));
+            fs::create_dir(&sub).unwrap();
+            let bib = sub.join(name);
+            write(&bib, "new\n");
+            write(&sub.join(format!("{name}.bak")), "old\n");
+
+            assert_eq!(restore(&bib).unwrap().kind, UndoKind::Swapped, "{name}");
+            assert_eq!(read(&bib), "old\n");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_undo_supports_non_utf8_filename() {
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir
+            .path()
+            .join(std::ffi::OsStr::from_bytes(b"refs-\xff.bib"));
+        let mut bak_name = b"refs-\xff.bib".to_vec();
+        bak_name.extend_from_slice(b".bak");
+        let bak = dir.path().join(std::ffi::OsStr::from_bytes(&bak_name));
+        fs::write(&target, b"new").unwrap();
+        fs::write(&bak, b"old").unwrap();
+
+        assert_eq!(restore(&target).unwrap().kind, UndoKind::Swapped);
+        assert_eq!(fs::read(&target).unwrap(), b"old");
+        assert_eq!(fs::read(&bak).unwrap(), b"new");
+    }
+
+    fn format_to_output_file(input: &Path, output: &Path) {
+        crate::commands::format::run_format_file_dest(
+            &input.to_string_lossy(),
+            crate::commands::format::FormatDestination::OutputFile {
+                path: output.to_string_lossy().into_owned(),
+                no_backup: false,
+            },
+            Some(false),
+            None,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn test_undo_reverts_format_file_output_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("in.bib");
+        let output = dir.path().join("out.bib");
+        write(&input, "@misc{aa,title={A}}\n");
+        write(&output, "previous output\n");
+
+        format_to_output_file(&input, &output);
+        let formatted = read(&output);
+        assert_ne!(formatted, "previous output\n");
+        assert_eq!(read(&dir.path().join("out.bib.bak")), "previous output\n");
+
+        assert_eq!(restore(&output).unwrap().kind, UndoKind::Swapped);
+        assert_eq!(read(&output), "previous output\n");
+        assert_eq!(read(&dir.path().join("out.bib.bak")), formatted);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_format_file_output_through_dangling_symlink_writes_referent() {
+        let dir = tempfile::tempdir().unwrap();
+        let real_dir = dir.path().join("real");
+        fs::create_dir(&real_dir).unwrap();
+        let input = dir.path().join("in.bib");
+        write(&input, "@misc{aa,title={A}}\n");
+        let link = dir.path().join("link.bib");
+        std::os::unix::fs::symlink("real/out.bib", &link).unwrap();
+
+        format_to_output_file(&input, &link);
+        assert!(
+            fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the output link must be kept"
+        );
+        assert!(read(&real_dir.join("out.bib")).contains("@misc{aa"));
+        assert!(!real_dir.join("out.bib.bak").exists());
     }
 }

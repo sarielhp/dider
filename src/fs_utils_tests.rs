@@ -358,3 +358,359 @@ fn test_replace_atomically_and_backup_preserve_mode() {
     let bak_mode = std::fs::metadata(&bak).unwrap().permissions().mode() & 0o777;
     assert_eq!(bak_mode, 0o664, "backup must keep the file mode");
 }
+
+fn sorted_entry_names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[cfg(unix)]
+#[test]
+fn test_resolved_write_target_follows_dangling_symlinks() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let real_dir = temp_dir.path().join("real");
+    std::fs::create_dir(&real_dir).unwrap();
+    let referent = real_dir.canonicalize().unwrap().join("main.bib");
+
+    // Relative dangling link, a chain through it, and an absolute dangling link.
+    std::os::unix::fs::symlink("real/main.bib", temp_dir.path().join("link.bib")).unwrap();
+    std::os::unix::fs::symlink(
+        temp_dir.path().join("link.bib"),
+        temp_dir.path().join("chain.bib"),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&referent, temp_dir.path().join("abs.bib")).unwrap();
+
+    for name in ["link.bib", "chain.bib", "abs.bib"] {
+        assert_eq!(
+            resolved_write_target(&temp_dir.path().join(name)).unwrap(),
+            referent,
+            "{name} must resolve to the missing referent, not to the link itself"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_rewrite_with_backup_through_dangling_symlink_creates_referent() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let real_dir = temp_dir.path().join("real");
+    std::fs::create_dir(&real_dir).unwrap();
+    let link = temp_dir.path().join("link.bib");
+    std::os::unix::fs::symlink("real/main.bib", &link).unwrap();
+
+    assert!(rewrite_with_backup(&link, b"v1\n", true).unwrap().is_none());
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "writing through a dangling link must keep the link"
+    );
+    assert_eq!(std::fs::read(real_dir.join("main.bib")).unwrap(), b"v1\n");
+    assert!(!temp_dir.path().join("link.bib.bak").exists());
+    assert!(!real_dir.join("main.bib.bak").exists());
+
+    // A second write through the link backs up beside the referent.
+    rewrite_with_backup(&link, b"v2\n", true).unwrap();
+    assert_eq!(
+        std::fs::read(real_dir.join("main.bib.bak")).unwrap(),
+        b"v1\n"
+    );
+    assert!(!temp_dir.path().join("link.bib.bak").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn test_replace_atomically_symlink_loop_fails_and_preserves_link() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let link = temp_dir.path().join("loop.bib");
+    std::os::unix::fs::symlink("loop.bib", &link).unwrap();
+
+    let err = resolved_write_target(&link).unwrap_err().to_string();
+    assert!(err.contains("too many"), "{err}");
+    assert!(replace_atomically(&link, b"x").is_err());
+
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "a failed write must not replace the loop link with a regular file"
+    );
+    assert_eq!(sorted_entry_names(temp_dir.path()), ["loop.bib"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn test_backup_before_rewrite_rejects_fifo_instead_of_blocking() {
+    use std::os::unix::fs::FileTypeExt;
+    let temp_dir = tempfile::tempdir().unwrap();
+    let fifo = temp_dir.path().join("pipe.bib");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success()
+    );
+
+    let err = backup_before_rewrite(&fifo, b"x").unwrap_err().to_string();
+    assert!(err.contains("not a regular file"), "{err}");
+    assert!(
+        std::fs::metadata(&fifo).unwrap().file_type().is_fifo(),
+        "the FIFO must be left in place"
+    );
+    assert!(!temp_dir.path().join("pipe.bib.bak").exists());
+
+    // A symlink to a FIFO is rejected the same way (the read must not happen).
+    let link = temp_dir.path().join("pipe-link.bib");
+    std::os::unix::fs::symlink(&fifo, &link).unwrap();
+    let err = backup_before_rewrite(&link, b"x").unwrap_err().to_string();
+    assert!(err.contains("not a regular file"), "{err}");
+}
+
+#[test]
+fn test_backup_before_rewrite_rejects_directory() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let target = temp_dir.path().join("refs.bib");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::write(temp_dir.path().join("refs.bib.bak"), b"old").unwrap();
+
+    let err = backup_before_rewrite(&target, b"x")
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("not a regular file"), "{err}");
+    assert!(target.is_dir());
+    assert_eq!(
+        std::fs::read(temp_dir.path().join("refs.bib.bak")).unwrap(),
+        b"old"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_lock_guard_drop_does_not_remove_recreated_lock_file() {
+    use fs2::FileExt;
+    let temp_dir = tempfile::tempdir().unwrap();
+    let target = temp_dir.path().join("test.bib");
+    std::fs::write(&target, b"data").unwrap();
+    let lock_path = temp_dir.path().join("test.bib.lock");
+
+    let guard1 = lock_file_exclusive(&target).unwrap();
+    // The lock file is unlinked underneath guard1 and recreated by guard2.
+    std::fs::remove_file(&lock_path).unwrap();
+    let guard2 = lock_file_exclusive(&target).unwrap();
+
+    drop(guard1);
+    assert!(
+        lock_path.exists(),
+        "dropping the stale guard must not unlink the recreated lock file"
+    );
+    let probe = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .unwrap();
+    assert!(
+        probe.try_lock_exclusive().is_err(),
+        "guard2 must still hold"
+    );
+
+    drop(guard2);
+    assert!(!lock_path.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn test_lock_waiter_reacquires_after_holder_drops() {
+    use fs2::FileExt;
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let temp_dir = tempfile::tempdir().unwrap();
+    let target = temp_dir.path().join("test.bib");
+    std::fs::write(&target, b"data").unwrap();
+    let lock_path = temp_dir.path().join("test.bib.lock");
+
+    let guard1 = lock_file_exclusive(&target).unwrap();
+    let (ready_tx, ready_rx) = mpsc::channel::<()>();
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let waiter_target = target.clone();
+    let waiter = std::thread::spawn(move || {
+        let _guard = lock_file_exclusive(&waiter_target).unwrap();
+        let _ = ready_tx.send(());
+        let _ = release_rx.recv();
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    assert!(
+        ready_rx.try_recv().is_err(),
+        "waiter must block on the lock"
+    );
+
+    drop(guard1);
+    ready_rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("waiter must acquire the lock after the holder drops");
+    assert!(
+        lock_path.exists(),
+        "reacquired lock must be linked at its path"
+    );
+    let probe = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .unwrap();
+    assert!(
+        probe.try_lock_exclusive().is_err(),
+        "waiter must hold the lock"
+    );
+
+    let _ = release_tx.send(());
+    waiter.join().unwrap();
+    assert!(!lock_path.exists());
+}
+
+#[test]
+fn test_rewrite_with_backup_preserves_exact_bytes() {
+    let large_old = b"abcd".repeat(50_000);
+    let cases: &[(&[u8], &[u8])] = &[
+        (b"", b"v1"),
+        (b"v1", b""),
+        (b"no trailing newline", b"changed without newline"),
+        (b"a\r\nb\r\n", b"a\nb\n"),
+        ("héllo 🌍\n".as_bytes(), b"@misc{x,title={{N}}}}\n"),
+        (b"\x00\xff\xfe binary", b"\x01\x02"),
+        (large_old.as_slice(), b"small"),
+    ];
+    let temp_dir = tempfile::tempdir().unwrap();
+    for (idx, (old, new)) in cases.iter().enumerate() {
+        let dir = temp_dir.path().join(format!("case{idx}"));
+        std::fs::create_dir(&dir).unwrap();
+        let target = dir.join("refs.bib");
+        std::fs::write(&target, *old).unwrap();
+
+        let bak = rewrite_with_backup(&target, new, true)
+            .unwrap()
+            .expect("a changed rewrite must write a backup");
+        assert_eq!(&std::fs::read(&target).unwrap(), *new, "case {idx} target");
+        assert_eq!(&std::fs::read(&bak).unwrap(), *old, "case {idx} backup");
+    }
+}
+
+#[test]
+fn test_rewrite_with_backup_false_leaves_existing_backup_untouched() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let target = temp_dir.path().join("refs.bib");
+    std::fs::write(&target, b"v0").unwrap();
+
+    let bak = rewrite_with_backup(&target, b"v1", true).unwrap().unwrap();
+    assert_eq!(std::fs::read(&bak).unwrap(), b"v0");
+
+    assert!(
+        rewrite_with_backup(&target, b"v2", false)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(std::fs::read(&target).unwrap(), b"v2");
+    assert_eq!(
+        std::fs::read(&bak).unwrap(),
+        b"v0",
+        "--no-backup must leave the earlier backup in place"
+    );
+
+    // An identical backed-up rewrite also leaves the backup untouched.
+    assert!(rewrite_with_backup(&target, b"v2", true).unwrap().is_none());
+    assert_eq!(std::fs::read(&bak).unwrap(), b"v0");
+}
+
+#[test]
+fn test_write_backup_fails_when_bak_is_directory_and_leaves_no_temp_files() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let target = temp_dir.path().join("refs.bib");
+    std::fs::write(&target, b"v").unwrap();
+    std::fs::create_dir(temp_dir.path().join("refs.bib.bak")).unwrap();
+    let before = sorted_entry_names(temp_dir.path());
+
+    let err = write_backup(&target, b"v").unwrap_err().to_string();
+    assert!(err.contains("Failed to write backup"), "{err}");
+    assert!(temp_dir.path().join("refs.bib.bak").is_dir());
+    assert_eq!(std::fs::read(&target).unwrap(), b"v");
+    assert_eq!(sorted_entry_names(temp_dir.path()), before);
+}
+
+#[test]
+fn test_replace_atomically_onto_directory_fails_and_leaves_no_temp_files() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let target = temp_dir.path().join("refs.bib");
+    std::fs::create_dir(&target).unwrap();
+
+    let err = replace_atomically(&target, b"v").unwrap_err().to_string();
+    assert!(err.contains("persist"), "{err}");
+    assert!(target.is_dir());
+    assert_eq!(sorted_entry_names(temp_dir.path()), ["refs.bib"]);
+}
+
+#[test]
+fn test_replace_atomically_creates_missing_parent_directories() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let target = temp_dir.path().join("new/sub/refs.bib");
+    replace_atomically(&target, b"v").unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"v");
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "design question: should replace_atomically with identical bytes be a noop preserving inode/mtime, or always swap in a fresh inode?"]
+fn test_replace_atomically_identical_bytes_preserves_inode_design_question() {
+    use std::os::unix::fs::MetadataExt;
+    let temp_dir = tempfile::tempdir().unwrap();
+    let target = temp_dir.path().join("refs.bib");
+    std::fs::write(&target, b"same").unwrap();
+    let ino_before = std::fs::metadata(&target).unwrap().ino();
+
+    replace_atomically(&target, b"same").unwrap();
+    assert_eq!(std::fs::metadata(&target).unwrap().ino(), ino_before);
+}
+
+#[cfg(unix)]
+#[test]
+#[ignore = "design question: plain missing paths get parent directories created by stage_replacement, but a dangling symlink to a missing directory errors during resolution; should both create the referent directory?"]
+fn test_rewrite_through_dangling_symlink_to_missing_directory_design_question() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let link = temp_dir.path().join("link.bib");
+    std::os::unix::fs::symlink("missing/main.bib", &link).unwrap();
+
+    assert!(rewrite_with_backup(&link, b"v1\n", true).unwrap().is_none());
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert_eq!(
+        std::fs::read(temp_dir.path().join("missing/main.bib")).unwrap(),
+        b"v1\n"
+    );
+}
+
+#[test]
+#[ignore = "design question: when a file is deleted by hand and later recreated by a backed-up rewrite, the deleted incarnation's stale .bak is left in place (backup_before_rewrite documents missing files leave the backup untouched); should creation clear it so undo cannot resurrect the deleted file?"]
+fn test_rewrite_creating_file_clears_stale_backup_design_question() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let target = temp_dir.path().join("refs.bib");
+    std::fs::write(&target, b"v1").unwrap();
+    let bak = temp_dir.path().join("refs.bib.bak");
+    std::fs::write(&bak, b"v0-stale").unwrap();
+    std::fs::remove_file(&target).unwrap();
+
+    assert!(rewrite_with_backup(&target, b"v2", true).unwrap().is_none());
+    assert_eq!(std::fs::read(&target).unwrap(), b"v2");
+    assert!(
+        !bak.exists(),
+        "the state before a creation write was 'missing', not the stale backup"
+    );
+}

@@ -13,19 +13,48 @@ pub fn sha256_file(path: &Path) -> anyhow::Result<String> {
     Ok(sha256_digest(&bytes))
 }
 
+/// Upper bound on symlink hops when following a dangling link chain.
+const MAX_SYMLINK_HOPS: usize = 40;
+
+/// Resolves `path` to the file a write should target: the canonical file
+/// when it exists, otherwise its lexical path in the canonical parent
+/// directory. A dangling final symlink is followed to its missing
+/// referent (relative links resolve against the link's directory), so a
+/// write through the link creates the referent and keeps the link,
+/// matching `undo`'s resolution.
 pub fn resolved_write_target(path: &Path) -> anyhow::Result<PathBuf> {
-    if path.exists() {
-        return Ok(path.canonicalize()?);
+    let mut current = path.to_path_buf();
+    let mut hops = 0;
+    loop {
+        if current.exists() {
+            return Ok(current.canonicalize()?);
+        }
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                if hops >= MAX_SYMLINK_HOPS {
+                    anyhow::bail!("too many levels of symbolic links: {}", path.display());
+                }
+                hops += 1;
+                let link = std::fs::read_link(&current)?;
+                let parent = current
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."))
+                    .to_path_buf();
+                current = parent.join(link);
+            }
+            _ => break,
+        }
     }
     // `Path::parent` yields `Some("")` for a bare filename; treat it as `.`.
-    let parent = path
+    let parent = current
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."))
         .canonicalize()?;
-    let name = path
+    let name = current
         .file_name()
-        .ok_or_else(|| anyhow::anyhow!("missing filename in path: {}", path.display()))?;
+        .ok_or_else(|| anyhow::anyhow!("missing filename in path: {}", current.display()))?;
     Ok(parent.join(name))
 }
 
@@ -145,6 +174,20 @@ pub struct FileLockGuard {
 
 impl Drop for FileLockGuard {
     fn drop(&mut self) {
+        // Only unlink the lock path when it still names the file we locked.
+        // If our lock file was removed underneath us and a new holder
+        // recreated it, removing the path now would unlink theirs.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let still_ours = matches!(
+                (std::fs::metadata(&self.lock_path), self.file.metadata()),
+                (Ok(path_meta), Ok(file_meta)) if path_meta.ino() == file_meta.ino()
+            );
+            if !still_ours {
+                return;
+            }
+        }
         let _ = std::fs::remove_file(&self.lock_path);
     }
 }
@@ -248,7 +291,22 @@ fn preserve_permissions(target: &Path, file: &std::fs::File) -> anyhow::Result<(
 }
 
 pub fn replace_atomically(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    let target = resolved_write_target(path).unwrap_or_else(|_| path.to_path_buf());
+    // A resolution failure for a symlinked path (e.g. a link loop) must not
+    // fall back to the link itself: persisting then would replace the link
+    // with a regular file. Other failures (missing parent directories)
+    // keep the lexical fallback, which `stage_replacement` completes by
+    // creating the parent.
+    let target = match resolved_write_target(path) {
+        Ok(target) => target,
+        Err(e)
+            if std::fs::symlink_metadata(path)
+                .map(|meta| meta.file_type().is_symlink())
+                .unwrap_or(false) =>
+        {
+            return Err(e);
+        }
+        Err(_) => path.to_path_buf(),
+    };
     let temp = stage_replacement(&target, bytes)?;
     persist_staged(temp, &target)
 }
@@ -324,11 +382,17 @@ pub fn write_backup(target: &Path, bytes: &[u8]) -> anyhow::Result<PathBuf> {
 /// rewrite to `new_bytes`, so `dider undo` reverts exactly that write. The
 /// backup is refreshed on every rewrite; a missing file or a rewrite that
 /// changes nothing leaves the existing backup untouched and returns `None`.
+/// An existing non-regular file (directory, FIFO, device) is an error.
 pub fn backup_before_rewrite(path: &Path, new_bytes: &[u8]) -> anyhow::Result<Option<PathBuf>> {
     if !path.exists() {
         return Ok(None);
     }
     let target = resolved_write_target(path).unwrap_or_else(|_| path.to_path_buf());
+    // Only regular files can be backed up: reading a FIFO would block
+    // forever, and a directory or device has no contents to save.
+    if !std::fs::metadata(&target)?.is_file() {
+        anyhow::bail!("{} is not a regular file", target.display());
+    }
     let current = std::fs::read(&target)?;
     if current == new_bytes {
         return Ok(None);
