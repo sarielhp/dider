@@ -704,7 +704,7 @@ When a command fails before it has a report (file not found, unparsable file, `m
 | `backup` | string or null | Backup copy created by this run, if any |
 | `summary` | object | `total`, `verified`, `historical_unverified`, `modern_unverified`, `hallucinations` (numbers), `integrity_score` (percent verified, 0-100, unrounded), `risk` (`LOW`, `MEDIUM`, `HIGH`), `verdict` (string) |
 | `duplicates` | object | `removed`: entries folded into an earlier copy (`removed`, `kept`, `reason`, `filled`, `differing`); `suspected`: likely duplicates left alone (`key`, `other`, `reason`, `conflicts`) |
-| `entries` | array | One object per audited entry, in file order (see below) |
+| `entries` | array | One object per audited entry after syntax repair and duplicate removal, in that order (see below) |
 
 Each element of `entries` has `key`, `entry_type`, `title` (string or null) and a `status`:
 - `"verified"` with `source` (`manual`, `doi`, `arxiv`, `consensus(...)`, a registry name, or `gemini_ai`), `resolved_title`, and `fixed_doi` (string or null).
