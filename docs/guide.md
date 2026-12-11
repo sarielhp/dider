@@ -519,13 +519,13 @@ dider latex fix-keys paper.tex
 ### Pre-Submission Check (`preflight`)
 `dider latex preflight` runs the checks a paper needs before submission in one read-only pass and prints one sectioned report:
 
-1. **Citations**: every `\cite` key across `\input`/`\include` files is looked up in the bibliography, as `dider latex check` does. With `-b`, entries that nothing cites (and that no cited entry needs as a crossref parent) are listed as unused.
+1. **Citations**: every `\cite` key across `\input`/`\include` files is looked up in the bibliography, as `dider latex check` does. Without `-b`, the bibliography is the one `dider latex extract` reads: the global `main_bib`, else the project `main_bib`. `\nocite{*}` cites every entry of the bibliography, as in BibTeX. With `-b`, entries that nothing cites (and that no cited entry needs as a crossref parent) are listed as unused.
 2. **Extracted bibliography**: the minimal `.bib` of the cited entries, their crossref/xdata parents, every `@preamble`, and only the `@string` macros they reference (transitively, every redefinition kept), as `dider latex extract` builds it, without enrichment.
 3. **Lint**: the `dider bibfile lint` rules applied to that extracted `.bib`.
 4. **Registry audit**: the `dider audit` verification of the extracted entries against DBLP, Crossref, arXiv, OpenAlex, and the other registries. It needs the network; `--no-audit` skips it. Under `--nocfg`, AI verification and the local DBLP are not used. When registries cannot be reached, the affected entries are reported as unverified with a note, and the run does not fail.
 
 ```bash
-# Check against the configured main_bib; nothing is written:
+# Check against the configured main_bib (as latex extract reads it); nothing is written:
 dider latex preflight paper.tex
 
 # Check against the paper's own bibliography and save the minimal .bib:

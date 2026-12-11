@@ -9,11 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `dider latex preflight <paper.tex> [-b refs.bib] [-o out.bib] [--no-audit]`: one read-only pre-submission check. It reports missing citations (across `\input` files) and, with `-b`, unused entries, builds the minimal extracted `.bib` (cited entries, crossref parents, and only the referenced `@string` macros), lints it, and runs the registry audit of the extracted entries. The report ends with a PASS/FAIL line, and the exit status is non-zero on missing citations, lint errors, or audit findings (fabricated or wrong DOIs, identifiers resolving to a different work). The `.tex` files and the source bibliography are never modified. The extracted `.bib` is written only with `-o`. The audit is skipped with `--no-audit` or when network requests are disabled, and reported as inconclusive when registries are unreachable.
+- `dider latex preflight <paper.tex> [-b refs.bib] [-o out.bib] [--no-audit]`: one read-only pre-submission check. It reports missing citations (across `\input` files) and, with `-b`, unused entries, builds the minimal extracted `.bib` (cited entries, crossref parents, and only the referenced `@string` macros), lints it, and runs the registry audit of the extracted entries. The report ends with a PASS/FAIL line, and the exit status is non-zero on missing citations, lint errors, or audit findings (fabricated or wrong DOIs, identifiers resolving to a different work). The `.tex` files and the source bibliography are never modified. The extracted `.bib` is written only with `-o`. The audit is skipped with `--no-audit` or when network requests are disabled, and reported as inconclusive when registries are unreachable. Without `-b` it reads the same bibliography as `dider latex extract` (the global `main_bib`, else the project one).
 
 ### Changed
 
 - `dider latex check` without `--bib` under `--nocfg` now says to pass `--bib`, instead of suggesting `dider config init`.
+
+### Fixed
+
+- `dider latex extract` honors `\nocite{*}`: every entry of the source bibliography is extracted, as BibTeX would print it. `dider latex preflight` treats such entries as cited (none are reported unused).
 
 ## [0.2.38] - 2026-12-02
 

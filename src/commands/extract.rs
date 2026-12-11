@@ -1,6 +1,6 @@
 use crate::config::Config;
 use crate::formatter;
-use crate::latex_parser::LatexParser;
+use crate::latex_parser::{CitedKeys, LatexParser};
 use crate::models::BibDatabase;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -492,13 +492,36 @@ pub fn resolve_target_bib(
     }
 }
 
-fn load_main_bib() -> anyhow::Result<(PathBuf, BibDatabase)> {
+/// The configured bibliography `latex extract` reads by default: the global
+/// `main_bib` (`global_main_bib`), else the effective `main_bib`; empty when
+/// neither is set.
+pub(crate) fn configured_source_bib() -> String {
     let global_main = Config::get("global_main_bib").unwrap_or_default();
-    let main_bib_path = if !global_main.is_empty() {
+    if !global_main.is_empty() {
         global_main
     } else {
         Config::get("main_bib").unwrap_or_default()
-    };
+    }
+}
+
+/// The keys a document cites: its explicit keys, or with `\nocite{*}`
+/// also every `source` entry (explicit keys first, then the rest in
+/// bibliography order), as BibTeX does.
+pub(crate) fn effective_cited_keys(cited: CitedKeys, source: &BibDatabase) -> Vec<String> {
+    let mut keys = cited.keys;
+    if cited.all {
+        let mut seen: HashSet<String> = keys.iter().cloned().collect();
+        for entry in &source.entries {
+            if seen.insert(entry.key.clone()) {
+                keys.push(entry.key.clone());
+            }
+        }
+    }
+    keys
+}
+
+fn load_main_bib() -> anyhow::Result<(PathBuf, BibDatabase)> {
+    let main_bib_path = configured_source_bib();
     if main_bib_path.is_empty() {
         if !Config::exists() {
             eprintln!(
@@ -776,7 +799,7 @@ async fn run_legacy(
     }
 
     let (_main_path, main_bib) = load_main_bib()?;
-    let keys = LatexParser::extract_keys(tex_path)?;
+    let keys = effective_cited_keys(LatexParser::extract_citations(tex_path)?, &main_bib);
 
     let (mut extracted_bib, missing) = collect_cited_entries(&keys, &main_bib);
     for key in &missing {

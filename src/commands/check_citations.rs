@@ -48,6 +48,15 @@ pub async fn run(file: &str, bib_arg: Option<String>) -> anyhow::Result<()> {
 /// The bibliography the `latex` commands check against: the explicit `--bib`
 /// file, else the configured `main_bib` (unavailable under `--nocfg`).
 pub(crate) fn resolve_bib_path(bib_arg: Option<String>) -> anyhow::Result<String> {
+    resolve_bib_path_with(bib_arg, || Config::get("main_bib").unwrap_or_default())
+}
+
+/// [`resolve_bib_path`] with the configured default bibliography taken from
+/// `configured` (empty when unset).
+pub(crate) fn resolve_bib_path_with(
+    bib_arg: Option<String>,
+    configured: impl FnOnce() -> String,
+) -> anyhow::Result<String> {
     if let Some(b) = bib_arg {
         return Ok(b);
     }
@@ -57,7 +66,7 @@ pub(crate) fn resolve_bib_path(bib_arg: Option<String>) -> anyhow::Result<String
     if !Config::exists() {
         anyhow::bail!("Configuration file does not exist. Run \"dider config init\".");
     }
-    let p = Config::get("main_bib").unwrap_or_default();
+    let p = configured();
     if p.is_empty() {
         eprintln!(
             "{}",

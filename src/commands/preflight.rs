@@ -32,7 +32,7 @@ pub struct PreflightArgs {
         short = 'b',
         long = "bib",
         help = "Bibliography file to check against",
-        long_help = "Bibliography file to check against (overrides main_bib)"
+        long_help = "Bibliography file to check against (overrides the main_bib that latex extract reads: the global main_bib, else the project one)"
     )]
     pub bib: Option<String>,
 
@@ -107,7 +107,9 @@ pub async fn run(args: PreflightArgs) -> anyhow::Result<()> {
         );
     }
     let explicit_bib = args.bib.is_some();
-    let bib_path = check_citations::resolve_bib_path(args.bib)?;
+    // The default bibliography is the one `latex extract` reads.
+    let bib_path =
+        check_citations::resolve_bib_path_with(args.bib, extract::configured_source_bib)?;
     let documents = LatexParser::extract_document_files(tex_path)?;
     let output = args.output.map(PathBuf::from);
     if let Some(out) = &output {
@@ -117,7 +119,7 @@ pub async fn run(args: PreflightArgs) -> anyhow::Result<()> {
     let source = crate::parser::load_bib_file(&bib_path)
         .map_err(|e| anyhow::anyhow!("Failed to parse bib file: {:#}", e))?;
     let tex_files = documents.len();
-    let cited = LatexParser::extract_keys(tex_path)?;
+    let cited = extract::effective_cited_keys(LatexParser::extract_citations(tex_path)?, &source);
 
     let citations = check(cited, &source, explicit_bib);
     let extracted = extract_minimal(&citations.cited, &source);

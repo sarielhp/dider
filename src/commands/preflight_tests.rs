@@ -453,3 +453,71 @@ async fn test_nocfg_audit_notes_degraded_sources() {
     };
     assert!(notes.iter().any(|n| n.starts_with("--nocfg")), "{notes:?}");
 }
+
+#[tokio::test]
+async fn test_nocite_star_cites_every_entry() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let paper = write_paper(None);
+    std::fs::write(
+        paper.dir.path().join("sec/intro.tex"),
+        "Intro.\\nocite{*}\n",
+    )
+    .unwrap();
+    let source = crate::parser::parse_bib(PAPER_BIB).unwrap();
+    let cited =
+        extract::effective_cited_keys(LatexParser::extract_citations(&paper.tex).unwrap(), &source);
+    let citations = check(cited, &source, true);
+    assert_eq!(citations.unused, Some(Vec::new()));
+    assert!(citations.missing.is_empty());
+
+    let out = paper.dir.path().join("submission.bib");
+    run(args(&paper, Some(&out))).await.unwrap();
+    let db = crate::parser::parse_bib(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    let mut keys: Vec<&str> = db.entries.iter().map(|e| e.key.as_str()).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["alpha", "beta", "conf20", "gamma"]);
+}
+
+/// Restores the process working directory on drop (use under
+/// `TEST_ENV_MUTEX`).
+struct CwdGuard(PathBuf);
+
+impl Drop for CwdGuard {
+    fn drop(&mut self) {
+        let _ = std::env::set_current_dir(&self.0);
+    }
+}
+
+#[tokio::test]
+async fn test_default_bib_is_the_one_latex_extract_reads() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let paper = write_paper(None);
+    let config_dir = paper.dir.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    std::fs::write(
+        config_dir.join("config.toml"),
+        format!("main_bib = {:?}\n", paper.bib.to_string_lossy()),
+    )
+    .unwrap();
+    // A project main_bib that lacks every cited key: `latex extract` ignores
+    // it in favour of the global main_bib, and so must preflight.
+    let project = paper.dir.path().join("project");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join("local.bib"), "@misc{other, title={O}}\n").unwrap();
+    let local = crate::config::LocalConfig {
+        main_bib: Some("local.bib".to_string()),
+        ..Default::default()
+    };
+    crate::config::Config::save_local_config(&project, &local).unwrap();
+    let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", &config_dir);
+    let _cwd = CwdGuard(std::env::current_dir().unwrap());
+    std::env::set_current_dir(&project).unwrap();
+
+    let effective = crate::config::Config::get("main_bib").unwrap();
+    assert!(effective.ends_with("local.bib"), "{effective}");
+    let resolved = check_citations::resolve_bib_path_with(None, extract::configured_source_bib);
+    assert_eq!(resolved.unwrap(), paper.bib.to_string_lossy());
+    let mut no_bib = args(&paper, None);
+    no_bib.bib = None;
+    run(no_bib).await.unwrap();
+}
