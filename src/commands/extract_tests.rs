@@ -965,16 +965,18 @@ async fn test_extract_embedded_thebibliography_offline() {
     std::fs::write(&tex_path, SAMPLE_EMBEDDED_TEX).unwrap();
     let target_bib = temp_dir.path().join("sample_embedded.bib");
 
-    let res = run_bibfile_extract_opts(
+    let res = run_extract(
         tex_path.to_str().unwrap(),
         &[],
         Some(target_bib.to_str().unwrap()),
-        false, // prune
-        true,  // no_compile
-        false, // is_global
-        true,  // no_enrich
-        true,  // offline
-        true,  // no_ai
+        ExtractOptions {
+            prune: false,
+            no_compile: true,
+            is_global: false,
+            no_enrich: true,
+            offline: true,
+            no_ai: true,
+        },
     )
     .await;
 
@@ -1033,16 +1035,18 @@ async fn test_extract_embedded_thebibliography_prune() {
     std::fs::write(&tex_path, SAMPLE_EMBEDDED_TEX).unwrap();
     let target_bib = temp_dir.path().join("sample_embedded_pruned.bib");
 
-    let res = run_bibfile_extract_opts(
+    let res = run_extract(
         tex_path.to_str().unwrap(),
         &[],
         Some(target_bib.to_str().unwrap()),
-        true,  // prune = true
-        true,  // no_compile
-        false, // is_global
-        true,  // no_enrich
-        true,  // offline
-        true,  // no_ai
+        ExtractOptions {
+            prune: true,
+            no_compile: true,
+            is_global: false,
+            no_enrich: true,
+            offline: true,
+            no_ai: true,
+        },
     )
     .await;
 
@@ -1477,16 +1481,18 @@ async fn test_extract_embedded_fills_cited_keys_from_main_bib() {
     .unwrap();
     let target = temp_dir.path().join("paper.bib");
 
-    run_bibfile_extract_opts(
+    run_extract(
         tex.to_str().unwrap(),
         &[],
         Some(target.to_str().unwrap()),
-        false, // prune
-        true,  // no_compile
-        false, // is_global
-        true,  // no_enrich
-        true,  // offline
-        true,  // no_ai
+        ExtractOptions {
+            prune: false,
+            no_compile: true,
+            is_global: false,
+            no_enrich: true,
+            offline: true,
+            no_ai: true,
+        },
     )
     .await
     .unwrap();

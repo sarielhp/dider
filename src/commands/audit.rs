@@ -60,7 +60,6 @@ pub struct AuditArgs {
     pub json: bool,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum AuditStatus {
@@ -75,7 +74,6 @@ pub enum AuditStatus {
     Hallucination(HallucinationReason),
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, serde::Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HallucinationReason {

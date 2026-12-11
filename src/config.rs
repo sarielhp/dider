@@ -624,24 +624,9 @@ impl Config {
         }
     }
 
-    #[allow(dead_code)]
-    pub fn auto_enrich_enabled() -> bool {
-        Self::load().auto_enrich
-    }
-
-    #[allow(dead_code)]
-    pub fn mark_enriched_enabled() -> bool {
-        Self::load().mark_enriched
-    }
-
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn cache_enabled() -> bool {
         Self::load().enable_cache
-    }
-
-    #[allow(dead_code)]
-    pub fn key_pattern_resolved() -> String {
-        Self::load().key_pattern
     }
 }
 

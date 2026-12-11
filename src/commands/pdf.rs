@@ -615,7 +615,7 @@ fn write_added_versions_to_target(
     Ok(())
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn append_to_output(entry: &BibEntry, target_path: &str) -> anyhow::Result<()> {
     output_versions_to_file(&[(CandidateType::Other, entry.clone())], target_path)
 }

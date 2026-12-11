@@ -139,17 +139,17 @@ pub async fn run(action: EnrichAction) -> anyhow::Result<()> {
             force_enrich,
         } => {
             let destination = OutputMode::from_flags(dry_run, in_place, output);
-            run_metadata_pipeline(
-                &file,
+            run_metadata_pipeline(MetadataPipelineArgs {
+                file: &file,
                 destination,
-                false,
+                no_backup: false,
                 threads,
                 sources,
                 overwrite,
                 min_score,
                 tiers,
                 force_enrich,
-            )
+            })
             .await
         }
         EnrichAction::Download {
@@ -234,18 +234,31 @@ async fn handle_download(
     crate::commands::download::run(&file, &target, threads, timeout, overwrite).await
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn run_metadata_pipeline(
-    file: &str,
-    destination: OutputMode,
-    no_backup: bool,
-    threads: usize,
-    sources: Option<String>,
-    overwrite: bool,
-    min_score: f64,
-    tiers: Option<String>,
-    force_enrich: bool,
-) -> anyhow::Result<()> {
+/// Arguments of the `enrich metadata` pipeline.
+pub struct MetadataPipelineArgs<'a> {
+    pub file: &'a str,
+    pub destination: OutputMode,
+    pub no_backup: bool,
+    pub threads: usize,
+    pub sources: Option<String>,
+    pub overwrite: bool,
+    pub min_score: f64,
+    pub tiers: Option<String>,
+    pub force_enrich: bool,
+}
+
+pub async fn run_metadata_pipeline(args: MetadataPipelineArgs<'_>) -> anyhow::Result<()> {
+    let MetadataPipelineArgs {
+        file,
+        destination,
+        no_backup,
+        threads,
+        sources,
+        overwrite,
+        min_score,
+        tiers,
+        force_enrich,
+    } = args;
     let raw_path = Path::new(file);
     if !raw_path.exists() {
         eprintln!("{}", crate::ui::error(&format!("file not found: {}", file)));

@@ -15,7 +15,6 @@ pub use super::refs_sync::*;
 pub use super::refs_writer::*;
 pub use std::collections::HashSet;
 
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub enum CitationStatus {
     VerifiedCanonical {
@@ -48,7 +47,6 @@ pub enum CitationStatus {
     OfflineFallback,
 }
 
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct ResolvedCitation {
     pub index: usize,
@@ -57,21 +55,31 @@ pub struct ResolvedCitation {
     pub entry: BibEntry,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn run(
-    pdf_file: &str,
-    source: &[String],
-    output: Option<&str>,
-    main: bool,
-    audit: bool,
-    append: bool,
-    stdout: bool,
-    offline: bool,
-    no_enrich: bool,
-    no_ai: bool,
-    force_ocr: bool,
-    log: Option<&str>,
-) -> anyhow::Result<()> {
+/// Arguments of `dider bibfile refs`, borrowed from the parsed CLI action.
+#[derive(Debug, Clone, Copy)]
+pub struct RefsArgs<'a> {
+    pub pdf_file: &'a str,
+    pub source: &'a [String],
+    pub output: Option<&'a str>,
+    pub main: bool,
+    pub audit: bool,
+    pub append: bool,
+    pub stdout: bool,
+    pub offline: bool,
+    pub no_enrich: bool,
+    pub no_ai: bool,
+    pub force_ocr: bool,
+    pub log: Option<&'a str>,
+}
+
+pub async fn run(args: &RefsArgs<'_>) -> anyhow::Result<()> {
+    let RefsArgs {
+        pdf_file,
+        output,
+        offline,
+        log,
+        ..
+    } = *args;
     let start_time = std::time::Instant::now();
     // Offline must reach the transport layer: every DOI, registry and Gemini
     // request consults the global policy, so flip it for the whole run.
@@ -79,10 +87,7 @@ pub async fn run(
     if offline {
         crate::transport::set_global_offline(true);
     }
-    let res = run_pipeline(
-        pdf_file, source, output, main, audit, append, stdout, offline, no_enrich, no_ai, force_ocr,
-    )
-    .await;
+    let res = run_pipeline(args).await;
     crate::transport::set_global_offline(previous_offline);
 
     if let Some(log_file) = log {
@@ -164,20 +169,21 @@ async fn extract_and_parse_references(
     Ok(parsed_refs)
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn run_pipeline(
-    pdf_file: &str,
-    source: &[String],
-    output: Option<&str>,
-    main: bool,
-    audit: bool,
-    append: bool,
-    stdout: bool,
-    offline: bool,
-    no_enrich: bool,
-    no_ai: bool,
-    force_ocr: bool,
-) -> anyhow::Result<RefsPipelineSummary> {
+async fn run_pipeline(args: &RefsArgs<'_>) -> anyhow::Result<RefsPipelineSummary> {
+    let RefsArgs {
+        pdf_file,
+        source,
+        output,
+        main,
+        audit,
+        append,
+        stdout,
+        offline,
+        no_enrich,
+        no_ai,
+        force_ocr,
+        log: _,
+    } = *args;
     let pdf_path = Path::new(pdf_file);
     validate_refs_inputs(pdf_path, main, audit, stdout)?;
 

@@ -122,17 +122,17 @@ async fn test_metadata_dry_run_creates_no_files() {
     let content = "@article{stamped,\n  title = {Already Stamped},\n  dider_en = {2026-01-01}\n}\n";
     std::fs::write(&bib_path, content).unwrap();
 
-    run_metadata_pipeline(
-        bib_path.to_str().unwrap(),
-        OutputMode::DryRun,
-        false,
-        1,
-        Some("dblp".to_string()),
-        false,
-        0.82,
-        Some("1".to_string()),
-        false,
-    )
+    run_metadata_pipeline(MetadataPipelineArgs {
+        file: bib_path.to_str().unwrap(),
+        destination: OutputMode::DryRun,
+        no_backup: false,
+        threads: 1,
+        sources: Some("dblp".to_string()),
+        overwrite: false,
+        min_score: 0.82,
+        tiers: Some("1".to_string()),
+        force_enrich: false,
+    })
     .await
     .unwrap();
 

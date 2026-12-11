@@ -160,20 +160,20 @@ async fn test_refs_missing_file_bails() {
     let log_file = temp_dir.path().join("missing_log.jsonl");
     let log_str = log_file.to_string_lossy().to_string();
 
-    let res = run(
-        "missing_paper.pdf",
-        &[],
-        None,
-        false,
-        false,
-        false,
-        false,
-        true,
-        true,
-        true,
-        false,
-        Some(&log_str),
-    )
+    let res = run(&RefsArgs {
+        pdf_file: "missing_paper.pdf",
+        source: &[],
+        output: None,
+        main: false,
+        audit: false,
+        append: false,
+        stdout: false,
+        offline: true,
+        no_enrich: true,
+        no_ai: true,
+        force_ocr: false,
+        log: Some(&log_str),
+    })
     .await;
     assert!(res.is_err());
     assert!(
@@ -260,20 +260,20 @@ async fn test_refs_run_offline_and_audit_live_pdf() {
         let pdf_str = pdf_path.to_string_lossy().to_string();
         let out_str = out_bib.to_string_lossy().to_string();
 
-        let res = run(
-            &pdf_str,
-            &[],
-            Some(&out_str),
-            false,
-            false,
-            false,
-            false,
-            true,
-            true,
-            true,
-            false,
-            None,
-        )
+        let res = run(&RefsArgs {
+            pdf_file: &pdf_str,
+            source: &[],
+            output: Some(&out_str),
+            main: false,
+            audit: false,
+            append: false,
+            stdout: false,
+            offline: true,
+            no_enrich: true,
+            no_ai: true,
+            force_ocr: false,
+            log: None,
+        })
         .await;
         assert!(res.is_ok());
         assert!(out_bib.exists());
@@ -282,37 +282,37 @@ async fn test_refs_run_offline_and_audit_live_pdf() {
         assert_eq!(db.len(), 3);
         assert!(db.entries.iter().any(|e| e.fields.contains_key("file")));
 
-        let res_audit = run(
-            &pdf_str,
-            &[],
-            None,
-            false,
-            true,
-            false,
-            false,
-            true,
-            true,
-            true,
-            false,
-            None,
-        )
+        let res_audit = run(&RefsArgs {
+            pdf_file: &pdf_str,
+            source: &[],
+            output: None,
+            main: false,
+            audit: true,
+            append: false,
+            stdout: false,
+            offline: true,
+            no_enrich: true,
+            no_ai: true,
+            force_ocr: false,
+            log: None,
+        })
         .await;
         assert!(res_audit.is_ok());
 
-        let res_stdout = run(
-            &pdf_str,
-            &[],
-            None,
-            false,
-            false,
-            false,
-            true,
-            true,
-            true,
-            true,
-            false,
-            None,
-        )
+        let res_stdout = run(&RefsArgs {
+            pdf_file: &pdf_str,
+            source: &[],
+            output: None,
+            main: false,
+            audit: false,
+            append: false,
+            stdout: true,
+            offline: true,
+            no_enrich: true,
+            no_ai: true,
+            force_ocr: false,
+            log: None,
+        })
         .await;
         assert!(res_stdout.is_ok());
     }

@@ -336,22 +336,7 @@ pub async fn run(action: BibAction) -> anyhow::Result<()> {
             .await
         }
         BibAction::Format { action } => crate::commands::format::run(action),
-        BibAction::Extract {
-            latex_file,
-            source,
-            output,
-            prune,
-            no_compile,
-            global,
-            no_enrich,
-            offline,
-            no_ai,
-        } => {
-            handle_extract(
-                latex_file, source, output, prune, no_compile, global, no_enrich, offline, no_ai,
-            )
-            .await
-        }
+        action @ BibAction::Extract { .. } => handle_extract(action).await,
         BibAction::Lint(args) => crate::commands::lint::run(&args),
         BibAction::Fix(args) => crate::commands::fix::run(args).await,
         BibAction::Pdf {
@@ -372,53 +357,68 @@ pub async fn run(action: BibAction) -> anyhow::Result<()> {
             )
             .await
         }
-        BibAction::Refs {
-            pdf_file,
-            source,
-            output,
-            main,
-            audit,
-            append,
-            offline,
-            no_enrich,
-            no_ai,
-            force_ocr,
-            log,
-        } => {
-            // `-o -` prints to stdout instead of writing a file.
-            let stdout = output.as_deref() == Some("-");
-            let output = if stdout { None } else { output };
-            handle_refs(
-                &pdf_file, &source, output, main, audit, append, stdout, offline, no_enrich, no_ai,
-                force_ocr, log,
-            )
-            .await
-        }
+        action @ BibAction::Refs { .. } => handle_refs(action).await,
         BibAction::Verify { keys, file, note } => {
             crate::commands::verify::run(&keys, file.as_deref(), note.as_deref())
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn handle_refs(
-    pdf_file: &str,
-    source: &[String],
-    output: Option<String>,
-    main: bool,
-    audit: bool,
-    append: bool,
-    stdout: bool,
-    offline: bool,
-    no_enrich: bool,
-    no_ai: bool,
-    force_ocr: bool,
-    log: Option<String>,
-) -> anyhow::Result<()> {
-    crate::commands::refs::run(
+async fn handle_extract(action: BibAction) -> anyhow::Result<()> {
+    let BibAction::Extract {
+        latex_file,
+        source,
+        output,
+        prune,
+        no_compile,
+        global,
+        no_enrich,
+        offline,
+        no_ai,
+    } = action
+    else {
+        unreachable!("handle_extract called with a non-Extract action")
+    };
+    crate::commands::extract::run_extract(
+        &latex_file,
+        &source,
+        output.as_deref(),
+        crate::commands::extract::ExtractOptions {
+            prune,
+            no_compile,
+            is_global: global,
+            no_enrich,
+            offline,
+            no_ai,
+        },
+    )
+    .await
+}
+
+async fn handle_refs(action: BibAction) -> anyhow::Result<()> {
+    let BibAction::Refs {
         pdf_file,
         source,
-        output.as_deref(),
+        output,
+        main,
+        audit,
+        append,
+        offline,
+        no_enrich,
+        no_ai,
+        force_ocr,
+        log,
+    } = action
+    else {
+        unreachable!("handle_refs called with a non-Refs action")
+    };
+    // `-o -` prints to stdout instead of writing a file.
+    let stdout = output.as_deref() == Some("-");
+    let output = if stdout { None } else { output.as_deref() };
+    crate::commands::refs::run(&crate::commands::refs::RefsArgs {
+        pdf_file: &pdf_file,
+        source: &source,
+        output,
         main,
         audit,
         append,
@@ -427,8 +427,8 @@ async fn handle_refs(
         no_enrich,
         no_ai,
         force_ocr,
-        log.as_deref(),
-    )
+        log: log.as_deref(),
+    })
     .await
 }
 
@@ -464,32 +464,6 @@ async fn handle_merge(
         no_enrich,
         verified_only,
         allow_unverified,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn handle_extract(
-    latex_file: String,
-    source: Vec<String>,
-    output: Option<String>,
-    prune: bool,
-    no_compile: bool,
-    global: bool,
-    no_enrich: bool,
-    offline: bool,
-    no_ai: bool,
-) -> anyhow::Result<()> {
-    crate::commands::extract::run_bibfile_extract_opts(
-        &latex_file,
-        &source,
-        output.as_deref(),
-        prune,
-        no_compile,
-        global,
-        no_enrich,
-        offline,
-        no_ai,
     )
     .await
 }

@@ -473,17 +473,17 @@ impl CrossrefResolver {
     }
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn is_dblp_circuit_open() -> bool {
     crate::transport::global_registry().is_open(crate::transport::Upstream::Dblp)
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn record_dblp_success() {
     crate::transport::global_registry().record_success(crate::transport::Upstream::Dblp);
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn record_dblp_failure() {
     crate::transport::global_registry().record_failure(crate::transport::Upstream::Dblp);
 }

@@ -44,29 +44,6 @@ pub async fn run_bibfile_extract(
     run_extract(latex_file, sources, target_bib, opts).await
 }
 
-#[allow(clippy::too_many_arguments)]
-pub async fn run_bibfile_extract_opts(
-    latex_file: &str,
-    sources: &[String],
-    target_bib: Option<&str>,
-    prune: bool,
-    no_compile: bool,
-    is_global: bool,
-    no_enrich: bool,
-    offline: bool,
-    no_ai: bool,
-) -> anyhow::Result<()> {
-    let opts = ExtractOptions {
-        prune,
-        no_compile,
-        is_global,
-        no_enrich,
-        offline,
-        no_ai,
-    };
-    run_extract(latex_file, sources, target_bib, opts).await
-}
-
 pub async fn run_extract(
     latex_file: &str,
     sources: &[String],

@@ -93,7 +93,7 @@ pub fn run(action: FormatAction) -> anyhow::Result<()> {
             rewrite_keys,
             no_rewrite_keys,
             key_style,
-        } => handle_format_file(
+        } => handle_format_file(FormatFileArgs {
             file,
             dry_run,
             in_place,
@@ -102,7 +102,7 @@ pub fn run(action: FormatAction) -> anyhow::Result<()> {
             rewrite_keys,
             no_rewrite_keys,
             key_style,
-        ),
+        }),
         FormatAction::Keys {
             file,
             in_place,
@@ -111,8 +111,8 @@ pub fn run(action: FormatAction) -> anyhow::Result<()> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn handle_format_file(
+/// Arguments of `bibfile format file`, mirroring [`FormatAction::File`].
+struct FormatFileArgs {
     file: String,
     dry_run: bool,
     in_place: bool,
@@ -121,7 +121,19 @@ fn handle_format_file(
     rewrite_keys: bool,
     no_rewrite_keys: bool,
     key_style: Option<String>,
-) -> anyhow::Result<()> {
+}
+
+fn handle_format_file(args: FormatFileArgs) -> anyhow::Result<()> {
+    let FormatFileArgs {
+        file,
+        dry_run,
+        in_place,
+        output,
+        no_backup,
+        rewrite_keys,
+        no_rewrite_keys,
+        key_style,
+    } = args;
     let rewrite_opt = if rewrite_keys {
         Some(true)
     } else if no_rewrite_keys {
@@ -155,7 +167,7 @@ fn handle_format_keys(
     crate::commands::format_keys::run(&file, in_place, key_style)
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn run_format_file(
     file_path: &str,
     in_place: bool,
@@ -342,16 +354,16 @@ mod tests {
         let initial_content = "@article{oldkey,\n  title = {Unformatted},\n  year = {1984}\n}\n";
         std::fs::write(&bib_path, initial_content).unwrap();
 
-        let res = handle_format_file(
-            bib_path.to_str().unwrap().to_string(),
-            false,
-            false,
-            None,
-            false,
-            false,
-            false,
-            None,
-        );
+        let res = handle_format_file(FormatFileArgs {
+            file: bib_path.to_str().unwrap().to_string(),
+            dry_run: false,
+            in_place: false,
+            output: None,
+            no_backup: false,
+            rewrite_keys: false,
+            no_rewrite_keys: false,
+            key_style: None,
+        });
         assert!(res.is_ok());
 
         let content_after = std::fs::read_to_string(&bib_path).unwrap();
@@ -363,16 +375,16 @@ mod tests {
 
     /// `bibfile format file <src> -o <out> [--no-backup] --no-rewrite-keys`.
     fn format_to_output(src: &Path, out: &Path, no_backup: bool) {
-        handle_format_file(
-            src.to_str().unwrap().to_string(),
-            false,
-            false,
-            Some(out.to_str().unwrap().to_string()),
+        handle_format_file(FormatFileArgs {
+            file: src.to_str().unwrap().to_string(),
+            dry_run: false,
+            in_place: false,
+            output: Some(out.to_str().unwrap().to_string()),
             no_backup,
-            false,
-            true,
-            None,
-        )
+            rewrite_keys: false,
+            no_rewrite_keys: true,
+            key_style: None,
+        })
         .unwrap();
     }
 
