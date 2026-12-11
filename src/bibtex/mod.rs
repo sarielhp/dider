@@ -4,6 +4,7 @@
 pub mod cleanup;
 pub mod dedup;
 pub mod formatter;
+pub mod interchange;
 pub mod key_generator;
 pub mod latex_bib_extractor;
 pub mod latex_parser;

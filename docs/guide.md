@@ -15,6 +15,7 @@ A comprehensive, task-oriented guide with real-world examples for managing BibTe
 3. [Managing Bibliographies & Adding Papers](#3-managing-bibliographies--adding-papers)
    - [Importing by DOI, arXiv ID, or URL](#importing-by-doi-arxiv-id-or-url)
    - [Importing Keys from Master Bibliography (with Macro Resolution)](#importing-keys-from-master-bibliography-with-macro-resolution)
+   - [Importing & Exporting RIS and CSL-JSON](#importing--exporting-ris-and-csl-json)
    - [Healing Undefined Macros & Normalizing Syntax (`fix`)](#healing-undefined-macros--normalizing-syntax-fix)
    - [Manual Citation Verification (`verify`)](#manual-citation-verification-verify)
    - [Merging Bibliographies with Deduplication & Hallucination Protection](#merging-bibliographies-with-deduplication--hallucination-protection)
@@ -202,6 +203,43 @@ dider bibfile add key knuth1984 -f paper.bib --no-enrich
 - **Zero Missing Macros**: Automatically scans imported entries for unquoted venue macros (e.g. `IPL`, `SICOMP`, `CACM`), finds their definitions in `shortcuts.bib`, and prepends `@string` definitions to the top of `paper.bib`.
 - **Transitive Dependencies**: Recursively resolves and imports `crossref` parent entries if missing in the target file.
 - **Idempotent**: Safe to run repeatedly; duplicate entries are cleanly reported and skipped.
+
+### Importing & Exporting RIS and CSL-JSON
+Publishers (ACM, Springer, ScienceDirect, IEEE), Zotero, Mendeley, EndNote, and Crossref all export citations as RIS (`.ris`) or CSL-JSON (`.json`). `dider bibfile import` converts every record to a BibTeX entry and appends it exactly the way `dider bibfile add` does:
+
+```bash
+# Import an RIS file into your configured main bibliography:
+dider bibfile import citations.ris
+
+# Import a Zotero or Crossref CSL-JSON file into a project bibliography:
+dider bibfile import library.json -f paper.bib
+
+# Skip network auto-enrichment of the imported entries:
+dider bibfile import citations.ris -f paper.bib --no-enrich
+
+# Preview the converted entries on stdout without any configuration:
+dider --nocfg bibfile import citations.ris
+```
+
+- **Format detection**: The format is recognized from the content (`TY  - ` lines or a JSON array/object), not the file extension.
+- **Clean BibTeX**: Keys follow `SPECS.md`; accents and symbols become LaTeX (`Erdős` -> `Erd{\H{o}}s`), `&`, `%`, `#`, `_` are escaped, months become `jan`..`dec`, page ranges use `--`, hyphenated surnames are written `Har{-}Peled`, and corporate authors stay braced (`{World Health Organization}`). Journal and booktitle names matching `shortcuts.bib` are written as their `@string` macros.
+- **Safe appending**: The target's existing text, `@string` definitions, `@preamble`, and comments are left byte-for-byte untouched; new entries are appended. A record whose DOI or title is already present (in the target or earlier in the same file) is reported and skipped; a *different* work whose generated key is taken receives a collision suffix (`hk-sckmk-05a`).
+- **Publisher quirks**: BOM and CRLF line ends, wrapped `AB` lines, missing final `ER`, `T1`/`A1`/`Y1` synonyms, `2019/05/12/` dates, DOIs given as `https://doi.org/...` links, journal in `JO` (ScienceDirect) or `T2` (Zotero), and CSL numbers given as strings or numbers are all accepted. In RIS, a name without a comma is one indivisible name, as Zotero reads it.
+
+`dider bibfile export` goes the other way. The `.bib` file is only read; output goes to stdout or `-o`:
+
+```bash
+# CSL-JSON for pandoc --citeproc or Zotero:
+dider bibfile export paper.bib --format csl-json -o paper.json
+
+# RIS for EndNote, Mendeley, or Zotero:
+dider bibfile export paper.bib --format ris -o paper.ris
+```
+
+- **Macros expanded**: `journal = DCG` and concatenations such as `LNCS # " 1234"` are written as their values, using the file's own `@string` definitions first, then `shortcuts.bib`, then the month names. Undefined macros are exported by name with a warning.
+- **Unicode text**: LaTeX accents, dashes, quotes, escapes, and simple math (`$\alpha$`) become Unicode; formatting commands (`\emph`) are dropped. Case-protected title text (`{NP}`) is kept in CSL-JSON as `<span class="nocase">NP</span>`, so importing the file again restores the braces.
+- **Names and types**: Author and editor lists are split into family and given names (particles such as `van der` become CSL `non-dropping-particle`). Entry types map to their RIS/CSL equivalents (`article` <-> `JOUR`/`article-journal`, `inproceedings` <-> `CPAPER`/`paper-conference`, `incollection` <-> `CHAP`/`chapter`, theses, reports, books). CSL has no proceedings type, so `@proceedings` volumes are exported as books.
+- **Crossref inheritance**: An entry with `crossref` inherits missing fields (booktitle, year, publisher, editors) from its parent.
 
 ### Cleaning Up, Healing Macros & Normalizing Syntax (`fix`)
 When compiling with `biber` or `bibtex`, undefined venue macros generate warnings (e.g., `warning: undefined macro "IPL"`). `dider bibfile fix` inspects your `.bib` file, discovers referenced but undeclared macros, and imports their definitions from your configured `shortcuts.bib` or `main_bib`:
@@ -617,6 +655,8 @@ dider latex -E
 
 # Subcommand-targeted examples:
 dider bibfile add -E
+dider bibfile import -E
+dider bibfile export -E
 dider bibfile format keys -E
 dider enrich download -E
 dider latex check -E

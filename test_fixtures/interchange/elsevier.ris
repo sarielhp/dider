@@ -1,0 +1,28 @@
+TY  - JOUR
+T1  - On coresets for k-means and k-median clustering
+JO  - Computational Geometry
+VL  - 47
+IS  - 2, Part A
+SP  - 123
+EP  - 145
+PY  - 2014
+DA  - 2014/02/01/
+T2  - Special Issue on Approximation
+SN  - 0925-7721
+DO  - https://doi.org/10.1016/j.comgeo.2013.05.001
+UR  - https://www.sciencedirect.com/science/article/pii/S0925772113000771
+AU  - van der Berg, Jan
+AU  - Müller, Hans-Peter
+KW  - Clustering; Coresets
+AB  - We study coresets for clustering problems
+in high dimensions.
+ER  -
+
+TY  - JOUR
+T1  - A record whose ER line is missing
+JO  - Information Processing Letters
+VL  - 112
+SP  - 105861
+PY  - 2012
+UR  - https://doi.org/10.1016/j.ipl.2012.01.001
+AU  - Smith, John A., Jr.

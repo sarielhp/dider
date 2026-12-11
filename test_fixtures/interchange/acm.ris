@@ -1,0 +1,36 @@
+TY  - CONF
+TI  - Smaller Coresets for k-Median and k-Means Clustering
+AU  - Har-Peled, Sariel
+AU  - Kushal, Akash
+T3  - SCG '05
+AB  - In this paper, we show that there exists a (k, ε)-coreset for k-median and k-means clustering of n points in ℝ^d, which is of size independent of n.
+UR  - https://doi.org/10.1145/1064092.1064114
+DO  - 10.1145/1064092.1064114
+SP  - 126
+EP  - 134
+SN  - 1581139918
+PY  - 2005
+DA  - 2005/06/06
+PB  - Association for Computing Machinery
+CY  - New York, NY, USA
+T2  - Proceedings of the Twenty-First Annual Symposium on Computational Geometry
+KW  - coresets
+KW  - clustering
+ER  -
+
+TY  - JOUR
+TI  - Attention Is All You Need & More: 50% Faster
+AU  - Doe, Jane
+AU  - Roe, Richard
+JO  - Commun. ACM
+VL  - 63
+IS  - 6
+SP  - 84
+EP  - 90
+PY  - 2020
+DA  - 2020/05/21
+PB  - Association for Computing Machinery
+SN  - 0001-0782
+UR  - https://doi.org/10.1145/3386247
+DO  - 10.1145/3386247
+ER  -

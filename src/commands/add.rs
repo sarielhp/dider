@@ -298,36 +298,52 @@ pub async fn add_keys_from_main_bib(
     Ok(())
 }
 
-fn append_entry_to_target(entry: &BibEntry, target_file: Option<&str>) -> anyhow::Result<()> {
-    let target_bib_path = match target_file {
+/// The bibliography new entries are appended to: `-f <file>`, else the
+/// configured `main_bib`; empty when neither is set (entries go to stdout).
+pub(crate) fn append_target(target_file: Option<&str>) -> String {
+    match target_file {
         Some(f) => f.to_string(),
         None => Config::get("main_bib").unwrap_or_default(),
-    };
-    let formatted = formatter::format_entry(entry);
+    }
+}
 
-    if target_bib_path.is_empty() {
-        if !Config::exists() {
-            eprintln!(
-                "{}",
-                crate::ui::hint("Configuration file does not exist. Run \"dider config init\".")
-            );
-        }
+/// Explains on stderr why entries are printed instead of written.
+pub(crate) fn warn_stdout_fallback() {
+    if !Config::exists() {
         eprintln!(
             "{}",
-            crate::ui::warning("main_bib not configured. Outputting to stdout.")
+            crate::ui::hint("Configuration file does not exist. Run \"dider config init\".")
         );
-        formatter::print_bibtex(&formatted);
-        return Ok(());
     }
+    eprintln!(
+        "{}",
+        crate::ui::warning("main_bib not configured. Outputting to stdout.")
+    );
+}
 
-    let raw_target = Path::new(&target_bib_path);
+/// Creates the target's directory and resolves symlinks to the real file.
+pub(crate) fn prepare_append_target(target_bib_path: &str) -> anyhow::Result<PathBuf> {
+    let raw_target = Path::new(target_bib_path);
     if let Some(parent) = raw_target.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent)?;
     }
-    let target = crate::fs_utils::resolved_write_target(raw_target)
-        .unwrap_or_else(|_| raw_target.to_path_buf());
+    Ok(crate::fs_utils::resolved_write_target(raw_target)
+        .unwrap_or_else(|_| raw_target.to_path_buf()))
+}
+
+fn append_entry_to_target(entry: &BibEntry, target_file: Option<&str>) -> anyhow::Result<()> {
+    let target_bib_path = append_target(target_file);
+    let formatted = formatter::format_entry(entry);
+
+    if target_bib_path.is_empty() {
+        warn_stdout_fallback();
+        formatter::print_bibtex(&formatted);
+        return Ok(());
+    }
+
+    let target = prepare_append_target(&target_bib_path)?;
     let _lock = crate::fs_utils::lock_file_exclusive(&target)?;
     let display_path = crate::fs_utils::format_display_path(&target_bib_path);
     if let Some(dup_key) = check_existing_duplicate(entry, &target)? {

@@ -1,0 +1,34 @@
+TY  - CHAP
+AU  - Agarwal, Pankaj K.
+AU  - Har-Peled, Sariel
+AU  - Varadarajan, Kasturi R.
+ED  - Brodal, Gerth Stølting
+ED  - Leonardi, Stefano
+PY  - 2005
+DA  - 2005//
+TI  - Geometric Approximation via Coresets
+BT  - Algorithms – ESA 2005
+T3  - Lecture Notes in Computer Science
+SP  - 1
+EP  - 12
+PB  - Springer Berlin Heidelberg
+CY  - Berlin, Heidelberg
+SN  - 978-3-540-31951-1
+ID  - Agarwal2005
+DO  - 10.1007/11561071_1
+UR  - https://doi.org/10.1007/11561071_1
+AB  - The paper surveys coresets
+  and their applications to clustering.
+ER  -
+
+TY  - JOUR
+AU  - Erdős, Paul
+AU  - Rényi, Alfréd
+PY  - 1960
+DA  - 1960/01/01
+TI  - On the evolution of random graphs
+JO  - Publ. Math. Inst. Hung. Acad. Sci.
+SP  - 17-61
+VL  - 5
+ID  - Erdős1960
+ER  -

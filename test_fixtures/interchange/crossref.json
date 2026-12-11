@@ -1,0 +1,42 @@
+[
+  {
+    "id": "http://dx.doi.org/10.1007/s00454-004-1101-z",
+    "type": "article-journal",
+    "title": "On <i>k</i>-Sets and <span class=\"nocase\">NP</span>-Hardness in the Plane",
+    "container-title": ["Discrete &amp; Computational Geometry"],
+    "author": [
+      {"family": "Har-Peled", "given": "Sariel"},
+      {"family": "Gödel", "given": "Kurt"},
+      {"family": "Berg", "given": "Mark", "non-dropping-particle": "de"}
+    ],
+    "volume": 33,
+    "issue": "2",
+    "page": "249–274",
+    "DOI": "10.1007/s00454-004-1101-z",
+    "URL": "https://doi.org/10.1007/s00454-004-1101-z",
+    "ISSN": ["0179-5376", "1432-0444"],
+    "publisher": "Springer Science and Business Media LLC",
+    "issued": {"date-parts": [[2004, 11, 3]]}
+  },
+  {
+    "id": "item2",
+    "type": "paper-conference",
+    "title": "Approximating the Diameter of a Point Set",
+    "container-title": "Proceedings of the 12th Annual ACM-SIAM Symposium on Discrete Algorithms",
+    "author": [{"literal": "World Health Organization"}],
+    "editor": [{"family": "Kosaraju", "given": "S. Rao"}],
+    "page": "1-10",
+    "publisher": "SIAM",
+    "publisher-place": "Philadelphia",
+    "issued": {"date-parts": [["2001", "1"]]}
+  },
+  {
+    "id": "item3",
+    "type": "thesis",
+    "genre": "Master's thesis",
+    "title": "Fast Fourier Methods",
+    "author": [{"family": "Smith", "given": "Ann"}],
+    "publisher": "Tel Aviv University",
+    "issued": {"raw": "1999-08"}
+  }
+]

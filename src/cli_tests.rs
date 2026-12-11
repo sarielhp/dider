@@ -406,6 +406,8 @@ const ALL_EXAMPLE_SUBCOMMANDS: &[&[&str]] = &[
     &["config", "cache", "clean"],
     &["config"],
     &["bibfile", "add"],
+    &["bibfile", "import"],
+    &["bibfile", "export"],
     &["bibfile", "find"],
     &["bibfile", "stats"],
     &["bibfile", "merge"],

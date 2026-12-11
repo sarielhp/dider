@@ -19,6 +19,7 @@
   - **Tier 3 (AI Reasoning)**: Uses Google Gemini Flash to resolve informal working titles and disambiguate variants, with 100% ground-truth verification through `doi.org`.
 - **LaTeX Integration (`dider latex`)**: Extracts minimal `.bib` files for manuscripts, checks citation health, and updates `\cite` references following key renames.
 - **Bibliography Management (`dider bibfile` / `dider bibfile`)**: Imports papers by DOI/arXiv or keys from `main_bib`, searches entries, computes coverage stats, and merges files safely.
+- **RIS & CSL-JSON Interchange (`dider bibfile import` / `dider bibfile export`)**: Imports publisher, Zotero, and Crossref exports as clean BibTeX (SPECS.md keys, LaTeX-safe text, venue macros, duplicates skipped) and exports any bibliography as RIS or CSL-JSON with `@string` macros expanded and LaTeX converted to Unicode.
 - **Automatic Macro Healing & Syntax Normalization (`dider bibfile fix`)**: Automatically detects undefined venue macros, resolves them from `shortcuts.bib` or `main_bib`, and prepends missing `@string` definitions, eliminating Biber `undefined macro` warnings.
 - **Manual Citation Attestation (`dider bibfile verify`)**: Marks un-indexable scholarship (personal communications, archival notes) as `dider_audit = {MANUAL}`, recognized and preserved by audit pipelines.
 - **Safe Merging Against AI Hallucinations (`dider bibfile merge`)**: Automatically skips explicitly unverified entries and hallucinations by default, with an optional `--verified-only` gate.
@@ -62,7 +63,7 @@ The original Ruby gem implementation is preserved under [`ruby/`](ruby/). See [`
 | Command Group | Subcommands | Description |
 | :--- | :--- | :--- |
 | **`dider config`** | `init`, `show`, `set <key> <value>`, `guide-gemini`, `dblp`, `cache` | Configuration and user preferences |
-| **`dider bibfile`** | `add`, `find`, `stats`, `merge`, `format`, `extract`, `lint`, `fix`, `verify`, `pdf`, `refs` | Bibliography, entry management, formatting, linting, macro healing, and verification |
+| **`dider bibfile`** | `add`, `import`, `export`, `find`, `stats`, `merge`, `format`, `extract`, `lint`, `fix`, `verify`, `pdf`, `refs` | Bibliography, entry management, formatting, linting, macro healing, and verification |
 | **`dider audit`** | *(file path)* | Comprehensive registry integrity check and AI hallucination triage |
 | **`dider bibfile format`** | `file`, `keys` | Formatting indentation, alignment, and key standardization |
 | **`dider enrich`** | `metadata`, `download`, `versions` | 3-tier progressive enrichment, PDF downloading, and companion versions |
@@ -114,6 +115,13 @@ dider bibfile add 2106.09685
 
 # Import keys from master bibliography into a target file (pulls missing venue macros):
 dider bibfile add key apt-ltat-79 ss-fmctp-77 -f project.bib
+
+# Import RIS or CSL-JSON exported by a publisher, Zotero, or Crossref:
+dider bibfile import citations.ris -f project.bib
+
+# Export a bibliography as CSL-JSON (pandoc, Zotero) or RIS (EndNote, Mendeley):
+dider bibfile export project.bib --format csl-json -o project.json
+dider bibfile export project.bib --format ris -o project.ris
 ```
 
 ### 3. Heal Macros, Verify Citations & Safe Merge
