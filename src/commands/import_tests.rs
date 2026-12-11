@@ -42,6 +42,103 @@ fn rejects_unknown_and_empty_inputs() {
 }
 
 #[test]
+fn rejects_missing_empty_and_bom_only_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let err = read_entries(&dir.path().join("nope.ris"))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("failed to read"), "{err}");
+    for (name, content) in [("blank.ris", ""), ("bom.ris", "\u{feff}  \n")] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, content).unwrap();
+        let err = read_entries(&path).unwrap_err().to_string();
+        assert!(err.contains("neither RIS"), "{name}: {err}");
+    }
+}
+
+#[test]
+fn imports_a_bom_single_csl_object_and_nested_braces() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("one.json");
+    std::fs::write(
+        &path,
+        "\u{feff}{\"type\": \"article-journal\", \"title\": \"A {B {C} D} Study\", \
+         \"container-title\": \"J\", \"issued\": {\"date-parts\": [[2020]]}}",
+    )
+    .unwrap();
+    let entries = read_entries(&path).unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].fields["title"], "A {B {C} D} Study");
+    assert_eq!(entries[0].fields["journal"], "J");
+}
+
+#[test]
+fn imports_very_long_title_lines() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("long.ris");
+    let title = "a".repeat(20_000);
+    std::fs::write(
+        &path,
+        format!("TY  - JOUR\nTI  - {title}\nAU  - Doe, Jane\nPY  - 2020\nER  -\n"),
+    )
+    .unwrap();
+    let entries = read_entries(&path).unwrap();
+    assert_eq!(entries[0].fields["title"].len(), 20_000);
+}
+
+#[test]
+fn key_collision_is_case_insensitive() {
+    let existing = crate::parser::parse_bib(
+        "@inproceedings{HK-SCKMK-05, title = {Something Else Entirely}, year = 2005}\n",
+    )
+    .unwrap();
+    let mut entries = read_entries(&fixture("acm.ris")).unwrap();
+    entries.truncate(1);
+    let plan = plan(entries, &existing, &ShortcutRegistry::default());
+    assert_eq!(plan.added, ["hk-sckmk-05a"]);
+    assert_eq!(
+        plan.renamed,
+        [("hk-sckmk-05".to_string(), "hk-sckmk-05a".to_string())]
+    );
+}
+
+#[test]
+#[ignore = "design question: a CSL item with no fields ([{}]) imports as a field-less misc entry with a generated key; should it be rejected instead?"]
+fn empty_csl_item_is_rejected() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("empty.json");
+    std::fs::write(&path, "[{}]").unwrap();
+    assert!(read_entries(&path).is_err());
+}
+
+#[tokio::test]
+async fn import_through_a_symlinked_target_appends_to_the_real_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let _mutex = crate::config::TEST_ENV_MUTEX.lock().await;
+    let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", dir.path());
+    let real = dir.path().join("real.bib");
+    std::fs::write(&real, "@article{x, title = {T}, year = 1999}\n").unwrap();
+    let link = dir.path().join("link.bib");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let springer = fixture("springer.ris");
+    run(
+        springer.to_str().unwrap(),
+        Some(link.to_str().unwrap()),
+        true,
+    )
+    .await
+    .unwrap();
+    let db = crate::parser::load_bib_file(&real).unwrap();
+    assert_eq!(db.len(), 3);
+    assert!(
+        std::fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+}
+
+#[test]
 fn plan_skips_duplicates_and_suffixes_key_collisions() {
     let existing = crate::parser::parse_bib(
         "@article{hk-sckmk-05, title = {Something Else Entirely}, year = 2005}\n\

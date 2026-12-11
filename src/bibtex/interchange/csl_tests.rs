@@ -115,3 +115,56 @@ fn writes_particles_issue_and_report_numbers() {
     assert!(text.contains("\"number\": \"TR-7\""));
     assert!(text.contains("\"literal\": \"in press\""));
 }
+
+#[test]
+fn non_dropping_particle_precedes_dropping_particle() {
+    let works = parse(
+        r#"[{"type": "book", "author": [{"family": "Berg", "given": "Jan",
+            "non-dropping-particle": "van", "dropping-particle": "der"}]}]"#,
+    )
+    .unwrap();
+    assert_eq!(works[0].authors[0].family, "van der Berg");
+    let back = parse(&write(&works).unwrap()).unwrap();
+    assert_eq!(back, works);
+}
+
+#[test]
+fn type_names_are_case_insensitive() {
+    let works = parse(
+        r#"[{"type": "Book"}, {"type": "ARTICLE-JOURNAL"},
+            {"type": "Thesis", "genre": "Master's thesis"}]"#,
+    )
+    .unwrap();
+    let kinds: Vec<Kind> = works.iter().map(|w| w.kind).collect();
+    assert_eq!(kinds, [Kind::Book, Kind::Article, Kind::MastersThesis]);
+}
+
+#[test]
+fn decodes_named_and_numeric_entities_once() {
+    let works = parse(
+        r#"[{"type": "book", "title": "A&nbsp;B &#8211; C &#x2014; D &amp;nbsp; E &lt;tag&gt;"}]"#,
+    )
+    .unwrap();
+    assert_eq!(
+        works[0].get(TITLE),
+        Some("A B \u{2013} C \u{2014} D &nbsp; E <tag>")
+    );
+}
+
+#[test]
+fn month_names_in_date_parts_and_seasons_have_no_day() {
+    let works = parse(
+        r#"[{"type": "book", "issued": {"date-parts": [["2019", "May", "12"]]}},
+            {"type": "book", "issued": {"date-parts": [["2019", "Spring", "05"]]}}]"#,
+    )
+    .unwrap();
+    assert_eq!(
+        (works[0].get(YEAR), works[0].get(MONTH), works[0].get(DAY)),
+        (Some("2019"), Some("5"), Some("12"))
+    );
+    // A season is not a month: the trailing "05" is not a day.
+    assert_eq!(
+        (works[1].get(YEAR), works[1].get(MONTH), works[1].get(DAY)),
+        (Some("2019"), None, None)
+    );
+}

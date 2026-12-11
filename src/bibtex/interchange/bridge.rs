@@ -78,16 +78,25 @@ impl<'a> ExportContext<'a> {
     }
 
     fn inherited(&self, entry: &BibEntry, name: &str) -> Option<String> {
-        if NOT_INHERITED.contains(&name) {
+        self.inherited_at(entry, name, 0)
+    }
+
+    /// Crossref inheritance through the parent chain (a chapter may cite a
+    /// book that itself cites a multivolume set); the depth cap keeps a
+    /// crossref cycle from recursing forever.
+    fn inherited_at(&self, entry: &BibEntry, name: &str, depth: usize) -> Option<String> {
+        if depth >= 8 || NOT_INHERITED.contains(&name) {
             return None;
         }
         let parent = self.db.get(entry.fields.get("crossref")?.trim())?;
         if name == "booktitle" {
             return self
                 .own_value(parent, "booktitle")
-                .or_else(|| self.own_value(parent, "title"));
+                .or_else(|| self.own_value(parent, "title"))
+                .or_else(|| self.inherited_at(parent, name, depth + 1));
         }
         self.own_value(parent, name)
+            .or_else(|| self.inherited_at(parent, name, depth + 1))
     }
 
     /// Expands a raw value such as `LNCS # " 1234"` or `{Proc. } # SODA`.
@@ -232,10 +241,42 @@ pub fn entry_to_work(entry: &BibEntry, ctx: &ExportContext) -> Work {
         work.set(DOI, &crate::matcher::Matcher::clean_doi(&doi), true);
     }
     if let Some(url) = ctx.value(entry, "url").or_else(|| arxiv_url(entry, ctx)) {
-        work.set(URL, &url, true);
+        work.set(URL, &plain_url(&url), true);
     }
     set_date(&mut work, entry, ctx);
     work
+}
+
+/// A `url` value as plain text: a whole-value `\url{...}` wrapper is
+/// unwrapped and LaTeX escapes of reserved characters (`\_`, `\%`, ...)
+/// become the characters themselves. Everything else (including `~` and
+/// `--` in a path) is left alone, unlike [`to_unicode`].
+fn plain_url(value: &str) -> String {
+    let v = value.trim();
+    let v = if let Some(rest) = v.strip_prefix("\\url{")
+        && one_group(&format!("{{{rest}"))
+    {
+        &v[5..v.len() - 1]
+    } else {
+        v
+    };
+    let mut out = String::with_capacity(v.len());
+    let mut chars = v.chars();
+    while let Some(c) = chars.next() {
+        if c == '\\' {
+            match chars.next() {
+                Some(next @ ('_' | '%' | '&' | '#' | '$' | '{' | '}')) => out.push(next),
+                Some(next) => {
+                    out.push('\\');
+                    out.push(next);
+                }
+                None => out.push('\\'),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 /// The abstract page of an arXiv `eprint`, which neither RIS nor CSL-JSON

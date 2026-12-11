@@ -40,7 +40,7 @@ impl Person {
     /// `Family, Suffix, Given`, with Unicode converted to LaTeX.
     pub fn bibtex_name(&self) -> String {
         let family = to_latex(&self.family);
-        if self.literal && family.contains(char::is_whitespace) {
+        if self.literal && !family.is_empty() {
             return format!("{{{family}}}");
         }
         let given = to_latex(&self.given);
@@ -250,5 +250,16 @@ mod tests {
             "Erd{\\H{o}}s, Paul and {World Health Organization} and Har{-}Peled, Sariel \
              and Knuth, Jr., Donald E."
         );
+    }
+
+    #[test]
+    fn single_word_and_comma_literals_stay_braced() {
+        assert_eq!(Person::literal("NASA").bibtex_name(), "{NASA}");
+        assert_eq!(Person::literal("Smith,Inc.").bibtex_name(), "{Smith,Inc.}");
+        // Braced, the literal survives a BibTeX reparse as a literal.
+        let people = vec![Person::literal("NASA"), parse_ris_name("Doe, Jane")];
+        let listed = bibtex_name_list(&people);
+        assert_eq!(listed, "{NASA} and Doe, Jane");
+        assert_eq!(parse_bibtex_names(&listed)[0], Person::literal("NASA"));
     }
 }

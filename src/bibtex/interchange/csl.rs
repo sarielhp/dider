@@ -17,6 +17,8 @@ static NOCASE_RE: LazyLock<regex::Regex> = LazyLock::new(|| {
 });
 static TAG_RE: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"</?[A-Za-z][^<>]*>").expect("valid regex"));
+static NUMERIC_ENTITY_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"&#(x[0-9A-Fa-f]+|\d+);").expect("valid regex"));
 
 /// Reads CSL-JSON: an array of items or one item.
 pub fn parse(content: &str) -> anyhow::Result<Vec<Work>> {
@@ -41,7 +43,7 @@ pub fn parse(content: &str) -> anyhow::Result<Vec<Work>> {
 /// The kind of a CSL type; Crossref's own work types (`journal-article`,
 /// `proceedings-article`, ...) are accepted too.
 fn kind_of(csl_type: &str, genre: &str) -> Kind {
-    match csl_type {
+    match csl_type.to_ascii_lowercase().as_str() {
         "article-journal" | "article-magazine" | "article-newspaper" | "review" | "review-book"
         | "journal-article" => Kind::Article,
         "paper-conference" | "proceedings-article" => Kind::InProceedings,
@@ -86,12 +88,26 @@ fn text(item: &Map<String, Value>, key: &str) -> Option<String> {
 fn rich_text(value: &str) -> String {
     let protected = NOCASE_RE.replace_all(value, "{$1}");
     let plain = TAG_RE.replace_all(&protected, "");
-    plain
+    let decoded = NUMERIC_ENTITY_RE.replace_all(&plain, |caps: &regex::Captures<'_>| {
+        let digits = &caps[1];
+        let code = if let Some(hex) = digits.strip_prefix('x') {
+            u32::from_str_radix(hex, 16).ok()
+        } else {
+            digits.parse::<u32>().ok()
+        };
+        code.and_then(char::from_u32)
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| caps[0].to_string())
+    });
+    decoded
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
-        .replace("&#39;", "'")
         .replace("&apos;", "'")
+        .replace("&nbsp;", " ")
+        .replace("&ndash;", "\u{2013}")
+        .replace("&mdash;", "\u{2014}")
+        .replace("&hellip;", "\u{2026}")
         .replace("&amp;", "&")
 }
 
@@ -159,8 +175,8 @@ fn person(name: &Map<String, Value>) -> Person {
         return Person::literal(&get("literal"));
     }
     let family = [
-        get("dropping-particle"),
         get("non-dropping-particle"),
+        get("dropping-particle"),
         get("family"),
     ]
     .iter()
@@ -212,9 +228,9 @@ fn set_issued(work: &mut Work, issued: Option<&Value>) {
     }
     if let Some(m) = month {
         work.set(MONTH, &m.to_string(), false);
-    }
-    if let Some(d) = day {
-        work.set(DAY, &d.to_string(), false);
+        if let Some(d) = day {
+            work.set(DAY, &d.to_string(), false);
+        }
     }
 }
 

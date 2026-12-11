@@ -161,17 +161,14 @@ impl Format {
 /// numbers in range are skipped.
 pub fn parse_date(value: &str) -> (Option<String>, Option<u8>, Option<u8>) {
     let mut parts = value
-        .split(['/', '-', ' ', '.'])
+        .split(['/', '-', ' ', '.', 'T'])
         .map(str::trim)
         .filter(|p| !p.is_empty());
     let year = parts
         .next()
         .filter(|y| y.len() == 4 && y.chars().all(|c| c.is_ascii_digit()))
         .map(str::to_string);
-    let month = parts
-        .next()
-        .and_then(|m| m.parse::<u8>().ok())
-        .filter(|m| (1..=12).contains(m));
+    let month = parts.next().and_then(month_number);
     let day = parts
         .next()
         .and_then(|d| d.parse::<u8>().ok())
@@ -183,17 +180,39 @@ const MONTHS: [&str; 12] = [
     "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
 ];
 
-/// Month number of `3`, `03`, `mar`, `March` or `Mar.`.
+/// Month number of `3`, `03`, `mar`, `March`, `Mar.` or `Sept.`.
 pub fn month_number(value: &str) -> Option<u8> {
     let v = value.trim().trim_end_matches('.').to_ascii_lowercase();
     if let Ok(n) = v.parse::<u8>() {
         return (1..=12).contains(&n).then_some(n);
     }
-    let prefix = v.get(..3)?;
+    const FULL_MONTHS: [&str; 12] = [
+        "january",
+        "february",
+        "march",
+        "april",
+        "may",
+        "june",
+        "july",
+        "august",
+        "september",
+        "october",
+        "november",
+        "december",
+    ];
+    if v == "sept" {
+        return Some(9);
+    }
     MONTHS
         .iter()
-        .position(|m| *m == prefix)
+        .position(|m| *m == v)
         .map(|i| i as u8 + 1)
+        .or_else(|| {
+            FULL_MONTHS
+                .iter()
+                .position(|m| *m == v)
+                .map(|i| i as u8 + 1)
+        })
 }
 
 /// BibTeX month macro (`jan`..`dec`) of a month number.
@@ -202,7 +221,15 @@ pub fn month_macro(month: u8) -> Option<&'static str> {
 }
 
 /// Page range with BibTeX's double hyphen: `12-34`, `12–34` -> `12--34`.
+/// Comma-separated ranges (`1-10, 20-30`) are normalized segment by segment.
 pub fn normalize_pages(value: &str) -> String {
+    if value.contains(',') {
+        return value
+            .split(',')
+            .map(normalize_pages)
+            .collect::<Vec<_>>()
+            .join(", ");
+    }
     let parts: Vec<&str> = value
         .split(['-', '\u{2013}', '\u{2014}', '\u{2212}'])
         .map(str::trim)
@@ -248,12 +275,23 @@ mod tests {
         );
         assert_eq!(parse_date("2019///"), (Some("2019".into()), None, None));
         assert_eq!(parse_date("2020-13"), (Some("2020".into()), None, None));
+        assert_eq!(
+            parse_date("2019/May/12"),
+            (Some("2019".into()), Some(5), Some(12))
+        );
+        assert_eq!(
+            parse_date("2019-05-12T10:30:00"),
+            (Some("2019".into()), Some(5), Some(12))
+        );
         assert_eq!(month_number("Sept."), Some(9));
+        assert_eq!(month_number("September"), Some(9));
+        assert_eq!(month_number("Marching"), None);
         assert_eq!(month_number("07"), Some(7));
         assert_eq!(month_number("13"), None);
         assert_eq!(month_macro(12), Some("dec"));
         assert_eq!(month_macro(0), None);
         assert_eq!(normalize_pages("12–34"), "12--34");
+        assert_eq!(normalize_pages("1–10, 20-30"), "1--10, 20--30");
         assert_eq!(normalize_pages("e1234"), "e1234");
         assert_eq!(split_pages("5--9"), ("5".into(), Some("9".into())));
         assert_eq!(split_pages("101"), ("101".into(), None));

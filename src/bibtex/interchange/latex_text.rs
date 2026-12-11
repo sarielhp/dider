@@ -190,6 +190,14 @@ impl<'a> Decoder<'a> {
             .find(|c: char| !c.is_ascii_alphabetic())
             .map_or(self.s.len(), |j| i + 1 + j);
         let name = &self.s[i + 1..name_end];
+        // `\href{url}{text}` keeps only the text; `\cite{key}` and
+        // `\noopsort{text}` contribute no plain text at all.
+        if name == "href" {
+            return skip_group(self.s, name_end);
+        }
+        if matches!(name, "cite" | "noopsort" | "ref" | "label") {
+            return skip_group(self.s, name_end);
+        }
         let single = name.chars().next().filter(|_| name.len() == 1);
         if single.is_some_and(|c| LETTER_ACCENTS.contains(&c))
             && let Some(end) = self.bare_accent(i)
@@ -246,6 +254,15 @@ impl<'a> Decoder<'a> {
             _ => "'",
         };
         self.push_at(i, if doubled { 2 } else { 1 }, text)
+    }
+}
+
+/// Offset past the braced group at `i`, or `i` itself when no group follows.
+fn skip_group(s: &str, i: usize) -> usize {
+    if s[i..].starts_with('{') {
+        group_end(s, i)
+    } else {
+        i
     }
 }
 
@@ -519,6 +536,16 @@ mod tests {
         for text in ["x^2 ~ y", "a \\ b", "cost: $5", "x_i^2"] {
             assert_eq!(to_unicode(&to_latex(text)), text, "{text}");
         }
+    }
+
+    #[test]
+    fn href_cite_and_noopsort_do_not_leak_markup() {
+        assert_eq!(
+            to_unicode(r"\href{https://example.com}{Example Site} Homepage"),
+            "Example Site Homepage"
+        );
+        assert_eq!(to_unicode(r"See \cite{doe99} now"), "See now");
+        assert_eq!(to_unicode(r"{\noopsort{Smith}}Jones"), "Jones");
     }
 
     #[test]

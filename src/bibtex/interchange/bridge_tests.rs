@@ -265,3 +265,116 @@ fn math_with_scripts_survives_a_round_trip_as_latex() {
         "On {$O(n^2)$} Triangulations in {$\\mathbb{R}^d$}"
     );
 }
+
+#[test]
+fn crossref_inheritance_follows_the_parent_chain() {
+    let src = "@book{mv, editor = {Grand, Ed}, title = {Grand Title}, year = 1999}\n\
+               @book{mid, crossref = {mv}}\n\
+               @incollection{ch, author = {Doe, Jane}, title = {Chap}, crossref = {mid}}";
+    let db = Engine::Nom.parse(src).unwrap();
+    let works = export(&db, false);
+    let chapter = &works[2];
+    assert_eq!(chapter.get(CONTAINER), Some("Grand Title"));
+    assert_eq!(chapter.get(YEAR), Some("1999"));
+    assert_eq!(chapter.editors.len(), 1);
+    assert_eq!(chapter.editors[0].family, "Grand");
+}
+
+#[test]
+fn crossref_cycle_terminates() {
+    let src = "@book{a, crossref = {b}}\n@book{b, crossref = {a}}";
+    let db = Engine::Nom.parse(src).unwrap();
+    let works = export(&db, false);
+    assert_eq!(works.len(), 2);
+}
+
+#[test]
+fn url_escapes_and_wrapper_become_plain_text() {
+    let src = r"@misc{u, author = {Doe, Jane}, title = {T},
+        url = {https://example.com/a\_b\%20c--d~e}, year = 2020}
+        @misc{v, author = {Doe, Jane}, title = {T},
+        url = {\url{https://example.com/a_b}}, year = 2021}";
+    let db = Engine::Nom.parse(src).unwrap();
+    let works = export(&db, false);
+    assert_eq!(works[0].get(URL), Some("https://example.com/a_b%20c--d~e"));
+    assert_eq!(works[1].get(URL), Some("https://example.com/a_b"));
+}
+
+#[test]
+fn multi_range_pages_survive_both_round_trips() {
+    let src = "@article{k, author = {Doe, Jane}, title = {T}, journal = {J}, pages = {1--10, 20--30}, year = 2020}";
+    let db = Engine::Nom.parse(src).unwrap();
+    let works = export(&db, false);
+    assert_eq!(works[0].get(PAGES), Some("1-10, 20-30"));
+    for format in [Format::Ris, Format::CslJson] {
+        let text = format.write(&works).unwrap();
+        let back = work_to_entry(&format.parse(&text).unwrap()[0]);
+        assert_eq!(back.fields["pages"], "1--10, 20--30", "{format:?}");
+    }
+}
+
+#[test]
+fn particles_corporate_editors_and_unicode_survive_round_trips() {
+    let src = "@article{k, author = {van der Berg, Jan and {NASA} and Erd{\\H{o}}s, Paul}, \
+               editor = {de la Cruz, Maria}, \
+               title = {On {NP}-Hard Erd{\\H{o}}s Graphs}, journal = {J}, year = 2020}";
+    let db = Engine::Nom.parse(src).unwrap();
+    let works = export(&db, true);
+    let json = Format::CslJson.write(&works).unwrap();
+    let back = work_to_entry(&csl::parse(&json).unwrap()[0]);
+    assert_eq!(back.fields["author"], db.entries[0].fields["author"]);
+    assert_eq!(back.fields["editor"], "de la Cruz, Maria");
+    assert_eq!(back.fields["title"], "On {NP}-Hard Erd{\\H{o}}s Graphs");
+    // RIS export runs without nocase markup (as `bibfile export` does).
+    let text = Format::Ris.write(&export(&db, false)).unwrap();
+    let back = work_to_entry(&ris::parse(&text)[0]);
+    assert_eq!(back.fields["author"], db.entries[0].fields["author"]);
+    assert_eq!(back.fields["editor"], "de la Cruz, Maria");
+    assert_eq!(
+        to_unicode(&back.fields["title"]),
+        to_unicode(&db.entries[0].fields["title"])
+    );
+}
+
+#[test]
+#[ignore = "design question: docs/guide.md documents @proceedings exported as CSL book (CSL proceedings type intentionally unused); should the type round-trip instead?"]
+fn proceedings_type_survives_a_csl_round_trip() {
+    let src = "@proceedings{p, editor = {Doe, Jane}, title = {Proc}, year = 2020}";
+    let db = Engine::Nom.parse(src).unwrap();
+    let json = Format::CslJson.write(&export(&db, true)).unwrap();
+    let back = work_to_entry(&csl::parse(&json).unwrap()[0]);
+    assert_eq!(back.entry_type, "proceedings");
+}
+
+#[test]
+#[ignore = "design question: RIS A1 is the first author and AU lists all authors, so a record carrying both may duplicate the first author; is deduplication wanted?"]
+fn ris_a1_is_not_duplicated_beside_au() {
+    let works = ris::parse(
+        "TY  - JOUR\nTI  - T\nA1  - Doe, Jane\nAU  - Doe, Jane\nAU  - Roe, Richard\nER  -\n",
+    );
+    let names: Vec<String> = works[0].authors.iter().map(|a| a.ris_name()).collect();
+    assert_eq!(names, ["Doe, Jane", "Roe, Richard"]);
+}
+
+#[test]
+#[ignore = "design question: a no-comma RIS name is one indivisible name (as Zotero reads it, per docs/guide.md), even given-first names with particles like Jan van der Berg; should particles be split?"]
+fn ris_given_first_particle_name_is_split() {
+    let works = ris::parse("TY  - JOUR\nTI  - T\nAU  - Jan van der Berg\nER  -\n");
+    assert_eq!(works[0].authors[0].family, "van der Berg");
+    assert_eq!(works[0].authors[0].given, "Jan");
+}
+
+#[test]
+#[ignore = "design question: classic BibTeX has no day field, so an imported month+day becomes month only; should import emit a biblatex date instead?"]
+fn imported_day_survives_to_bibtex() {
+    let works = csl::parse(
+        r#"[{"type": "article-journal", "title": "T", "issued": {"date-parts": [[2020, 5, 12]]}}]"#,
+    )
+    .unwrap();
+    let entry = work_to_entry(&works[0]);
+    assert!(
+        entry.fields.values().any(|v| v.contains("2020-05-12")),
+        "{:?}",
+        entry.fields
+    );
+}

@@ -148,3 +148,59 @@ fn writes_thesis_degree_and_book_series() {
     assert!(text.contains("T3  - Graduate Texts\r\n"));
     assert_eq!(parse(&text)[0].get(SERIES), Some("Graduate Texts"));
 }
+
+#[test]
+fn newlines_in_values_do_not_create_phantom_records() {
+    let mut work = Work {
+        kind: Kind::Misc,
+        ..Work::default()
+    };
+    work.set(TITLE, "Line1\nTY  - JOUR\nFAKE", true);
+    let works = parse(&write(&[work]));
+    assert_eq!(works.len(), 1);
+    assert_eq!(works[0].get(TITLE), Some("Line1 TY  - JOUR FAKE"));
+}
+
+#[test]
+fn doi_host_case_and_season_dates() {
+    let works = parse(
+        "TY  - JOUR\nTI  - T\nUR  - https://DOI.ORG/10.1234/ABC\nDA  - 2019/Spring/05\nER  -\n\
+         TY  - JOUR\nTI  - U\nDA  - 2019/May/12\nER  -\n",
+    );
+    assert_eq!(works[0].get(DOI), Some("10.1234/abc"));
+    assert_eq!(
+        (works[0].get(YEAR), works[0].get(MONTH), works[0].get(DAY)),
+        (Some("2019"), None, None)
+    );
+    assert_eq!(
+        (works[1].get(MONTH), works[1].get(DAY)),
+        (Some("5"), Some("12"))
+    );
+}
+
+#[test]
+fn names_without_a_family_are_dropped() {
+    let works = parse("TY  - JOUR\nTI  - T\nAU  - , John\nAU  - Roe, Richard\nED  - , Ed\nER  -\n");
+    assert_eq!(works[0].authors.len(), 1);
+    assert_eq!(works[0].authors[0].family, "Roe");
+    assert!(works[0].editors.is_empty());
+    assert_eq!(work_to_entry(&works[0]).fields["author"], "Roe, Richard");
+}
+
+#[test]
+fn multi_range_pages_normalize_each_segment() {
+    for sp in ["1-10, 20-30", "1\u{2013}10, 20\u{2013}30"] {
+        let works = parse(&format!("TY  - JOUR\nTI  - T\nSP  - {sp}\nER  -\n"));
+        assert_eq!(works[0].get(PAGES), Some("1--10, 20--30"), "{sp}");
+    }
+}
+
+#[test]
+fn repeated_abstract_and_url_keep_the_first() {
+    let works = parse(
+        "TY  - JOUR\nTI  - T\nAB  - First para.\nAB  - Second para.\n\
+         UR  - https://a.example/1\nUR  - https://b.example/2\nER  -\n",
+    );
+    assert_eq!(works[0].get(ABSTRACT), Some("First para."));
+    assert_eq!(works[0].get(URL), Some("https://a.example/1"));
+}

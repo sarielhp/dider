@@ -14,14 +14,16 @@ pub fn run(bib_file: &str, format: Format, output: Option<&str>) -> anyhow::Resu
         print!("{text}");
         return Ok(());
     };
-    let out_path = Path::new(output);
-    if let (Ok(a), Ok(b)) = (out_path.canonicalize(), Path::new(bib_file).canonicalize()) {
-        anyhow::ensure!(
-            a != b,
-            "output '{output}' is the bibliography being exported; choose another file"
-        );
-    }
+    // Resolve the output first (creating its directory), then compare
+    // against the input: canonicalizing the raw output path would fail
+    // for a not-yet-existing directory component such as
+    // `newsub/../refs.bib`, letting the rewrite land on the input itself.
     let target = crate::commands::add::prepare_append_target(output)?;
+    let input = crate::fs_utils::resolved_write_target(Path::new(bib_file))?;
+    anyhow::ensure!(
+        target != input,
+        "output '{output}' is the bibliography being exported; choose another file"
+    );
     crate::fs_utils::rewrite_with_backup(&target, text.as_bytes(), true)?;
     println!(
         "Exported {} entr{} to {}",
@@ -79,5 +81,43 @@ mod tests {
 
         assert!(run(bib_str, Format::Ris, Some(bib_str)).is_err());
         assert_eq!(std::fs::read_to_string(&bib).unwrap(), original);
+    }
+
+    #[tokio::test]
+    async fn export_refuses_output_resolving_to_input_via_new_subdir() {
+        let dir = tempfile::tempdir().unwrap();
+        let _mutex = crate::config::TEST_ENV_MUTEX.lock().await;
+        let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", dir.path());
+        let bib = dir.path().join("refs.bib");
+        let original = "@article{a, author = {Doe, Jane}, title = {T}, year = 2020}\n";
+        std::fs::write(&bib, original).unwrap();
+        // `newsub` does not exist yet, so the raw output path cannot be
+        // canonicalized; it still resolves onto the input file.
+        let out = dir.path().join("newsub/../refs.bib");
+        let err = run(
+            bib.to_str().unwrap(),
+            Format::Ris,
+            Some(out.to_str().unwrap()),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("bibliography being exported"), "{err}");
+        assert_eq!(std::fs::read_to_string(&bib).unwrap(), original);
+    }
+
+    #[tokio::test]
+    async fn export_of_an_empty_bibliography() {
+        let dir = tempfile::tempdir().unwrap();
+        let _mutex = crate::config::TEST_ENV_MUTEX.lock().await;
+        let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", dir.path());
+        let bib = dir.path().join("empty.bib");
+        std::fs::write(&bib, "@string{unused = {Never Referenced}}\n").unwrap();
+        let bib_str = bib.to_str().unwrap();
+        let json_out = dir.path().join("empty.json");
+        run(bib_str, Format::CslJson, Some(json_out.to_str().unwrap())).unwrap();
+        assert_eq!(std::fs::read_to_string(&json_out).unwrap(), "[]\n");
+        let ris_out = dir.path().join("empty.ris");
+        run(bib_str, Format::Ris, Some(ris_out.to_str().unwrap())).unwrap();
+        assert_eq!(std::fs::read_to_string(&ris_out).unwrap(), "");
     }
 }

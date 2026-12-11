@@ -115,10 +115,12 @@ fn record_to_work(record: &[(String, String)]) -> Work {
     work.authors = values(&["AU", "A1"])
         .into_iter()
         .map(parse_ris_name)
+        .filter(|p| !p.family.is_empty())
         .collect();
     work.editors = values(&["ED", "A2"])
         .into_iter()
         .map(parse_ris_name)
+        .filter(|p| !p.family.is_empty())
         .collect();
     let is_conf = first(&["TY"]).is_some_and(|t| t.trim().eq_ignore_ascii_case("CONF"));
     if is_conf && work.authors.is_empty() && first(CONTAINER_TAGS).is_none() {
@@ -203,9 +205,9 @@ fn set_dates(work: &mut Work, py: Option<&str>, da: Option<&str>) {
     };
     if let Some(m) = month {
         work.set(MONTH, &m.to_string(), false);
-    }
-    if let Some(d) = day {
-        work.set(DAY, &d.to_string(), false);
+        if let Some(d) = day {
+            work.set(DAY, &d.to_string(), false);
+        }
     }
 }
 
@@ -216,7 +218,7 @@ fn set_identifiers(work: &mut Work, dois: &[&str], urls: &[&str], serials: &[&st
         .map(|d| clean(d))
         .chain(
             urls.iter()
-                .filter(|u| u.contains("doi.org/"))
+                .filter(|u| u.to_ascii_lowercase().contains("doi.org/"))
                 .map(|u| clean(u)),
         )
         .find(|d| d.starts_with("10."));
@@ -250,7 +252,23 @@ pub fn write(works: &[Work]) -> String {
 }
 
 fn push(out: &mut String, tag: &str, value: &str) {
-    let value = value.trim();
+    // A raw line break in a value would end the RIS line early (and a
+    // value containing "\nTY  - ..." would start a phantom record), so
+    // flatten each run of CR/LF to a single space.
+    let mut flat = String::with_capacity(value.len());
+    let mut in_break = false;
+    for c in value.chars() {
+        if c == '\r' || c == '\n' {
+            if !in_break {
+                flat.push(' ');
+            }
+            in_break = true;
+        } else {
+            flat.push(c);
+            in_break = false;
+        }
+    }
+    let value = flat.trim();
     if !value.is_empty() {
         let _ = write!(out, "{tag}  - {value}\r\n");
     }
