@@ -40,6 +40,7 @@ const DIDER_ORDER: &[&str] = &[
     "dider_note",
     "dider_verified",
     "dider_audit",
+    "dider_update",
     "dider_en",
     "dider_enriched",
 ];

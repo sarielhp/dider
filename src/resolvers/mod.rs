@@ -1,5 +1,6 @@
 mod author_names;
 pub mod consensus;
+pub mod crossref_updates;
 pub mod dblp_local;
 pub mod downloader;
 pub mod enricher;
@@ -341,15 +342,15 @@ impl CrossrefResolver {
         Vec::new()
     }
 
+    /// Shares the memoized works record with the audit retraction check.
     pub async fn resolve_by_doi(client: &Client, doi: &str) -> Option<Candidate> {
-        let clean = crate::matcher::Matcher::clean_doi(doi);
-        let url = format!("https://api.crossref.org/works/{}", clean);
-        let bytes = crate::transport::cached_get(client, &url, "crossref")
+        match crossref_updates::CrossrefWorks::global()
+            .lookup(client, doi)
             .await
-            .ok()??;
-        let body: Value = serde_json::from_slice(&bytes).ok()?;
-        let message = body.get("message")?;
-        Self::build_candidate(message)
+        {
+            crossref_updates::WorkLookup::Found(message) => Self::build_candidate(&message),
+            _ => None,
+        }
     }
 
     pub async fn resolve_by_query(

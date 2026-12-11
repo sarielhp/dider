@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `dider audit` flags publisher update notices from Crossref (which includes the Retraction Watch database):
+  retractions, withdrawals and expressions of concern are serious; corrections and errata are informational.
+  Each flagged entry gets a `%% dider-audit:` banner and a `dider_update` field with the notice DOI and date,
+  and the terminal report has a "Publisher Update Notices" section. One Crossref works lookup is made per
+  verified DOI; the record is shared with the Crossref resolver and cached. When Crossref is not consulted
+  (offline, or `-s` without `crossref`), notices recorded earlier are kept.
+
+### Fixed
+- Audit title comparison ignores the `RETRACTED:` / `RETRACTED ARTICLE:` prefix that registries add to
+  retracted works, so they are no longer misclassified as semantic mismatches.
+
 ## [0.2.38] - 2026-12-02
 
 ## [0.2.37] - 2026-11-19

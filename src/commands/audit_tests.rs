@@ -445,11 +445,13 @@ fn partition_twice_fixture() -> (Vec<AuditedItem>, ShortcutRegistry) {
                 fixed_doi: None,
             },
             banner: None,
+            updates: UpdateCheck::default(),
         },
         AuditedItem {
             entry: fake,
             status: AuditStatus::Hallucination(reason),
             banner: Some(banner),
+            updates: UpdateCheck::default(),
         },
     ];
     (items, ShortcutRegistry::default())
@@ -609,6 +611,7 @@ async fn test_enrich_verified_entries_leaves_stamped_entry_byte_identical() {
             fixed_doi: None,
         },
         banner: None,
+        updates: UpdateCheck::default(),
     }];
     let args = AuditArgs {
         file: "x.bib".to_string(),
@@ -686,7 +689,15 @@ fn test_audit_format_block_reuses_shortcuts_and_macros() {
     shortcuts.parse_content("@string{CACM = {Communications of the ACM}}\n");
 
     let macros = vec![("CACM".to_string(), "Communications of the ACM".to_string())];
-    let formatted = format_block("TEST BLOCK", &[entry], &macros, &shortcuts, true);
+    let item = AuditedItem {
+        entry,
+        status: AuditStatus::Unverified {
+            reason: "x".to_string(),
+        },
+        banner: None,
+        updates: UpdateCheck::default(),
+    };
+    let formatted = output::format_block("TEST BLOCK", &[&item], &macros, &shortcuts, true);
 
     assert!(formatted.contains("%% dider-audit: TEST BLOCK"));
     assert!(formatted.contains("journal"));
@@ -754,3 +765,6 @@ fn test_format_hallucination_banner_escapes_newlines() {
     }
     assert!(!banner_doi.contains("\n@article"));
 }
+
+#[path = "audit_updates_tests.rs"]
+mod updates_tests;

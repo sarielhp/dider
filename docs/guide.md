@@ -592,6 +592,33 @@ dider --refresh-cache audit manuscript.bib
 3. **Section 3: Unverified Entries**: Contemporary citations without registry matches (candidates for `dider bibfile verify` if legitimate personal/archival notes).
 4. **Section 4: AI Hallucinations & Fabrications**: Dangerous citations with fabricated DOIs (HTTP 404 on doi.org) or severe semantic title/author mismatches, highlighted with safety warning banners.
 
+**Retractions, Withdrawals & Corrections**:
+For every verified entry with a DOI, `dider audit` reads the Crossref works record (`api.crossref.org/works/<doi>`), whose `updated-by` list also carries the Retraction Watch database. Notices are reported in a dedicated **Publisher Update Notices** section of the terminal report and annotated in the file:
+- **Serious**: retraction, partial retraction, withdrawal, removal, expression of concern.
+- **Informational**: correction, corrigendum, erratum, addendum, reinstatement, and DOIs that are themselves a notice (`update-to`).
+
+The entry stays in its triage section; a `%% dider-audit:` banner is written above it and the notices are recorded in a `dider_update` field:
+
+```bibtex
+%% dider-audit: !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+%% dider-audit: [PUBLISHER NOTICE: RETRACTION]
+%% dider-audit: RETRACTION notice 10.1016/s0140-6736(10)60175-4 (2010-02-06, via retraction-watch)
+%% dider-audit: CORRECTION notice 10.1016/s0140-6736(04)15715-2 (2004-03-06, via retraction-watch)
+%% dider-audit: Action: Do not cite as valid work; cite the notice or replace the reference.
+%% dider-audit: !!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!
+@article{wakefield1998,
+  ...
+  dider_audit  = {VERIFIED},
+  dider_update = {RETRACTION doi:10.1016/s0140-6736(10)60175-4 date:2010-02-06
+                  via:retraction-watch; CORRECTION
+                  doi:10.1016/s0140-6736(04)15715-2 date:2004-03-06
+                  via:retraction-watch},
+  ...
+}
+```
+
+Re-running is idempotent: only lines starting with `%% dider-audit:` are regenerated, and a fresh Crossref answer rewrites or removes `dider_update`. When Crossref is not consulted (offline, rate limited, or `-s` without `crossref`), recorded notices are kept and marked as carried over from an earlier audit. The lookup costs one request per distinct DOI; it is shared with the Crossref resolver and stored in the network cache (`dider --refresh-cache audit ...` re-checks). DataCite DOIs (arXiv `10.48550/`, Zenodo `10.5281/`) are skipped. `dider audit --reset` removes all `dider_*` fields and banners.
+
 ### Auditing Reference Authenticity from PDFs (`refs --audit`)
 You can also audit references extracted directly from a paper PDF:
 

@@ -1,0 +1,78 @@
+{
+  "status": "ok",
+  "message-type": "work",
+  "message-version": "1.0.0",
+  "message": {
+    "update-to": [
+      {
+        "DOI": "10.1007/s11558-011-9105-x",
+        "type": "retraction",
+        "label": "Retraction",
+        "source": "retraction-watch",
+        "updated": {
+          "date-parts": [
+            [
+              2011,
+              3,
+              23
+            ]
+          ],
+          "date-time": "2011-03-23T00:00:00Z",
+          "timestamp": 1300838400000
+        },
+        "record-id": "9718"
+      }
+    ],
+    "DOI": "10.1007/s11558-011-9105-x",
+    "type": "journal-article",
+    "title": [
+      "RETRACTED ARTICLE: Trust and conditionality; Or, can the World Bank ‘Leopard’ change its spots?"
+    ],
+    "author": [
+      {
+        "given": "Paul",
+        "family": "Mosley",
+        "sequence": "first",
+        "affiliation": [],
+        "role": [
+          {
+            "role": "author",
+            "vocabulary": "crossref"
+          }
+        ]
+      }
+    ],
+    "updated-by": [
+      {
+        "DOI": "10.1007/s11558-011-9105-x",
+        "type": "retraction",
+        "label": "Retraction",
+        "source": "retraction-watch",
+        "updated": {
+          "date-parts": [
+            [
+              2011,
+              3,
+              23
+            ]
+          ],
+          "date-time": "2011-03-23T00:00:00Z",
+          "timestamp": 1300838400000
+        },
+        "record-id": "9718"
+      }
+    ],
+    "container-title": [
+      "The Review of International Organizations"
+    ],
+    "issued": {
+      "date-parts": [
+        [
+          2011,
+          3,
+          23
+        ]
+      ]
+    }
+  }
+}

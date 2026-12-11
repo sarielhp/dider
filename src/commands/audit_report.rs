@@ -11,6 +11,7 @@ pub(super) fn print_citation_integrity_report(
     dest_msg: Option<&str>,
 ) {
     print_flagged_anomalies(audited);
+    print_publisher_notices(audited);
     let total = audited.len();
     let verified = audited
         .iter()
@@ -117,6 +118,53 @@ fn print_flagged_anomalies(audited: &[AuditedItem]) {
             _ => {}
         }
     }
+}
+
+/// Dedicated section for publisher update notices (Crossref, including the
+/// Retraction Watch data): entries with serious notices first.
+fn print_publisher_notices(audited: &[AuditedItem]) {
+    let mut flagged: Vec<&AuditedItem> = audited
+        .iter()
+        .filter(|a| !a.updates.notices().is_empty())
+        .collect();
+    if flagged.is_empty() {
+        return;
+    }
+    flagged.sort_by_key(|a| (!a.updates.has_serious(), a.entry.key.to_lowercase()));
+
+    println!(
+        "\n{}",
+        "Publisher Update Notices (Crossref / Retraction Watch):"
+            .bold()
+            .yellow()
+    );
+    for a in &flagged {
+        let title = a
+            .entry
+            .fields
+            .get("title")
+            .map_or("Untitled", |s| s.as_str());
+        let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+        let yr = a.entry.fields.get("year").map_or("n.d.", |s| s.as_str());
+        println!("  [{}] \"{}\", {}.", a.entry.key.bold(), title, yr);
+        for n in a.updates.notices() {
+            let text = n.describe();
+            if n.is_serious() {
+                println!("       {}", text.red().bold());
+            } else {
+                println!("       {}", text.yellow());
+            }
+        }
+        if a.updates.is_carried() {
+            println!("       (recorded by an earlier audit; Crossref not consulted this run)");
+        }
+    }
+    let serious = flagged.iter().filter(|a| a.updates.has_serious()).count();
+    println!(
+        "  {} serious (retraction, withdrawal, expression of concern); {} informational only.",
+        serious,
+        flagged.len() - serious
+    );
 }
 
 fn print_audit_verdict(
