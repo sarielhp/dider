@@ -12,19 +12,16 @@ pub async fn run(
     no_enrich: bool,
 ) -> anyhow::Result<()> {
     if source.is_empty() {
-        eprintln!("Usage: dider bibfile add <source_id_or_url> [-f <file>] [--no-enrich]");
-        eprintln!("       dider bibfile add key <key>... -f <target.bib> [--no-enrich]");
-        std::process::exit(1);
+        anyhow::bail!(
+            "Usage: dider bibfile add <source_id_or_url> [-f <file>] [--no-enrich]\n       dider bibfile add key <key>... -f <target.bib> [--no-enrich]"
+        );
     }
 
     if source.eq_ignore_ascii_case("key") || source.eq_ignore_ascii_case("k") {
         if keys.is_empty() {
-            eprintln!(
-                "{}",
-                crate::ui::error("'dider bibfile add key' requires at least one citation key.")
+            anyhow::bail!(
+                "'dider bibfile add key' requires at least one citation key.\nUsage: dider bibfile add key <key>... -f <target.bib>"
             );
-            eprintln!("Usage: dider bibfile add key <key>... -f <target.bib>");
-            std::process::exit(1);
         }
         return add_keys_from_main_bib(keys, target_file, no_enrich).await;
     }
@@ -85,11 +82,7 @@ async fn add_from_source(
     let maybe_entry = match Importer::import(source, &shortcuts).await {
         Ok(entry) => entry,
         Err(e) => {
-            eprintln!(
-                "{}",
-                crate::ui::error(&format!("resolving source '{}': {:#}", source, e))
-            );
-            std::process::exit(1);
+            anyhow::bail!("resolving source '{}': {:#}", source, e);
         }
     };
 
@@ -104,11 +97,7 @@ async fn add_from_source(
         }
         append_entry_to_target(&entry, target_file)?;
     } else {
-        eprintln!(
-            "{}",
-            crate::ui::error("Failed to resolve source: no matching record found.")
-        );
-        std::process::exit(1);
+        anyhow::bail!("Failed to resolve source: no matching record found.");
     }
 
     Ok(())
@@ -120,29 +109,19 @@ fn validate_target_and_load_main(
     let target_str = if let Some(f) = target_file {
         f.to_string()
     } else {
-        eprintln!(
-            "{}",
-            crate::ui::error(
-                "Target bibliography file must be specified with -f/--file when adding by key."
-            )
+        anyhow::bail!(
+            "Target bibliography file must be specified with -f/--file when adding by key.\nUsage: dider bibfile add key <key>... -f <target.bib>"
         );
-        eprintln!("Usage: dider bibfile add key <key>... -f <target.bib>");
-        std::process::exit(1);
     };
 
     let main_bib_path_str = Config::get("main_bib").unwrap_or_default();
     if main_bib_path_str.is_empty() {
-        eprintln!("{}", crate::ui::error("main_bib not configured."));
         eprintln!("{}", crate::ui::hint("Run 'dider config set main <path>'."));
-        std::process::exit(1);
+        anyhow::bail!("main_bib not configured.");
     }
     let main_bib_path = Path::new(&main_bib_path_str);
     if !main_bib_path.exists() {
-        eprintln!(
-            "{}",
-            crate::ui::error(&format!("main_bib file not found: {}", main_bib_path_str))
-        );
-        std::process::exit(1);
+        anyhow::bail!("main_bib file not found: {}", main_bib_path_str);
     }
 
     let target_path = Path::new(&target_str);
@@ -282,7 +261,7 @@ pub async fn add_keys_from_main_bib(
     sync_macros_and_persist(&mut target_db, &main_db, &target_resolved, added_count)?;
 
     if !missing_keys.is_empty() {
-        // Return an error (not `process::exit`) so the lock guard is dropped
+        // Return an error so the lock guard is dropped
         // and its lock file removed.
         anyhow::bail!(
             "{} key(s) not found in main_bib: {}",
@@ -385,6 +364,43 @@ pub fn check_existing_duplicate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn test_add_empty_source_and_key_without_keys_are_errors() {
+        let err = run("", &[], None, true).await.unwrap_err().to_string();
+        assert!(err.contains("Usage: dider bibfile add"), "{err}");
+
+        let err = run("key", &[], Some("target.bib"), true)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("'dider bibfile add key' requires at least one citation key."),
+            "{err}"
+        );
+        assert!(
+            err.contains("Usage: dider bibfile add key <key>... -f <target.bib>"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn test_validate_target_without_file_is_error() {
+        let err = validate_target_and_load_main(None)
+            .err()
+            .unwrap()
+            .to_string();
+        assert!(
+            err.contains(
+                "Target bibliography file must be specified with -f/--file when adding by key."
+            ),
+            "{err}"
+        );
+        assert!(
+            err.contains("Usage: dider bibfile add key <key>... -f <target.bib>"),
+            "{err}"
+        );
+    }
 
     #[test]
     fn test_add_deduplicates_key_and_doi() {

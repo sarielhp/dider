@@ -261,8 +261,7 @@ pub async fn run_metadata_pipeline(args: MetadataPipelineArgs<'_>) -> anyhow::Re
     } = args;
     let raw_path = Path::new(file);
     if !raw_path.exists() {
-        eprintln!("{}", crate::ui::error(&format!("file not found: {}", file)));
-        std::process::exit(1);
+        anyhow::bail!("file not found: {}", file);
     }
     let path = crate::fs_utils::resolved_write_target(raw_path)?;
 

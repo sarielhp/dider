@@ -177,6 +177,19 @@ fn audit_args(file: &std::path::Path, output: Option<String>) -> AuditArgs {
 }
 
 #[tokio::test]
+async fn test_audit_missing_file_is_error() {
+    let missing = std::path::Path::new("/nonexistent/nope.bib");
+    let err = run(audit_args(missing, None))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("file not found: /nonexistent/nope.bib"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
 async fn test_audit_output_creates_missing_parent_directory() {
     let _lock = crate::config::TEST_ENV_MUTEX.lock().await;
     let cfg_dir = tempfile::tempdir().unwrap();

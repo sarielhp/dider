@@ -46,11 +46,7 @@ pub struct FixArgs {
 pub async fn run(args: FixArgs) -> anyhow::Result<()> {
     let raw_path = Path::new(&args.file);
     if !raw_path.exists() {
-        eprintln!(
-            "{}",
-            crate::ui::error(&format!("file not found: {}", args.file))
-        );
-        std::process::exit(1);
+        anyhow::bail!("file not found: {}", args.file);
     }
     let target_path = crate::fs_utils::resolved_write_target(raw_path)?;
     let should_in_place = args.in_place;
@@ -270,6 +266,25 @@ fn print_summary(report: &FixReport, file: &str, junk_stripped: bool, to_stderr:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn test_fix_missing_file_is_error() {
+        let err = run(FixArgs {
+            file: "/nonexistent/nope.bib".to_string(),
+            dry_run: false,
+            in_place: false,
+            output: None,
+            no_backup: false,
+            strip_junk_fields: false,
+        })
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("file not found: /nonexistent/nope.bib"),
+            "{err}"
+        );
+    }
 
     #[test]
     fn test_normalize_pages_field() {

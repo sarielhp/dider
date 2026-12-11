@@ -37,17 +37,12 @@ pub(crate) fn rekey_bib_text(content: &str, path: &Path, style: &str) -> anyhow:
 
 pub fn run(file_path: &str, in_place: bool, key_style: Option<String>) -> anyhow::Result<()> {
     if file_path.is_empty() {
-        eprintln!("Usage: dider bibfile format keys <file.bib> [-i] [-s <style>]");
-        std::process::exit(1);
+        anyhow::bail!("Usage: dider bibfile format keys <file.bib> [-i] [-s <style>]");
     }
 
     let path = Path::new(file_path);
     if !path.exists() {
-        eprintln!(
-            "{}",
-            crate::ui::error(&format!("file not found: {}", file_path))
-        );
-        std::process::exit(1);
+        anyhow::bail!("file not found: {}", file_path);
     }
 
     let resolved_path = crate::fs_utils::resolved_write_target(path)?;
@@ -86,6 +81,19 @@ pub fn run(file_path: &str, in_place: bool, key_style: Option<String>) -> anyhow
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_format_keys_empty_and_missing_file_are_errors() {
+        let err = run("", false, None).unwrap_err().to_string();
+        assert!(err.contains("Usage: dider bibfile format keys"), "{err}");
+        let err = run("/nonexistent/nope.bib", false, None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("file not found: /nonexistent/nope.bib"),
+            "{err}"
+        );
+    }
 
     #[test]
     fn test_format_keys_does_not_create_fix_bibliography() {

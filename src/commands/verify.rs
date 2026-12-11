@@ -3,8 +3,7 @@ use std::path::Path;
 
 pub fn run(keys: &[String], file_opt: Option<&str>, note: Option<&str>) -> anyhow::Result<()> {
     if keys.is_empty() {
-        eprintln!("Usage: dider bibfile verify <key>... [-f <target.bib>] [--note <note>]");
-        std::process::exit(1);
+        anyhow::bail!("Usage: dider bibfile verify <key>... [-f <target.bib>] [--note <note>]");
     }
 
     let target_path_str = match file_opt {
@@ -14,22 +13,14 @@ pub fn run(keys: &[String], file_opt: Option<&str>, note: Option<&str>) -> anyho
     if target_path_str.is_empty() {
         eprintln!(
             "{}",
-            crate::ui::error("target file not specified and 'main_bib' not configured.")
-        );
-        eprintln!(
-            "{}",
             crate::ui::hint("Run 'dider config set main <path>' or specify -f <target.bib>.")
         );
-        std::process::exit(1);
+        anyhow::bail!("target file not specified and 'main_bib' not configured.");
     }
 
     let raw_path = Path::new(&target_path_str);
     if !raw_path.exists() {
-        eprintln!(
-            "{}",
-            crate::ui::error(&format!("file not found: {}", target_path_str))
-        );
-        std::process::exit(1);
+        anyhow::bail!("file not found: {}", target_path_str);
     }
     if let Some(n) = note
         && !braces_balanced(n)
@@ -295,6 +286,23 @@ mod tests {
             let db = crate::parser::load_bib_file(&target_bib).unwrap();
             assert_eq!(db.get("k").unwrap().fields.get("dider_note").unwrap(), note);
         }
+    }
+
+    #[test]
+    fn test_verify_without_keys_is_error() {
+        let err = run(&[], Some("x.bib"), None).unwrap_err().to_string();
+        assert!(err.contains("Usage: dider bibfile verify"), "{err}");
+    }
+
+    #[test]
+    fn test_verify_missing_file_is_error() {
+        let err = run(&["k".to_string()], Some("/nonexistent/nope.bib"), None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("file not found: /nonexistent/nope.bib"),
+            "{err}"
+        );
     }
 
     #[test]

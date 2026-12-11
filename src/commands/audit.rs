@@ -103,11 +103,7 @@ pub struct AuditedItem {
 pub async fn run(args: AuditArgs) -> anyhow::Result<()> {
     let raw_path = Path::new(&args.file);
     if !raw_path.exists() {
-        eprintln!(
-            "{}",
-            crate::ui::error(&format!("file not found: {}", args.file))
-        );
-        std::process::exit(1);
+        anyhow::bail!("file not found: {}", args.file);
     }
     let target_path = crate::fs_utils::resolved_write_target(raw_path)?;
     let should_in_place = !args.dry_run && args.output.is_none();

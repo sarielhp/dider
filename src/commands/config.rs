@@ -161,11 +161,10 @@ fn handle_show() {
 
 fn handle_set(key: &str, value: &str, local: bool) -> anyhow::Result<()> {
     let Some(canonical) = crate::config::canonical_config_key(key) else {
-        eprintln!("Unknown configuration key: '{}'.", key);
-        eprintln!(
-            "Valid keys: main, shortcuts, key, ai, web-search, search-provider, rewrite-keys, key-style, key-pattern, auto-enrich, mark-enriched, enable-cache"
+        anyhow::bail!(
+            "Unknown configuration key: '{}'.\nValid keys: main, shortcuts, key, ai, web-search, search-provider, rewrite-keys, key-style, key-pattern, auto-enrich, mark-enriched, enable-cache",
+            key
         );
-        std::process::exit(1);
     };
     if local {
         return set_local_config(key, value);
@@ -426,6 +425,18 @@ dider uses Google Gemini Flash (e.g. gemini-3.8-flash) for:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_handle_set_unknown_key_is_error() {
+        let err = handle_set("bogus-key", "value", false)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("Unknown configuration key: 'bogus-key'."),
+            "{err}"
+        );
+        assert!(err.contains("Valid keys: main, shortcuts, key"), "{err}");
+    }
 
     #[test]
     fn test_mask_api_key_multibyte() {

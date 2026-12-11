@@ -41,7 +41,7 @@ pub(crate) fn collect_stats(bibliography: &crate::models::BibDatabase) -> BibSta
 /// Shares `find`'s path resolution, so a missing `main_bib` points the user
 /// to "dider config set main <path>" the same way.
 pub fn run(target_file: Option<&str>, json: bool) -> anyhow::Result<()> {
-    let path = crate::commands::find::resolve_bib_path(target_file);
+    let path = crate::commands::find::resolve_bib_path(target_file)?;
     let bibliography = crate::parser::load_bib_file(&path)
         .map_err(|e| anyhow::anyhow!("Failed to parse bib file: {:#}", e))?;
 
@@ -171,7 +171,7 @@ mod tests {
 
         let orig = std::env::current_dir().unwrap();
         std::env::set_current_dir(project.path()).unwrap();
-        let resolved = crate::commands::find::resolve_bib_path(None);
+        let resolved = crate::commands::find::resolve_bib_path(None).unwrap();
         std::env::set_current_dir(orig).unwrap();
 
         let resolved = resolved.canonicalize().unwrap();

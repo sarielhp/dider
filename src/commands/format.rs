@@ -191,11 +191,7 @@ pub fn run_format_file_dest(
 ) -> anyhow::Result<()> {
     let path = Path::new(file_path);
     if !path.exists() {
-        eprintln!(
-            "{}",
-            crate::ui::error(&format!("file not found: {}", file_path))
-        );
-        std::process::exit(1);
+        anyhow::bail!("file not found: {}", file_path);
     }
 
     let resolved_path = crate::fs_utils::resolved_write_target(path)?;
@@ -296,6 +292,17 @@ pub(crate) fn rename_lines(fix_log: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_format_file_missing_is_error() {
+        let err = run_format_file("/nonexistent/nope.bib", false, Some(false), None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("file not found: /nonexistent/nope.bib"),
+            "{err}"
+        );
+    }
 
     #[test]
     fn test_format_file_in_place_embeds_former_key_comments() {

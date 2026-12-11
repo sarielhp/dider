@@ -14,10 +14,9 @@ pub async fn run(
     allow_unverified: bool,
 ) -> anyhow::Result<()> {
     if source.is_empty() {
-        eprintln!(
+        anyhow::bail!(
             "Usage: dider bibfile merge <source.bib> [target.bib] [-f <target.bib>] [--no-enrich] [--verified-only]"
         );
-        std::process::exit(1);
     }
 
     let target_path_str = resolve_merge_target(target, file_flag)?;
@@ -91,23 +90,15 @@ fn resolve_merge_target(target: Option<String>, file_flag: Option<&str>) -> anyh
     }
 
     if !Config::exists() {
-        eprintln!(
-            "{}",
-            crate::ui::hint("Configuration file does not exist. Run \"dider config init\".")
-        );
-        std::process::exit(1);
+        anyhow::bail!("Configuration file does not exist. Run \"dider config init\".");
     }
     let p = Config::get("main_bib").unwrap_or_default();
     if p.is_empty() {
         eprintln!(
             "{}",
-            crate::ui::error("No target bibliography provided and main_bib not configured.")
-        );
-        eprintln!(
-            "{}",
             crate::ui::hint("Run \"dider config set main <path>\" or specify target bibliography.")
         );
-        std::process::exit(1);
+        anyhow::bail!("No target bibliography provided and main_bib not configured.");
     }
     Ok(p)
 }
@@ -116,6 +107,15 @@ fn resolve_merge_target(target: Option<String>, file_flag: Option<&str>) -> anyh
 mod tests {
     use super::*;
     use crate::models::{BibDatabase, BibEntry};
+
+    #[tokio::test]
+    async fn test_merge_empty_source_is_error() {
+        let err = run("", None, None, true, false, false)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Usage: dider bibfile merge"), "{err}");
+    }
 
     #[tokio::test]
     async fn test_merge_auto_enrich_and_no_enrich() {

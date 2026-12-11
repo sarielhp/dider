@@ -18,17 +18,12 @@ pub struct LintArgs {
 pub fn run(args: &LintArgs) -> anyhow::Result<()> {
     let file_path = args.file.as_str();
     if file_path.is_empty() {
-        eprintln!("Usage: dider bibfile lint <file.bib>");
-        std::process::exit(1);
+        anyhow::bail!("Usage: dider bibfile lint <file.bib>");
     }
 
     let path = Path::new(file_path);
     if !path.exists() {
-        eprintln!(
-            "{}",
-            crate::ui::error(&format!("file not found: {}", file_path))
-        );
-        std::process::exit(1);
+        anyhow::bail!("file not found: {}", file_path);
     }
 
     let content = std::fs::read_to_string(path)
@@ -37,8 +32,7 @@ pub fn run(args: &LintArgs) -> anyhow::Result<()> {
     if args.json {
         return report_lint_json(file_path, &results);
     }
-    report_lint_results(&results);
-    Ok(())
+    report_lint_results(file_path, &results)
 }
 
 /// Lints BibTeX source text (`name` labels parse diagnostics); shared by
@@ -68,7 +62,7 @@ fn report_lint_json(file: &str, results: &crate::linter::LintResult) -> anyhow::
     let ok = results.errors.is_empty();
     crate::ui::print_json(&LintJson { file, ok, results })?;
     if !ok {
-        std::process::exit(1);
+        anyhow::bail!("{} lint error(s) found in {}", results.errors.len(), file);
     }
     Ok(())
 }
@@ -108,7 +102,7 @@ fn add_source_findings(
     }
 }
 
-fn report_lint_results(results: &crate::linter::LintResult) {
+fn report_lint_results(file: &str, results: &crate::linter::LintResult) -> anyhow::Result<()> {
     for info in &results.infos {
         println!("[INFO]  {}", info);
     }
@@ -122,7 +116,52 @@ fn report_lint_results(results: &crate::linter::LintResult) {
             println!("[WARN]  {}", warn);
         }
         if !results.errors.is_empty() {
-            std::process::exit(1);
+            anyhow::bail!("{} lint error(s) found in {}", results.errors.len(), file);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lint_args(file: &str, json: bool) -> LintArgs {
+        LintArgs {
+            file: file.to_string(),
+            json,
+        }
+    }
+
+    #[test]
+    fn test_lint_empty_file_arg_is_error() {
+        let err = run(&lint_args("", false)).unwrap_err().to_string();
+        assert!(
+            err.contains("Usage: dider bibfile lint <file.bib>"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn test_lint_missing_file_is_error() {
+        let err = run(&lint_args("/nonexistent/nope.bib", false))
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("file not found: /nonexistent/nope.bib"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn test_lint_errors_found_is_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let bib = dir.path().join("bad.bib");
+        std::fs::write(&bib, "@misc{x, title={T}, title={U}}\n").unwrap();
+        let path = bib.to_str().unwrap();
+        for json in [false, true] {
+            let err = run(&lint_args(path, json)).unwrap_err().to_string();
+            assert!(err.contains("lint error(s) found"), "json={json}: {err}");
         }
     }
 }

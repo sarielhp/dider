@@ -1,6 +1,28 @@
 use super::*;
 
 #[tokio::test]
+async fn test_enrich_metadata_missing_file_is_error() {
+    let err = run_metadata_pipeline(MetadataPipelineArgs {
+        file: "/nonexistent/nope.bib",
+        destination: OutputMode::Stdout,
+        no_backup: false,
+        threads: 1,
+        sources: None,
+        overwrite: false,
+        min_score: 0.82,
+        tiers: None,
+        force_enrich: false,
+    })
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(
+        err.contains("file not found: /nonexistent/nope.bib"),
+        "{err}"
+    );
+}
+
+#[tokio::test]
 async fn test_build_companion_entry_synthetic_fallback() {
     let cand = crate::resolvers::Candidate {
         source: "crossref".to_string(),
