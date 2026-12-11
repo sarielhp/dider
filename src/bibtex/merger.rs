@@ -38,7 +38,11 @@ impl MergeIndex {
         if let Some(doi) = entry.fields.get("doi") {
             let cleaned = Matcher::clean_doi(doi);
             if !cleaned.is_empty() {
-                self.dois.insert(cleaned, entry.key.clone());
+                // First entry wins, like keys and titles: a target that
+                // (invalidly) repeats a DOI merges into its first copy.
+                self.dois
+                    .entry(cleaned)
+                    .or_insert_with(|| entry.key.clone());
             }
         }
         if let Some(title) = entry.fields.get("title") {
@@ -99,19 +103,22 @@ impl MergeIndex {
             return Some(matched_key.as_str());
         }
 
-        let candidates = self.fuzzy_candidates(&norm);
+        let mut candidates: Vec<usize> = self.fuzzy_candidates(&norm).into_iter().collect();
+        candidates.sort_unstable();
         let n_len = norm.len() as isize;
+        let mut best: Option<(f64, &str)> = None;
         for idx in candidates {
             let (target_key, target_title) = &self.titles[idx];
             let t_len = target_title.len() as isize;
             if (n_len - t_len).abs() > 15 {
                 continue;
             }
-            if jaro_winkler(&norm, target_title) > 0.95 {
-                return Some(target_key.as_str());
+            let score = jaro_winkler(&norm, target_title);
+            if score > 0.95 && best.as_ref().is_none_or(|(top, _)| score > *top) {
+                best = Some((score, target_key.as_str()));
             }
         }
-        None
+        best.map(|(_, key)| key)
     }
 
     pub fn find_duplicate_entry<'a>(
@@ -135,7 +142,6 @@ impl MergeIndex {
             return candidates;
         }
 
-        let total_grams = bytes.len() - 2;
         let mut counts = HashMap::<usize, usize>::new();
         let mut seen_grams = HashSet::new();
         for gram in bytes.windows(3) {
@@ -149,10 +155,15 @@ impl MergeIndex {
             }
         }
 
-        let min_overlap = if total_grams <= 4 {
+        // Overlap is measured against the query's distinct trigrams: a
+        // repetitive title ("Aaa Bbb Aaa Bbb ...") has few distinct grams,
+        // so a threshold on the raw gram count would exclude even its own
+        // near-identical spelling from the candidates.
+        let distinct_grams = seen_grams.len();
+        let min_overlap = if distinct_grams <= 4 {
             1
         } else {
-            (total_grams * 6 / 10).max(1)
+            (distinct_grams * 6 / 10).max(1)
         };
 
         let mut candidates: HashSet<usize> = counts
@@ -247,7 +258,8 @@ impl Merger {
             return;
         };
 
-        if Self::fill_entry(target_entry, source_entry) {
+        let filled = Self::fill_entry(target_entry, source_entry);
+        if filled {
             println!(
                 "Duplicate found for [{}] -> [{}]. Filled missing fields from verified entry.",
                 source_entry.key, matched_key
@@ -258,6 +270,9 @@ impl Merger {
                 source_entry.key, matched_key
             );
         }
+        // Fields just filled (a DOI or title the target lacked) must be
+        // findable for later source entries, or they re-enter as duplicates.
+        index.add_entry(target_entry);
     }
 
     pub fn is_entry_verified(entry: &BibEntry) -> bool {
@@ -296,6 +311,7 @@ impl Merger {
         }
         changed |= Self::fill_missing_fields(target, source);
         changed |= Self::absorb_update_notices(target, source);
+        changed |= Self::preserve_foreign_update_notice(target, source);
         changed |= Self::record_provenance(target, source);
         for comment in &source.leading_comments {
             if !crate::alt_fields::is_alt_comment(comment)
@@ -329,6 +345,36 @@ impl Merger {
         true
     }
 
+    /// A duplicate's `dider_update` recorded for a DOI other than the
+    /// target's (or with no DOI to record it against) is not united into
+    /// the field; it stays as a comment so a retraction flag is never
+    /// dropped silently. Same line shape the dedup path writes, so its
+    /// own check there finds it already present.
+    fn preserve_foreign_update_notice(target: &mut BibEntry, source: &BibEntry) -> bool {
+        use crate::resolvers::crossref_updates::{UPDATE_FIELD, update_field_is_for};
+        let Some(value) = source
+            .fields
+            .get(UPDATE_FIELD)
+            .filter(|v| !v.trim().is_empty())
+        else {
+            return false;
+        };
+        let doi = target.fields.get("doi").map_or("", String::as_str);
+        if update_field_is_for(value, doi) {
+            return false;
+        }
+        let squashed = value.split_whitespace().collect::<Vec<_>>().join(" ");
+        let line = format!(
+            "% dider: merged [{}] had {UPDATE_FIELD} = {{{squashed}}}",
+            source.key
+        );
+        if target.leading_comments.contains(&line) {
+            return false;
+        }
+        target.leading_comments.push(line);
+        true
+    }
+
     /// Copies fields the target lacks, carrying the macro-reference marker
     /// along so `journal = IPL` stays a reference instead of becoming the
     /// literal `{IPL}` when the merged file is written.
@@ -349,6 +395,14 @@ impl Merger {
                 } else {
                     target.macro_refs.remove(k);
                 }
+                changed = true;
+            } else if source.is_macro_reference(k)
+                && !target.is_macro_reference(k)
+                && target.fields.get(k).is_some_and(|existing| existing == v)
+            {
+                // Same text, different kind: `{IPL}` read as a literal must
+                // not lose the duplicate's bare `@string` reference.
+                target.macro_refs.insert(k.clone(), v.clone());
                 changed = true;
             }
         }
@@ -372,28 +426,44 @@ impl Merger {
     }
 
     fn sync_keywords(target: &mut BibEntry, source: &BibEntry) -> bool {
-        if let Some(kw) = target.fields.get_mut("keywords") {
-            if kw.to_ascii_lowercase().contains("unverified") {
-                let cleaned = kw
-                    .split(',')
-                    .map(|s| s.trim())
-                    .filter(|s| !s.eq_ignore_ascii_case("unverified"))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                if cleaned.is_empty() {
-                    target.fields.remove("keywords");
-                } else {
-                    *kw = cleaned;
+        fn tokens(value: &str) -> Vec<String> {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|w| !w.is_empty() && !w.eq_ignore_ascii_case("unverified"))
+                .map(|w| w.split_whitespace().collect::<Vec<_>>().join(" "))
+                .collect()
+        }
+        fn norm(word: &str) -> String {
+            word.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .to_lowercase()
+        }
+        let own = target.fields.get("keywords").cloned().unwrap_or_default();
+        let mut list = tokens(&own);
+        let mut changed = own
+            .split(',')
+            .any(|w| w.trim().eq_ignore_ascii_case("unverified"));
+        if let Some(extra) = source.fields.get("keywords") {
+            for word in tokens(extra) {
+                if !list.iter().any(|w| norm(w) == norm(&word)) {
+                    list.push(word);
+                    changed = true;
                 }
-                return true;
             }
-        } else if let Some(source_kw) = source.fields.get("keywords") {
+        }
+        if !changed {
+            return false;
+        }
+        if list.is_empty() {
+            target.fields.remove("keywords");
+        } else {
             target
                 .fields
-                .insert("keywords".to_string(), source_kw.clone());
-            return true;
+                .insert("keywords".to_string(), list.join(", "));
         }
-        false
+        true
     }
 
     fn mark_entry_verified_and_dated(target: &mut BibEntry, source: &BibEntry) -> bool {
@@ -536,11 +606,20 @@ impl Merger {
     }
 
     pub fn normalize_title(title: &str) -> String {
-        title
-            .to_lowercase()
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric())
-            .collect()
+        // LaTeX first (`\textit{Foo}` is `Foo`, `{\'E}cole` is `Ecole`),
+        // then fold accented letters to ASCII (`Café` is `Cafe`) while
+        // keeping other scripts' letters distinct.
+        let stripped = Matcher::strip_latex(title);
+        let mut out = String::with_capacity(stripped.len());
+        for c in stripped.chars() {
+            let folded = Matcher::fold_diacritic_to_ascii(c);
+            for lc in folded.to_lowercase() {
+                if lc.is_alphanumeric() {
+                    out.push(lc);
+                }
+            }
+        }
+        out
     }
 }
 

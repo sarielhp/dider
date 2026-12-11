@@ -372,6 +372,25 @@ fn summarize_groups_repeated_keys_and_lists_suspects() {
 }
 
 #[test]
+fn summarize_unions_filled_fields_across_repeated_removals() {
+    let dup = |filled: &str| RemovedDuplicate {
+        removed: "a".to_string(),
+        kept: "k".to_string(),
+        reason: "same DOI",
+        filled: vec![filled.to_string()],
+        differing: Vec::new(),
+    };
+    let report = DedupReport {
+        removed: vec![dup("pages"), dup("doi")],
+        suspected: Vec::new(),
+    };
+    assert_eq!(
+        summarize(&report),
+        vec!["removed 2 duplicates of [a] (kept [k]: same DOI); filled doi, pages"]
+    );
+}
+
+#[test]
 fn prefers_manually_verified_copy() {
     let mut db = db_of(vec![
         entry(
@@ -447,4 +466,339 @@ fn update_notice_for_another_doi_stays_as_a_comment() {
     assert!(!kept.fields.contains_key(UPDATE_FIELD));
     let line = format!("% dider: merged [dupe] had {UPDATE_FIELD} = {{{other}}}");
     assert!(kept.leading_comments.contains(&line), "{kept:?}");
+}
+
+#[test]
+fn empty_database_is_a_no_op() {
+    let mut db = BibDatabase::new();
+    let report = remove_duplicates(&mut db);
+    assert!(report.is_empty());
+    assert!(db.is_empty());
+    assert!(candidate_dois(&db).is_empty());
+    assert!(summarize(&report).is_empty());
+}
+
+#[test]
+fn latex_and_unicode_title_formatting_merges() {
+    let pair = |key: &str, title: &str, author: &str| {
+        entry(
+            key,
+            "article",
+            &[("title", title), ("author", author), ("year", "2020")],
+        )
+    };
+    let mut db = db_of(vec![
+        pair("u1", "Café Lattices", "A. Smith"),
+        pair("u2", "Cafe Lattices", "Smith, A."),
+        pair("l1", r"Erd{\H{o}}s Graphs", "B. Jones"),
+        pair("l2", "Erdos Graphs", "Jones, B."),
+        pair("m1", r"\textit{Robust} Estimation", "C. Lee"),
+        pair("m2", "Robust Estimation", "Lee, C."),
+    ]);
+    let report = remove_duplicates(&mut db);
+    assert_eq!(keys(&db), vec!["u1", "l1", "m1"], "{report:?}");
+    assert_eq!(report.removed.len(), 3);
+}
+
+#[test]
+fn author_diacritics_do_not_block_a_merge() {
+    let mut db = db_of(vec![
+        entry(
+            "a",
+            "article",
+            &[("title", "Foo"), ("author", "J. García"), ("year", "2020")],
+        ),
+        entry(
+            "b",
+            "article",
+            &[
+                ("title", "Foo"),
+                ("author", "Garcia, Jose"),
+                ("year", "2020"),
+            ],
+        ),
+    ]);
+    let report = remove_duplicates(&mut db);
+    assert_eq!(keys(&db), vec!["a"], "{report:?}");
+}
+
+#[test]
+fn page_and_volume_formatting_differences_do_not_block() {
+    let mut db = db_of(vec![
+        entry(
+            "a",
+            "article",
+            &[
+                ("title", "Foo"),
+                ("author", "A. Smith"),
+                ("year", "2020"),
+                ("volume", "01"),
+                ("number", "02"),
+                ("pages", "{01--10}"),
+            ],
+        ),
+        entry(
+            "b",
+            "article",
+            &[
+                ("title", "Foo"),
+                ("author", "Smith, A."),
+                ("year", "2020"),
+                ("volume", "1"),
+                ("number", "2"),
+                ("pages", "1-10"),
+            ],
+        ),
+    ]);
+    let report = remove_duplicates(&mut db);
+    assert_eq!(keys(&db), vec!["a"], "{report:?}");
+    assert!(report.suspected.is_empty());
+}
+
+#[test]
+fn nested_venue_macros_expand_for_edition() {
+    let paper = |key: &str, booktitle: &str| {
+        entry(
+            key,
+            "inproceedings",
+            &[
+                ("title", "Foo"),
+                ("author", "A. Smith"),
+                ("booktitle", booktitle),
+            ],
+        )
+    };
+    let mut db = db_of(vec![
+        paper("a", "CONF_2020"),
+        paper("b", "{Proc. 11th ACM Sympos. on Things}"),
+    ]);
+    db.macros
+        .push(("CONF".into(), "Proc. 11th ACM Sympos. on Things".into()));
+    db.macros
+        .push(("CONF_2020".into(), "CONF # \", 2020\"".into()));
+    let report = remove_duplicates(&mut db);
+    assert_eq!(keys(&db), vec!["a"], "{report:?}");
+}
+
+#[test]
+fn brace_only_differences_are_identical_entries() {
+    let mut db = db_of(vec![
+        entry("a", "book", &[("title", "{On} Foo"), ("note", "x")]),
+        entry("b", "book", &[("title", "On Foo"), ("note", "x")]),
+    ]);
+    let report = remove_duplicates(&mut db);
+    assert_eq!(keys(&db), vec!["a"], "{report:?}");
+    assert_eq!(report.removed[0].reason, "identical entry");
+}
+
+#[test]
+fn keywords_filled_from_duplicate_are_reported() {
+    let mut db = db_of(vec![
+        entry(
+            "a",
+            "article",
+            &[("title", "Foo"), ("author", "A. Smith"), ("doi", "10.1/x")],
+        ),
+        entry(
+            "b",
+            "article",
+            &[
+                ("title", "Foo"),
+                ("author", "Smith, A."),
+                ("doi", "10.1/x"),
+                ("keywords", "nets"),
+            ],
+        ),
+    ]);
+    let report = remove_duplicates(&mut db);
+    assert_eq!(keys(&db), vec!["a"], "{report:?}");
+    assert_eq!(report.removed[0].filled, vec!["keywords"]);
+    assert_eq!(db.get("a").unwrap().fields["keywords"], "nets");
+}
+
+#[test]
+fn differing_dider_note_of_a_duplicate_is_not_lost() {
+    let mut db = db_of(vec![
+        entry(
+            "a",
+            "article",
+            &[("title", "Foo"), ("author", "A. Smith"), ("doi", "10.1/x")],
+        ),
+        entry(
+            "b",
+            "article",
+            &[
+                ("title", "Foo"),
+                ("author", "Smith, A."),
+                ("doi", "10.1/x"),
+                ("dider_note", "Checked against the publisher version"),
+                ("dider_audit", "VERIFIED by hand"),
+            ],
+        ),
+    ]);
+    let report = remove_duplicates(&mut db);
+    assert_eq!(keys(&db), vec!["a"], "{report:?}");
+    let kept = db.get("a").unwrap();
+    assert!(
+        kept.leading_comments
+            .iter()
+            .any(|c| c.contains("Checked against the publisher version")),
+        "{kept:?}"
+    );
+    assert!(
+        kept.leading_comments
+            .iter()
+            .any(|c| c.contains("dider_audit = {VERIFIED by hand}")),
+        "{kept:?}"
+    );
+}
+
+#[test]
+fn arxiv_and_published_versions_are_kept_apart() {
+    let mut db = db_of(vec![
+        entry(
+            "arxiv",
+            "misc",
+            &[
+                ("title", "Foo"),
+                ("author", "A. Smith"),
+                ("year", "2020"),
+                ("eprint", "2001.00001"),
+                ("archivePrefix", "arXiv"),
+            ],
+        ),
+        entry(
+            "published",
+            "article",
+            &[
+                ("title", "Foo"),
+                ("author", "Smith, A."),
+                ("year", "2022"),
+                ("journal", "J. ACM"),
+                ("volume", "69"),
+                ("pages", "1--20"),
+                ("doi", "10.1145/123"),
+            ],
+        ),
+    ]);
+    let report = remove_duplicates(&mut db);
+    assert_eq!(keys(&db), vec!["arxiv", "published"]);
+    assert!(report.removed.is_empty(), "{report:?}");
+}
+
+#[test]
+fn crlf_in_values_merges_and_comment_stays_one_line() {
+    let mut db = db_of(vec![
+        entry(
+            "a",
+            "article",
+            &[
+                ("title", "Foo\r\nBar"),
+                ("author", "A. Smith"),
+                ("year", "2020"),
+                ("note", "kept"),
+                ("keywords", "alpha"),
+            ],
+        ),
+        entry(
+            "b",
+            "article",
+            &[
+                ("title", "Foo Bar"),
+                ("author", "Smith, A."),
+                ("year", "2020"),
+                ("note", "other\r\nnote"),
+                ("keywords", "beta"),
+            ],
+        ),
+    ]);
+    let report = remove_duplicates(&mut db);
+    assert_eq!(keys(&db), vec!["a"], "{report:?}");
+    let kept = db.get("a").unwrap();
+    assert_eq!(kept.fields["keywords"], "alpha, beta");
+    assert!(
+        kept.leading_comments.iter().all(|c| !c.contains('\r')),
+        "{kept:?}"
+    );
+    assert!(
+        kept.leading_comments
+            .iter()
+            .any(|c| c.contains("other note")),
+        "{kept:?}"
+    );
+}
+
+#[test]
+fn conflicting_volume_is_only_suspected() {
+    let base = |key: &str, volume: &str| {
+        entry(
+            key,
+            "article",
+            &[
+                ("title", "Foo"),
+                ("author", "A. Smith"),
+                ("year", "2020"),
+                ("volume", volume),
+            ],
+        )
+    };
+    let mut db = db_of(vec![base("a", "27"), base("b", "28")]);
+    let report = remove_duplicates(&mut db);
+    assert_eq!(keys(&db), vec!["a", "b"]);
+    assert_eq!(report.suspected[0].conflicts, vec!["volume"]);
+}
+
+#[test]
+fn cyclic_venue_macros_terminate_and_merge() {
+    let paper = |key: &str| {
+        let mut e = entry(
+            key,
+            "inproceedings",
+            &[
+                ("title", "Foo"),
+                ("author", "A. Smith"),
+                ("booktitle", "LOOP_A"),
+            ],
+        );
+        e.set_macro_field("booktitle", "LOOP_A");
+        e
+    };
+    let mut db = db_of(vec![paper("a"), paper("b")]);
+    db.macros
+        .push(("LOOP_A".into(), "LOOP_B # \", 2020\"".into()));
+    db.macros
+        .push(("LOOP_B".into(), "LOOP_A # \", 2020\"".into()));
+    let report = remove_duplicates(&mut db);
+    assert_eq!(keys(&db), vec!["a"], "{report:?}");
+}
+
+#[test]
+fn identical_entries_under_a_case_variant_key_merge() {
+    let fields = [("title", "Foo"), ("author", "A. Smith"), ("year", "2020")];
+    let mut db = db_of(vec![
+        entry("Smith2020", "article", &fields),
+        entry("smith2020", "article", &fields),
+    ]);
+    let report = remove_duplicates(&mut db);
+    assert_eq!(keys(&db), vec!["Smith2020"], "{report:?}");
+    assert_eq!(db.entries[0].former_keys, vec!["smith2020"]);
+}
+
+#[test]
+fn punctuation_only_titles_never_merge_by_title() {
+    let mut db = db_of(vec![
+        entry(
+            "a",
+            "article",
+            &[("title", "---"), ("author", "A. Smith"), ("year", "2020")],
+        ),
+        entry(
+            "b",
+            "article",
+            &[("title", "***"), ("author", "Smith, A."), ("year", "2020")],
+        ),
+    ]);
+    let report = remove_duplicates(&mut db);
+    assert_eq!(keys(&db), vec!["a", "b"]);
+    assert!(report.is_empty(), "{report:?}");
 }

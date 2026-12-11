@@ -148,16 +148,33 @@ impl SurvivorIndex<'_> {
     fn edition(&self, entry: &BibEntry) -> (BTreeSet<String>, BTreeSet<String>) {
         let mut text = String::new();
         for value in VENUE_FIELDS.iter().filter_map(|f| field(entry, f)) {
-            text.push_str(value);
-            for part in value.split('#') {
-                if let Some(expansion) = self.macros.get(&part.trim().to_lowercase()) {
-                    text.push(' ');
-                    text.push_str(expansion);
-                }
-            }
+            let mut seen = BTreeSet::new();
+            expand_macro(value, &self.macros, &mut seen, &mut text);
             text.push(' ');
         }
         years_and_ordinals(&text)
+    }
+}
+
+/// Appends `value` and, recursively, the expansion of every bare macro it
+/// references (`CONF_2020` defined as `CONF # ", 2020"` contributes both the
+/// 2020 and whatever `CONF` expands to). `seen` keeps cyclic definitions
+/// terminating.
+fn expand_macro(
+    value: &str,
+    macros: &HashMap<String, String>,
+    seen: &mut BTreeSet<String>,
+    out: &mut String,
+) {
+    out.push_str(value);
+    for part in value.split('#') {
+        let name = part.trim().to_lowercase();
+        if let Some(expansion) = macros.get(&name)
+            && seen.insert(name)
+        {
+            out.push(' ');
+            expand_macro(expansion, macros, seen, out);
+        }
     }
 }
 
@@ -268,19 +285,33 @@ pub fn candidate_dois(db: &BibDatabase) -> BTreeSet<String> {
 /// One line per distinct (removed, kept, reason), so a key repeated many
 /// times is reported once with a count, then one line per suspected pair.
 pub fn summarize(report: &DedupReport) -> Vec<String> {
-    let mut groups: Vec<(&RemovedDuplicate, usize)> = Vec::new();
+    let mut groups: Vec<(&RemovedDuplicate, usize, Vec<String>, Vec<String>)> = Vec::new();
     for dup in &report.removed {
         let same = |g: &RemovedDuplicate| {
             g.removed == dup.removed && g.kept == dup.kept && g.reason == dup.reason
         };
-        match groups.iter_mut().find(|(g, _)| same(g)) {
-            Some((_, count)) => *count += 1,
-            None => groups.push((dup, 1)),
+        match groups.iter_mut().find(|(g, _, _, _)| same(g)) {
+            Some((_, count, filled, differing)) => {
+                *count += 1;
+                for name in &dup.filled {
+                    if !filled.contains(name) {
+                        filled.push(name.clone());
+                    }
+                }
+                filled.sort();
+                for name in &dup.differing {
+                    if !differing.contains(name) {
+                        differing.push(name.clone());
+                    }
+                }
+                differing.sort();
+            }
+            None => groups.push((dup, 1, dup.filled.clone(), dup.differing.clone())),
         }
     }
     let mut lines: Vec<String> = groups
         .into_iter()
-        .map(|(d, n)| removed_line(d, n))
+        .map(|(d, n, filled, differing)| removed_line(d, n, &filled, &differing))
         .collect();
     lines.extend(report.suspected.iter().map(|s| {
         format!(
@@ -294,7 +325,7 @@ pub fn summarize(report: &DedupReport) -> Vec<String> {
     lines
 }
 
-fn removed_line(d: &RemovedDuplicate, n: usize) -> String {
+fn removed_line(d: &RemovedDuplicate, n: usize, filled: &[String], differing: &[String]) -> String {
     use std::fmt::Write as _;
     let mut line = if n == 1 {
         format!("removed duplicate [{}]", d.removed)
@@ -302,15 +333,15 @@ fn removed_line(d: &RemovedDuplicate, n: usize) -> String {
         format!("removed {n} duplicates of [{}]", d.removed)
     };
     let _ = write!(line, " (kept [{}]: {})", d.kept, d.reason);
-    if !d.filled.is_empty() {
-        let _ = write!(line, "; filled {}", d.filled.join(", "));
+    if !filled.is_empty() {
+        let _ = write!(line, "; filled {}", filled.join(", "));
     }
-    if !d.differing.is_empty() {
+    if !differing.is_empty() {
         let _ = write!(
             line,
             "; kept [{}]'s differing {}",
             d.kept,
-            d.differing.join(", ")
+            differing.join(", ")
         );
     }
     line
@@ -326,8 +357,13 @@ fn absorb(
     }
     let (mut filled, differing) = field_differences(survivor, &duplicate);
     let own_update = survivor.fields.get(UPDATE_FIELD).cloned();
+    let had_keywords = field(survivor, "keywords").is_some();
     Merger::absorb_duplicate(survivor, &duplicate);
     merge_keywords(survivor, &duplicate);
+    if !had_keywords && field(survivor, "keywords").is_some() {
+        filled.push("keywords".to_string());
+        filled.sort();
+    }
     if survivor.fields.get(UPDATE_FIELD) != own_update.as_ref() {
         filled.push(UPDATE_FIELD.to_string());
         filled.sort();
@@ -350,6 +386,7 @@ fn absorb(
             survivor.leading_comments.push(line);
         }
     }
+    preserve_differing_dider_fields(survivor, &duplicate);
     RemovedDuplicate {
         removed: duplicate.key,
         kept: survivor.key.clone(),
@@ -377,6 +414,37 @@ fn keep_foreign_update_notice(survivor: &mut BibEntry, duplicate: &BibEntry) {
     );
     if !survivor.leading_comments.contains(&line) {
         survivor.leading_comments.push(line);
+    }
+}
+
+/// `dider_*` fields are not bibliographic content, so `field_differences`
+/// leaves them out; a value the survivor lacks or overrides (a `dider_note`
+/// recording why a copy was trusted, an audit verdict) must still not
+/// vanish silently, so it stays as a comment. `dider_update` is handled
+/// separately above.
+fn preserve_differing_dider_fields(survivor: &mut BibEntry, duplicate: &BibEntry) {
+    let mut names: Vec<&String> = duplicate
+        .fields
+        .keys()
+        .filter(|n| n.starts_with("dider_") && **n != UPDATE_FIELD)
+        .collect();
+    names.sort();
+    for name in names {
+        let value = &duplicate.fields[name];
+        if value.trim().is_empty() {
+            continue;
+        }
+        if field(survivor, name.as_str()).is_some_and(|own| squash(own) == squash(value)) {
+            continue;
+        }
+        let line = format!(
+            "% dider: merged [{}] had {name} = {{{}}}",
+            duplicate.key,
+            squash(value)
+        );
+        if !survivor.leading_comments.contains(&line) {
+            survivor.leading_comments.push(line);
+        }
     }
 }
 
@@ -448,7 +516,9 @@ fn fingerprint(entry: &BibEntry) -> String {
         .fields
         .iter()
         .filter(|(k, v)| is_bibliographic(k) && !v.trim().is_empty())
-        .map(|(k, v)| (k, squash(v)))
+        // Braces only group or protect a value in BibTeX; `{On} Foo` and
+        // `On Foo` are the same content.
+        .map(|(k, v)| (k, squash(v).replace(['{', '}'], "")))
         .collect();
     fields.sort();
     let mut print = entry.entry_type.to_ascii_lowercase();
@@ -509,33 +579,74 @@ fn core_conflicts(a: &BibEntry, b: &BibEntry) -> Vec<String> {
 fn core_value(name: &str, value: &str) -> String {
     match name {
         // Surnames in order: author order is part of the citation.
+        // Accented and plain spellings of a name are the same surname.
         "author" | "editor" => Matcher::extract_lastnames(value)
             .into_iter()
             .filter(|n| n != "others" && n != "al")
+            .map(|n| {
+                n.chars()
+                    .flat_map(|c| Matcher::fold_diacritic_to_ascii(c).to_lowercase())
+                    .collect::<String>()
+            })
             .collect::<Vec<_>>()
             .join(" "),
         "title" => Merger::normalize_title(value),
         "pages" => normalize_pages(value),
-        _ => value
-            .chars()
-            .filter(|c| !matches!(c, '{' | '}' | '"') && !c.is_whitespace())
-            .collect::<String>()
-            .to_lowercase(),
+        _ => {
+            let cleaned = value
+                .chars()
+                .filter(|c| !matches!(c, '{' | '}' | '"') && !c.is_whitespace())
+                .collect::<String>()
+                .to_lowercase();
+            // `01` and `1` are the same volume, number, or year.
+            if matches!(name, "volume" | "number" | "year")
+                && !cleaned.is_empty()
+                && cleaned.bytes().all(|b| b.is_ascii_digit())
+            {
+                let trimmed = cleaned.trim_start_matches('0');
+                if trimmed.is_empty() {
+                    "0".to_string()
+                } else {
+                    trimmed.to_string()
+                }
+            } else {
+                cleaned
+            }
+        }
     }
 }
 
-/// `12--34`, `12-34` and `12–34` compare equal.
+/// `12--34`, `12-34` and `12–34` compare equal; protective braces and
+/// leading zeros on page numbers are formatting only.
 fn normalize_pages(value: &str) -> String {
-    let mut out = String::new();
+    let mut cleaned = String::new();
     for c in value.chars().filter(|c| !c.is_whitespace()) {
         let c = if matches!(c, '–' | '—' | '-') {
             '-'
         } else {
             c
         };
-        if !(c == '-' && out.ends_with('-')) {
-            out.push(c.to_ascii_lowercase());
+        if matches!(c, '{' | '}' | '"') {
+            continue;
         }
+        if !(c == '-' && cleaned.ends_with('-')) {
+            cleaned.push(c.to_ascii_lowercase());
+        }
+    }
+    let mut out = String::with_capacity(cleaned.len());
+    let mut at_run_start = true;
+    let mut chars = cleaned.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_ascii_digit() {
+            // Drop a leading zero only when another digit follows it.
+            if at_run_start && c == '0' && chars.peek().is_some_and(|n| n.is_ascii_digit()) {
+                continue;
+            }
+            at_run_start = false;
+        } else {
+            at_run_start = true;
+        }
+        out.push(c);
     }
     out
 }

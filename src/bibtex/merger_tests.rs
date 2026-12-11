@@ -497,3 +497,237 @@ fn test_merger_skips_unverified_imported_duplicate() {
     assert!(!entry.fields.contains_key("journal"));
     assert!(!entry.fields.contains_key("dider_verified"));
 }
+
+fn entry_with_key(key: &str, ty: &str, fields: &[(&str, &str)]) -> BibEntry {
+    let mut e = BibEntry::new(key, ty);
+    for (k, v) in fields {
+        e.set_field(k, v);
+    }
+    e
+}
+
+#[test]
+fn test_merger_empty_databases() {
+    let merged = Merger::merge(&BibDatabase::new(), BibDatabase::new());
+    assert!(merged.is_empty());
+    let index = MergeIndex::build(&BibDatabase::new());
+    assert_eq!(index.find_match(&BibEntry::new("x", "article")), None);
+}
+
+#[test]
+fn test_doi_index_keeps_first_entry_for_a_shared_doi() {
+    let mut target = BibDatabase::new();
+    target.insert(entry_with_key(
+        "first",
+        "article",
+        &[("doi", "10.1/x"), ("title", "One")],
+    ));
+    target.insert(entry_with_key(
+        "second",
+        "article",
+        &[("doi", "10.1/x"), ("title", "Two")],
+    ));
+    let index = MergeIndex::build(&target);
+    let query = entry_with_key("q", "article", &[("doi", "https://doi.org/10.1/X")]);
+    assert_eq!(index.find_match(&query), Some("first"));
+    assert_eq!(
+        index.find_match(&entry_with_key("SECOND", "misc", &[])),
+        Some("second")
+    );
+}
+
+#[test]
+fn test_index_learns_doi_filled_by_a_verified_merge() {
+    let mut target = BibDatabase::new();
+    target.insert(entry_with_key("k1", "article", &[("title", "Alpha Title")]));
+    let mut source = BibDatabase::new();
+    source.insert(entry_with_key(
+        "k1",
+        "article",
+        &[
+            ("title", "Alpha Title"),
+            ("doi", "10.1/new"),
+            ("dider_verified", "true"),
+        ],
+    ));
+    source.insert(entry_with_key(
+        "k2",
+        "article",
+        &[("doi", "10.1/new"), ("title", "Other")],
+    ));
+    let merged = Merger::merge(&source, target);
+    assert_eq!(merged.len(), 1, "{merged:?}");
+    assert!(merged.get("k1").is_some());
+}
+
+#[test]
+fn test_index_learns_title_filled_by_a_verified_merge() {
+    let mut target = BibDatabase::new();
+    target.insert(entry_with_key("k1", "article", &[("year", "2020")]));
+    let mut source = BibDatabase::new();
+    source.insert(entry_with_key(
+        "k1",
+        "article",
+        &[("title", "Filled Title Here"), ("dider_verified", "true")],
+    ));
+    source.insert(entry_with_key(
+        "k2",
+        "article",
+        &[("title", "Filled Title Here")],
+    ));
+    let merged = Merger::merge(&source, target);
+    assert_eq!(merged.len(), 1, "{merged:?}");
+}
+
+#[test]
+fn test_fuzzy_match_picks_the_best_candidate() {
+    let mut target = BibDatabase::new();
+    target.insert(entry_with_key(
+        "loose",
+        "article",
+        &[(
+            "title",
+            "Distributed Consensus Algorithms in Modern Cloud Networks",
+        )],
+    ));
+    target.insert(entry_with_key(
+        "close",
+        "article",
+        &[(
+            "title",
+            "Distributed Consensus Algorithms in Modern Cloud Network",
+        )],
+    ));
+    let query = entry_with_key(
+        "q",
+        "article",
+        &[(
+            "title",
+            "Distributed Consensus Algoritms in Modern Cloud Network",
+        )],
+    );
+    assert_eq!(
+        Merger::find_duplicate(&query, &target).unwrap().key,
+        "close"
+    );
+}
+
+#[test]
+fn test_keywords_are_united_from_a_verified_duplicate() {
+    let mut target = BibDatabase::new();
+    target.insert(entry_with_key(
+        "k1",
+        "article",
+        &[("title", "Title One"), ("keywords", "unverified, alpha")],
+    ));
+    let mut source = BibDatabase::new();
+    source.insert(entry_with_key(
+        "k1",
+        "article",
+        &[
+            ("title", "Title One"),
+            ("keywords", "Beta, alpha"),
+            ("dider_verified", "true"),
+        ],
+    ));
+    let merged = Merger::merge(&source, target);
+    assert_eq!(merged.get("k1").unwrap().fields["keywords"], "alpha, Beta");
+}
+
+#[test]
+fn test_foreign_update_notice_is_preserved_as_a_comment_on_merge() {
+    let other = "RETRACTION doi:10.1000/ret; for:10.1000/other";
+    let mut target = BibDatabase::new();
+    target.insert(entry_with_key(
+        "k1",
+        "article",
+        &[("title", "Title One"), ("doi", "10.1000/abc")],
+    ));
+    let mut source = BibDatabase::new();
+    source.insert(entry_with_key(
+        "src1",
+        "article",
+        &[
+            ("title", "Title One"),
+            ("doi", "10.1000/abc"),
+            ("dider_verified", "true"),
+            ("dider_update", other),
+        ],
+    ));
+    let merged = Merger::merge(&source, target);
+    let entry = merged.get("k1").unwrap();
+    assert!(!entry.fields.contains_key("dider_update"));
+    let line = format!("% dider: merged [src1] had dider_update = {{{other}}}");
+    assert!(entry.leading_comments.contains(&line), "{entry:?}");
+}
+
+#[test]
+fn test_macro_marker_is_taken_over_when_the_value_already_matches() {
+    let mut target = entry_with_key("k1", "article", &[("title", "T"), ("journal", "IPL")]);
+    let mut source = entry_with_key("src", "article", &[("title", "T")]);
+    source.set_macro_field("journal", "IPL");
+    Merger::fill_entry(&mut target, &source);
+    assert!(target.is_macro_reference("journal"), "{target:?}");
+}
+
+#[test]
+fn test_title_match_understands_latex_and_unicode() {
+    let mut target = BibDatabase::new();
+    target.insert(entry_with_key(
+        "k1",
+        "article",
+        &[("title", "Cafe Lattices")],
+    ));
+    let query = entry_with_key("q", "article", &[("title", r"\textit{Café} Lattices")]);
+    assert_eq!(Merger::find_duplicate(&query, &target).unwrap().key, "k1");
+}
+
+#[test]
+fn test_fuzzy_match_on_a_repetitive_title() {
+    let mut target = BibDatabase::new();
+    target.insert(entry_with_key(
+        "rep",
+        "article",
+        &[("title", "Aaa Bbb Aaa Bbb Aaa Bbb Aaa Bbb Aaa Bbb")],
+    ));
+    let query = entry_with_key(
+        "q",
+        "article",
+        &[("title", "Aaa Bbb Aaa Bbb Aaa Bbb Aaa Bbb Aaa Bbx")],
+    );
+    assert_eq!(Merger::find_duplicate(&query, &target).unwrap().key, "rep");
+}
+
+#[test]
+#[ignore = "design question: bibfile merge matches by title across entry types and years (conference vs journal, arXiv vs published), unlike the conservative dedup in bibfile fix; should title-only matches require the same type/year, or is filling a stub intended?"]
+fn test_title_match_across_types_and_years_design_question() {
+    let mut target = BibDatabase::new();
+    target.insert(entry_with_key(
+        "conf",
+        "inproceedings",
+        &[
+            ("title", "Foo"),
+            ("author", "A. Smith"),
+            ("year", "2019"),
+            ("booktitle", "CONF"),
+        ],
+    ));
+    let mut source = BibDatabase::new();
+    source.insert(entry_with_key(
+        "jour",
+        "article",
+        &[
+            ("title", "Foo"),
+            ("author", "Smith, A."),
+            ("year", "2021"),
+            ("journal", "J. ACM"),
+            ("dider_verified", "true"),
+        ],
+    ));
+    let merged = Merger::merge(&source, target);
+    assert_eq!(
+        merged.len(),
+        2,
+        "conference and journal versions kept apart: {merged:?}"
+    );
+}
