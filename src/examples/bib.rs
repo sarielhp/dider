@@ -162,7 +162,7 @@ pub fn run_import() {
     );
     print_example(
         "Preview the converted entries without any configuration",
-        "dider --nocfg bibfile import citations.ris",
+        "dider --nocfg bibfile import citations.ris --no-enrich",
     );
 }
 

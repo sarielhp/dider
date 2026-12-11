@@ -315,7 +315,7 @@ fn ris_date(work: &Work) -> Option<String> {
         .and_then(|d| d.parse::<u8>().ok())
         .map(|d| format!("{d:02}"))
         .unwrap_or_default();
-    Some(format!("{year}/{month:02}/{day}"))
+    Some(format!("{year}/{month:02}/{day}/"))
 }
 
 #[cfg(test)]

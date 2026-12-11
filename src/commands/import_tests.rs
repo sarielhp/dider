@@ -110,6 +110,10 @@ async fn import_without_target_or_main_bib_prints_and_writes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let _mutex = crate::config::TEST_ENV_MUTEX.lock().await;
     let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", dir.path());
+    assert!(
+        crate::commands::add::append_target(None).is_empty(),
+        "no main_bib may be configured here, or the test would append to it"
+    );
     let csl = fixture("crossref.json");
     run(csl.to_str().unwrap(), None, true).await.unwrap();
     let written: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();

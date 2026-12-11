@@ -19,16 +19,44 @@ pub async fn run(input: &str, target_file: Option<&str>, no_enrich: bool) -> any
     let mut entries = read_entries(Path::new(input))?;
     let config = Config::load();
     if !no_enrich && config.auto_enrich {
-        for entry in &mut entries {
-            let allow_ai = !entry.fields.contains_key("doi") && Config::ai_enabled();
-            let _ =
-                crate::enricher::Enricher::auto_enrich_single_entry(entry, &config, allow_ai).await;
-        }
+        enrich_new_entries(&mut entries, target_file, &config).await;
     }
     let total = entries.len();
     let added = write_entries(entries, target_file)?;
     eprintln!("Imported {added} of {total} record(s) from {input}.");
     Ok(())
+}
+
+/// Auto-enriches, as `bibfile add` does, the entries the target does not
+/// already hold (those are skipped on write anyway).
+async fn enrich_new_entries(entries: &mut [BibEntry], target_file: Option<&str>, config: &Config) {
+    let target = crate::commands::add::append_target(target_file);
+    let existing = Path::new(&target)
+        .is_file()
+        .then(|| crate::parser::load_bib_file(&target).ok())
+        .flatten()
+        .unwrap_or_default();
+    let index = MergeIndex::build(&existing);
+    let fresh: Vec<&mut BibEntry> = entries
+        .iter_mut()
+        .filter(|e| {
+            let mut probe = (*e).clone();
+            probe.key.clear();
+            index.find_match(&probe).is_none()
+        })
+        .collect();
+    if fresh.is_empty() {
+        return;
+    }
+    eprintln!(
+        "Enriching {} entr{} (pass --no-enrich to skip)...",
+        fresh.len(),
+        if fresh.len() == 1 { "y" } else { "ies" }
+    );
+    for entry in fresh {
+        let allow_ai = !entry.fields.contains_key("doi") && Config::ai_enabled();
+        let _ = crate::enricher::Enricher::auto_enrich_single_entry(entry, config, allow_ai).await;
+    }
 }
 
 /// Reads an RIS or CSL-JSON file (recognized by its content) and converts

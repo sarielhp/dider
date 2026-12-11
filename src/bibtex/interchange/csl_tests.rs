@@ -67,6 +67,22 @@ fn accepts_a_single_item_and_rejects_malformed_input() {
     assert_eq!(one.len(), 1);
     assert_eq!(one[0].kind, Kind::Book);
     assert_eq!(one[0].get(YEAR), Some("1984"));
+    let crossref_types = parse(
+        r#"[{"type": "journal-article"}, {"type": "proceedings-article"},
+            {"type": "book-chapter"}, {"type": "dissertation"}, {"type": "posted-content"}]"#,
+    )
+    .unwrap();
+    let kinds: Vec<Kind> = crossref_types.iter().map(|w| w.kind).collect();
+    assert_eq!(
+        kinds,
+        [
+            Kind::Article,
+            Kind::InProceedings,
+            Kind::InCollection,
+            Kind::PhdThesis,
+            Kind::Misc
+        ]
+    );
     assert!(parse("[{\"type\": ").is_err());
     assert!(parse("[1, 2]").is_err());
     assert!(parse("\"text\"").is_err());

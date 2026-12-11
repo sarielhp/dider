@@ -38,16 +38,21 @@ pub fn parse(content: &str) -> anyhow::Result<Vec<Work>> {
         .collect()
 }
 
+/// The kind of a CSL type; Crossref's own work types (`journal-article`,
+/// `proceedings-article`, ...) are accepted too.
 fn kind_of(csl_type: &str, genre: &str) -> Kind {
     match csl_type {
-        "article-journal" | "article-magazine" | "article-newspaper" | "review" | "review-book" => {
-            Kind::Article
+        "article-journal" | "article-magazine" | "article-newspaper" | "review" | "review-book"
+        | "journal-article" => Kind::Article,
+        "paper-conference" | "proceedings-article" => Kind::InProceedings,
+        "proceedings" => Kind::Proceedings,
+        "book" | "classic" | "monograph" | "edited-book" | "reference-book" => Kind::Book,
+        "chapter" | "entry" | "entry-dictionary" | "entry-encyclopedia" | "book-chapter"
+        | "book-section" | "book-part" | "reference-entry" => Kind::InCollection,
+        "thesis" | "dissertation" if genre.to_ascii_lowercase().contains("master") => {
+            Kind::MastersThesis
         }
-        "paper-conference" => Kind::InProceedings,
-        "book" | "classic" => Kind::Book,
-        "chapter" | "entry" | "entry-dictionary" | "entry-encyclopedia" => Kind::InCollection,
-        "thesis" if genre.to_ascii_lowercase().contains("master") => Kind::MastersThesis,
-        "thesis" => Kind::PhdThesis,
+        "thesis" | "dissertation" => Kind::PhdThesis,
         "report" => Kind::TechReport,
         "manuscript" => Kind::Unpublished,
         _ => Kind::Misc,

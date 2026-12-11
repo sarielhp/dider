@@ -87,15 +87,29 @@ pub fn parse_given_first(name: &str) -> Person {
 }
 
 /// A RIS author: `Last, First, Suffix`. A name without a comma is one
-/// indivisible name (`World Health Organization`), as Zotero reads it.
+/// indivisible name (`World Health Organization`), as Zotero reads it,
+/// unless it has an initial (`S. Har-Peled`, as IEEE writes authors).
 pub fn parse_ris_name(name: &str) -> Person {
     let parts: Vec<&str> = name.split(',').map(str::trim).collect();
     match parts.as_slice() {
+        [single] if has_initial(single) => parse_given_first(single),
         [single] => Person::literal(single),
         [family, given] => person(family, given, ""),
         [family, given, suffix, ..] => person(family, given, suffix),
         [] => Person::default(),
     }
+}
+
+/// True when some word before the last is an initial (`J.`, `J`, `J.-P.`).
+fn has_initial(name: &str) -> bool {
+    let words: Vec<&str> = name.split_whitespace().collect();
+    words.len() > 1
+        && words[..words.len() - 1].iter().any(|w| {
+            let letters: Vec<char> = w.chars().filter(|c| c.is_alphabetic()).collect();
+            letters.iter().all(|c| c.is_uppercase())
+                && letters.len() <= 2
+                && (w.ends_with('.') || letters.len() == 1)
+        })
 }
 
 fn person(family: &str, given: &str, suffix: &str) -> Person {
@@ -205,6 +219,20 @@ mod tests {
         assert_eq!(p.suffix, "Jr.");
         let q = parse_ris_name("World Health Organization");
         assert_eq!(q, Person::literal("World Health Organization"));
+        assert_eq!(parse_ris_name("NASA"), Person::literal("NASA"));
+        for (ieee, family, given) in [
+            ("S. Har-Peled", "Har-Peled", "S."),
+            ("J.-P. Serre", "Serre", "J.-P."),
+            ("K He", "He", "K"),
+            ("Mark de Berg", "Mark de Berg", ""),
+        ] {
+            let p = parse_ris_name(ieee);
+            assert_eq!(
+                (p.family.as_str(), p.given.as_str()),
+                (family, given),
+                "{ieee}"
+            );
+        }
         assert_eq!(p.ris_name(), "Smith, John A., Jr.");
         assert_eq!(Person::literal("ACM").ris_name(), "ACM");
     }

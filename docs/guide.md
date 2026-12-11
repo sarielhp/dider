@@ -218,7 +218,7 @@ dider bibfile import library.json -f paper.bib
 dider bibfile import citations.ris -f paper.bib --no-enrich
 
 # Preview the converted entries on stdout without any configuration:
-dider --nocfg bibfile import citations.ris
+dider --nocfg bibfile import citations.ris --no-enrich
 ```
 
 - **Format detection**: The format is recognized from the content (`TY  - ` lines or a JSON array/object), not the file extension.
