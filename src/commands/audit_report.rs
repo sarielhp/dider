@@ -38,6 +38,9 @@ pub(super) struct AuditSummary {
     pub historical_unverified: usize,
     pub modern_unverified: usize,
     pub hallucinations: usize,
+    /// Audited items with at least one serious publisher notice
+    /// (retraction, withdrawal, expression of concern, ...).
+    pub serious_notices: usize,
     /// Percentage of verified entries, 0-100 (100 for an empty file).
     pub integrity_score: f64,
     /// `LOW`, `MEDIUM` or `HIGH`.
@@ -58,6 +61,7 @@ impl AuditSummary {
         let hallucinations = count(&|s| matches!(s, AuditStatus::Hallucination(_)));
         let modern_unverified =
             total.saturating_sub(verified + historical_unverified + hallucinations);
+        let serious_notices = audited.iter().filter(|a| a.updates.has_serious()).count();
         let integrity_score = if total == 0 {
             100.0
         } else {
@@ -69,28 +73,46 @@ impl AuditSummary {
             historical_unverified,
             modern_unverified,
             hallucinations,
+            serious_notices,
             integrity_score,
-            risk: risk_label(hallucinations, modern_unverified),
-            verdict: verdict_text(hallucinations, modern_unverified, historical_unverified),
+            risk: risk_label(hallucinations, modern_unverified, serious_notices),
+            verdict: verdict_text(
+                hallucinations,
+                modern_unverified,
+                historical_unverified,
+                serious_notices,
+            ),
         }
     }
 }
 
-fn risk_label(hallucinations: usize, modern_unverified: usize) -> &'static str {
-    if modern_unverified + hallucinations == 0 {
-        "LOW"
-    } else if hallucinations == 0 && modern_unverified <= 2 {
+fn risk_label(
+    hallucinations: usize,
+    modern_unverified: usize,
+    serious_notices: usize,
+) -> &'static str {
+    if hallucinations > 0 || modern_unverified > 2 {
+        "HIGH"
+    } else if modern_unverified > 0 || serious_notices > 0 {
         "MEDIUM"
     } else {
-        "HIGH"
+        "LOW"
     }
 }
 
-fn verdict_text(hallucinations: usize, modern: usize, historical: usize) -> &'static str {
+fn verdict_text(
+    hallucinations: usize,
+    modern: usize,
+    historical: usize,
+    serious_notices: usize,
+) -> &'static str {
     if hallucinations > 0 || modern > 3 {
         "Strong evidence of unvetted LLM reference generation."
     } else if modern > 0 {
         "Moderate anomaly rate. Verify unindexed citations manually."
+    } else if serious_notices > 0 {
+        "Citations are authentic, but some cite retracted or withdrawn work; \
+         see the publisher notices section."
     } else if historical > 0 {
         "All modern citations verified; classical works require digital archive consultation."
     } else {
@@ -395,6 +417,9 @@ fn print_audit_verdict(summary: &AuditSummary) {
         "----------------------------------------------------".bold()
     );
     println!("Integrity Score: {:.1}%", summary.integrity_score);
+    if summary.serious_notices > 0 {
+        println!("Publisher notices (serious): {}", summary.serious_notices);
+    }
     if summary.historical_unverified > 0 {
         println!(
             "Historical Works (<1950): {} unindexed in modern registries (digital archive review recommended)",

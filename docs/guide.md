@@ -864,7 +864,7 @@ When a command fails before it has a report (file not found, unparsable file, `m
 | `mode` | string | `in_place`, `output`, or `dry_run` |
 | `written_to` | string or null | Path written (the file itself or the `-o` path); `null` for a dry run |
 | `backup` | string or null | Backup copy created by this run, if any |
-| `summary` | object | `total`, `verified`, `historical_unverified`, `modern_unverified`, `hallucinations` (numbers), `integrity_score` (percent verified, 0-100, unrounded), `risk` (`LOW`, `MEDIUM`, `HIGH`), `verdict` (string) |
+| `summary` | object | `total`, `verified`, `historical_unverified`, `modern_unverified`, `hallucinations`, `serious_notices` (audited items with at least one serious publisher notice: retraction, withdrawal, expression of concern, ...) (numbers), `integrity_score` (percent verified, 0-100, unrounded), `risk` (`LOW`, `MEDIUM`, `HIGH`; at least `MEDIUM` when `serious_notices` is non-zero), `verdict` (string) |
 | `duplicates` | object | `removed`: entries folded into an earlier copy (`removed`, `kept`, `reason`, `filled`, `differing`); `suspected`: likely duplicates left alone (`key`, `other`, `reason`, `conflicts`) |
 | `updates_unavailable` | number | Verified DOIs whose Crossref update-notice lookup failed this run (re-run later) |
 | `entries` | array | One object per audited entry after syntax repair and duplicate removal, in that order (see below) |

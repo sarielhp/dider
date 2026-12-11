@@ -1,4 +1,5 @@
 use super::*;
+use crate::resolvers::crossref_updates::{UpdateKind, UpdateNotice, UpdateRelation};
 
 #[test]
 fn test_audit_title_similarity() {
@@ -850,6 +851,7 @@ fn test_audit_json_report_shape_for_every_status() {
     assert_eq!(s["historical_unverified"], 1);
     assert_eq!(s["modern_unverified"], 0);
     assert_eq!(s["hallucinations"], 2);
+    assert_eq!(s["serious_notices"], 0);
     assert_eq!(s["integrity_score"], 25.0);
     assert_eq!(s["risk"], "HIGH");
     assert_eq!(
@@ -891,6 +893,76 @@ fn test_audit_summary_of_empty_bibliography_is_clean() {
     assert_eq!(
         summary.verdict,
         "Citations appear authentic and registry-verified."
+    );
+    assert_eq!(summary.serious_notices, 0);
+}
+
+fn summary_notice(kind: UpdateKind) -> UpdateNotice {
+    UpdateNotice {
+        kind,
+        relation: UpdateRelation::UpdatedBy,
+        doi: Some("10.1000/notice".to_string()),
+        date: Some("2020-01-01".to_string()),
+        sources: vec!["publisher".to_string()],
+    }
+}
+
+fn audited_verified_with_notice(kind: UpdateKind) -> AuditedItem {
+    let mut item = audited(
+        "noticed",
+        AuditStatus::Verified {
+            source: "doi".to_string(),
+            resolved_title: "Title noticed".to_string(),
+            fixed_doi: None,
+        },
+    );
+    item.updates = UpdateCheck::Checked(vec![summary_notice(kind)]);
+    item
+}
+
+#[test]
+fn test_audit_summary_serious_notice_raises_risk_and_changes_verdict() {
+    let summary =
+        report::AuditSummary::from_items(&[audited_verified_with_notice(UpdateKind::Retraction)]);
+    assert_eq!(summary.serious_notices, 1);
+    assert_eq!(summary.integrity_score, 100.0);
+    assert_eq!(summary.risk, "MEDIUM");
+    assert_eq!(
+        summary.verdict,
+        "Citations are authentic, but some cite retracted or withdrawn work; \
+         see the publisher notices section."
+    );
+}
+
+#[test]
+fn test_audit_summary_correction_only_notice_changes_nothing() {
+    let summary =
+        report::AuditSummary::from_items(&[audited_verified_with_notice(UpdateKind::Correction)]);
+    assert_eq!(summary.serious_notices, 0);
+    assert_eq!(summary.integrity_score, 100.0);
+    assert_eq!(summary.risk, "LOW");
+    assert_eq!(
+        summary.verdict,
+        "Citations appear authentic and registry-verified."
+    );
+}
+
+#[test]
+fn test_audit_summary_hallucination_with_serious_notice_stays_high() {
+    let mut item = audited(
+        "fake",
+        AuditStatus::Hallucination(HallucinationReason::FabricatedDOI {
+            doi: DEAD_DOI.to_string(),
+            status_code: Some(404),
+        }),
+    );
+    item.updates = UpdateCheck::Checked(vec![summary_notice(UpdateKind::Withdrawal)]);
+    let summary = report::AuditSummary::from_items(&[item]);
+    assert_eq!(summary.serious_notices, 1);
+    assert_eq!(summary.risk, "HIGH");
+    assert_eq!(
+        summary.verdict,
+        "Strong evidence of unvetted LLM reference generation."
     );
 }
 
