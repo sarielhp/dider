@@ -144,6 +144,14 @@ fn test_canonical_latex_config_enrich_routes() {
         })
     ));
 
+    let cli = parse_cli(&["dider", "latex", "fix-keys-one", "paper.tex"]).expect("l f1");
+    assert!(matches!(
+        cli.command,
+        Some(Commands::Latex {
+            action: commands::latex::LatexAction::FixKeysOne { .. }
+        })
+    ));
+
     let cli = parse_cli(&["dider", "config", "show"]).expect("c s");
     assert!(matches!(
         cli.command,
@@ -385,6 +393,34 @@ fn test_cli_enrich_and_latex_subcommands() {
             "extracted.bib",
         ],
         vec!["dider", "latex", "fix-keys", "paper.tex"],
+        vec![
+            "dider",
+            "latex",
+            "fix-keys",
+            "paper.tex",
+            "-b",
+            "a.bib",
+            "-b",
+            "b.bib",
+        ],
+        vec![
+            "dider",
+            "latex",
+            "fix-keys",
+            "paper.tex",
+            "-s",
+            "bbt",
+            "-c",
+            "--no-backup",
+        ],
+        vec![
+            "dider",
+            "latex",
+            "fix-keys-one",
+            "paper.tex",
+            "-b",
+            "refs.bib",
+        ],
         vec!["dider", "latex", "check", "paper.tex", "-E"],
     ];
     for cmd in latex_cmds {
@@ -423,6 +459,7 @@ const ALL_EXAMPLE_SUBCOMMANDS: &[&[&str]] = &[
     &["latex", "check"],
     &["latex", "extract"],
     &["latex", "fix-keys"],
+    &["latex", "fix-keys-one"],
     &["latex"],
     &[],
 ];
@@ -510,6 +547,7 @@ fn test_mandatory_positional_arguments_rejected_when_missing() {
         vec!["dider", "latex", "check"],
         vec!["dider", "latex", "extract"],
         vec!["dider", "latex", "fix-keys"],
+        vec!["dider", "latex", "fix-keys-one"],
         vec!["dider", "bibfile", "add"],
         vec!["dider", "bibfile", "find"],
         vec!["dider", "bibfile", "add"],
@@ -554,10 +592,15 @@ fn test_mandatory_positional_arguments_rejected_when_missing() {
 
 #[test]
 fn test_fix_keys_diagnostic_message() {
-    let content = std::fs::read_to_string("src/commands/fix_keys.rs").expect("read fix_keys.rs");
+    let content =
+        std::fs::read_to_string("src/commands/fix_keys_one.rs").expect("read fix_keys_one.rs");
     assert!(
         content.contains("dider bibfile format keys -i <file.bib>"),
-        "fix_keys.rs must suggest canonical format keys command"
+        "fix_keys_one.rs must suggest canonical format keys command"
+    );
+    assert!(
+        content.contains("dider latex fix-keys <file.tex>"),
+        "fix_keys_one.rs must suggest the one-step re-keying command"
     );
 }
 
@@ -976,7 +1019,9 @@ fn test_diagnostic_messages_cite_canonical_commands() {
     assert!(check_content.contains("dider config set main <path>"));
 
     let fix_content = std::fs::read_to_string("src/commands/fix_keys.rs").unwrap();
-    assert!(fix_content.contains("dider latex fix-keys"));
+    assert!(fix_content.contains("dider latex fix-keys <file.tex>"));
+    let fix_one_content = std::fs::read_to_string("src/commands/fix_keys_one.rs").unwrap();
+    assert!(fix_one_content.contains("dider latex fix-keys-one <file.tex>"));
 
     let format_keys_content = std::fs::read_to_string("src/commands/format_keys.rs").unwrap();
     assert!(format_keys_content.contains("dider bibfile format keys"));

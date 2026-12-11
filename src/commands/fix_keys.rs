@@ -1,570 +1,412 @@
-use crate::latex_parser::{CITE_ARG_GROUP, CITE_CMD_START, is_multicite_command};
-use std::collections::HashMap;
-use std::path::Path;
+//! `dider latex fix-keys`: re-keys a paper's bibliography files (as
+//! `dider bibfile format keys -i` does) and rewrites the paper's `\cite` keys
+//! in one step. Everything is computed in memory first; files are then
+//! staged beside their targets and swapped in together, so a failure leaves
+//! the bibliography and the paper consistent.
 
-pub fn replace_citation_keys(content: &str, fixes: &HashMap<String, String>) -> String {
-    let mut output = String::with_capacity(content.len());
-    let mut cursor = 0;
-    for caps in CITE_CMD_START.captures_iter(content) {
-        let Some(command) = caps.get(0) else {
-            continue;
-        };
-        if command.start() < cursor || crate::latex_parser::is_non_citation_command(&caps[1]) {
-            continue;
-        }
-        output.push_str(&content[cursor..command.end()]);
-        cursor = command.end();
-        let multiple = is_multicite_command(&caps[1]);
-        while let Some(group) = CITE_ARG_GROUP.captures(&content[cursor..]) {
-            output.push_str(&group[1]);
-            output.push_str(&replace_in_cite_group(&group[2], fixes));
-            output.push_str(&group[3]);
-            let Some(whole) = group.get(0) else {
-                break;
-            };
-            cursor += whole.end();
-            if !multiple {
-                break;
-            }
-        }
-    }
-    output.push_str(&content[cursor..]);
-    output
+use crate::commands::fix_keys_one::{merge_fixes, replace_citation_keys};
+use crate::commands::format_keys::{Rekeyed, rekey_bib_text};
+use crate::fs_utils::{FileLockGuard, ensure_backup_file, format_display_path};
+use crate::key_generator::KeyGenerator;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+/// User-facing options of `dider latex fix-keys`.
+#[derive(Debug, Clone, Default)]
+pub struct FixKeysOptions {
+    /// Bibliography files given with `-b`; empty means discover them.
+    pub bibs: Vec<String>,
+    pub key_style: Option<String>,
+    pub dry_run: bool,
+    pub no_backup: bool,
 }
 
-fn replace_in_cite_group(keys_str: &str, fixes: &HashMap<String, String>) -> String {
-    keys_str
-        .split(',')
-        .map(|raw| {
-            let trimmed = raw.trim();
-            if let Some(new_key) = fixes.get(trimmed) {
-                if !crate::key_generator::KeyGenerator::is_valid_citation_key(new_key) {
-                    eprintln!(
-                        "{}",
-                        crate::ui::warning(&format!("skipping unsafe replacement key '{new_key}'"))
-                    );
-                    return raw.to_string();
-                }
-                let leading: String = raw.chars().take_while(|c| c.is_whitespace()).collect();
-                let trailing: String = raw
-                    .chars()
-                    .rev()
-                    .take_while(|c| c.is_whitespace())
-                    .collect();
-                format!("{leading}{new_key}{trailing}")
-            } else {
-                raw.to_string()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(",")
+/// Swaps one staged file over its target (injectable for failure tests).
+pub(crate) type Swap<'a> = dyn FnMut(tempfile::NamedTempFile, &Path) -> anyhow::Result<()> + 'a;
+
+/// What the run depends on besides the options: the bibliography that must
+/// not be re-keyed unless named with `-b`, and the final file swap.
+pub(crate) struct RunEnv<'a> {
+    pub protected_bib: Option<PathBuf>,
+    pub swap: &'a mut Swap<'a>,
 }
 
-fn load_fixes_from_bib(path: &Path) -> anyhow::Result<HashMap<String, String>> {
-    let db = crate::parser::load_bib_file(path)?;
-    let mut fixes = HashMap::new();
-    for entry in db.entries {
-        for former in entry.former_keys {
-            if former == entry.key {
-                continue;
-            }
-            if crate::key_generator::KeyGenerator::is_valid_citation_key(&former)
-                && crate::key_generator::KeyGenerator::is_valid_citation_key(&entry.key)
-                && let Some(existing) = fixes.insert(former.clone(), entry.key.clone())
-                && existing != entry.key
-            {
-                anyhow::bail!(
-                    "Conflicting former-key mappings in {}: key '{}' is claimed by both '{}' and '{}'",
-                    path.display(),
-                    former,
-                    existing,
-                    entry.key
-                );
-            }
-        }
+/// One bibliography file read and re-keyed in memory.
+pub(crate) struct BibPlan {
+    pub path: PathBuf,
+    pub original: String,
+    pub rekeyed: Rekeyed,
+}
+
+impl BibPlan {
+    /// `(old, new)` for every entry, in entry order.
+    fn key_pairs(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.rekeyed
+            .original_keys
+            .iter()
+            .zip(&self.rekeyed.db.entries)
+            .map(|(old, entry)| (old.as_str(), entry.key.as_str()))
     }
-    let ambiguous: Vec<_> = fixes
-        .iter()
-        .filter(|(_, to)| fixes.contains_key(to.as_str()))
-        .map(|(f, t)| format!("{f} -> {t}"))
-        .collect();
+
+    fn renames(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.key_pairs().filter(|(old, new)| old != new)
+    }
+}
+
+/// A file whose content changes, with its current bytes for rollback.
+pub(crate) struct PendingWrite {
+    pub path: PathBuf,
+    pub original: String,
+    pub updated: String,
+}
+
+pub async fn run(file_path: &str, opts: FixKeysOptions) -> anyhow::Result<()> {
+    let protected_bib = protected_main_bib();
+    let mut swap = crate::fs_utils::persist_staged;
+    let mut env = RunEnv {
+        protected_bib,
+        swap: &mut swap,
+    };
+    run_with(file_path, &opts, &mut env)
+}
+
+/// The globally configured main bibliography (empty under `--nocfg`).
+fn protected_main_bib() -> Option<PathBuf> {
+    let config = crate::config::Config::load();
+    let main = config.global_main_bib.trim();
+    if main.is_empty() {
+        return None;
+    }
+    let expanded = crate::config::expand_tilde(main);
+    Path::new(&expanded).canonicalize().ok()
+}
+
+pub(crate) fn run_with(
+    file_path: &str,
+    opts: &FixKeysOptions,
+    env: &mut RunEnv<'_>,
+) -> anyhow::Result<()> {
     anyhow::ensure!(
-        ambiguous.is_empty(),
-        "former-key mappings are not idempotent (rename chain): {}. Re-run 'dider bibfile format keys' to regenerate clean former-key comments.",
-        ambiguous.join(", ")
+        !file_path.is_empty(),
+        "Usage: dider latex fix-keys <file.tex> [-b <file.bib>]"
     );
-    Ok(fixes)
-}
+    let raw = Path::new(file_path);
+    anyhow::ensure!(raw.exists(), "file not found: {}", file_path);
+    let tex_path = crate::fs_utils::resolved_write_target(raw)?;
+    let bib_paths = resolve_bib_paths(&tex_path, &opts.bibs, env.protected_bib.as_deref())?;
+    let docs = crate::latex_parser::LatexParser::extract_document_files(&tex_path)
+        .unwrap_or_else(|_| vec![tex_path.clone()]);
+    let style = opts
+        .key_style
+        .clone()
+        .unwrap_or_else(crate::config::Config::key_style_resolved);
 
-fn resolve_fixes_source(
-    tex_path: &Path,
-    bib_arg: Option<&str>,
-) -> anyhow::Result<HashMap<String, String>> {
-    let tex_dir = tex_path.parent().unwrap_or(Path::new("."));
+    // A dry run creates nothing on disk, not even lock files.
+    let _locks = if opts.dry_run {
+        Vec::new()
+    } else {
+        lock_all(&bib_paths, &docs)?
+    };
+    let plans = plan_bibs(&bib_paths, &style)?;
+    check_key_collisions(&plans)?;
+    let fixes = build_cite_mapping(&plans)?;
+    let writes = collect_writes(&plans, &docs, &fixes)?;
 
-    // 1. Explicit bibliography passed
-    if let Some(explicit_bib) = bib_arg {
-        let p = Path::new(explicit_bib);
-        anyhow::ensure!(
-            p.exists(),
-            "Specified bibliography file not found: {}",
-            explicit_bib
-        );
-        return load_fixes_from_bib(p);
-    }
-
-    // 2. Discover from \bibliography or \addbibresource
-    if let Ok(discovered) = crate::latex_parser::LatexParser::extract_bib_files(tex_path) {
-        let mut aggregated = HashMap::new();
-        for bib_file in discovered {
-            if bib_file.exists() {
-                let fixes = load_fixes_from_bib(&bib_file)?;
-                for (from, to) in fixes {
-                    if let Some(existing) = aggregated.insert(from.clone(), to.clone())
-                        && existing != to
-                    {
-                        anyhow::bail!(
-                            "Conflicting former-key mappings across bibliography files: key '{}' maps to both '{}' and '{}'",
-                            from,
-                            existing,
-                            to
-                        );
-                    }
-                }
-            }
-        }
-        if !aggregated.is_empty() {
-            return Ok(aggregated);
-        }
-    }
-
-    // 3. Matching <tex_stem>.bib in tex_dir
-    if let Some(stem) = tex_path.file_stem().and_then(|s| s.to_str()) {
-        let candidate = tex_dir.join(format!("{}.bib", stem));
-        if candidate.exists() {
-            let fixes = load_fixes_from_bib(&candidate)?;
-            if !fixes.is_empty() {
-                return Ok(fixes);
-            }
-        }
-    }
-
-    anyhow::bail!(
-        "No former-key comments found in bibliography. Run 'dider bibfile format keys -i <file.bib>' first."
-    );
-}
-
-pub async fn run(file_path: &str, bib_arg: Option<&str>) -> anyhow::Result<()> {
-    if file_path.is_empty() {
-        anyhow::bail!("Usage: dider latex fix-keys <file.tex> [--bib <file.bib>]");
-    }
-
-    let raw_tex_path = Path::new(file_path);
-    if !raw_tex_path.exists() {
-        anyhow::bail!("file not found: {}", file_path);
-    }
-    let tex_path = crate::fs_utils::resolved_write_target(raw_tex_path)?;
-    let fixes = resolve_fixes_source(&tex_path, bib_arg)?;
-
-    if fixes.is_empty() {
-        println!("No fixes to apply.");
+    report_renames(&plans);
+    if opts.dry_run {
+        report_dry_run(&writes);
         return Ok(());
     }
-
-    let docs = crate::latex_parser::LatexParser::extract_document_files(&tex_path)
-        .unwrap_or_else(|_| vec![tex_path.to_path_buf()]);
-
-    for doc in &docs {
-        let _lock = crate::fs_utils::lock_file_exclusive(doc)?;
-        apply_to_document(doc, &fixes)?;
+    if writes.is_empty() {
+        println!("No changes: bibliography keys and \\cite commands are already up to date.");
+        return Ok(());
     }
-
+    if !opts.no_backup {
+        for w in &writes {
+            ensure_backup_file(&w.path)?;
+        }
+    }
+    commit_writes(&writes, env.swap)?;
+    report_written(&writes, &plans);
     Ok(())
 }
 
-fn apply_to_document(tex_path: &Path, fixes: &HashMap<String, String>) -> anyhow::Result<()> {
-    let file_path = tex_path.display();
-    let content = std::fs::read_to_string(tex_path)?;
-
-    let updated = replace_citation_keys(&content, fixes);
-    if updated != content {
-        crate::fs_utils::replace_atomically(tex_path, updated.as_bytes())?;
-        println!("Updated keys in {}.", file_path);
-    } else {
-        println!("No keys to update in {}.", file_path);
+/// The `.bib` files to re-key: those given with `-b`, or else the ones the
+/// document names in `\bibliography` / `\addbibresource` (following
+/// `\input`). Discovery never picks the configured main bibliography.
+pub(crate) fn resolve_bib_paths(
+    tex_path: &Path,
+    explicit: &[String],
+    protected: Option<&Path>,
+) -> anyhow::Result<Vec<PathBuf>> {
+    if !explicit.is_empty() {
+        let mut seen = BTreeSet::new();
+        let mut out = Vec::new();
+        for b in explicit {
+            let p = Path::new(b);
+            anyhow::ensure!(p.exists(), "Specified bibliography file not found: {b}");
+            let resolved = p.canonicalize()?;
+            if seen.insert(resolved.clone()) {
+                out.push(resolved);
+            }
+        }
+        return Ok(out);
     }
+    let found = crate::latex_parser::LatexParser::extract_bib_files(tex_path)?;
+    anyhow::ensure!(
+        !found.is_empty(),
+        "No bibliography found: {} names no existing .bib file in \\bibliography or \\addbibresource \
+         (files outside the document's directory are ignored). Pass it with -b <file.bib>.",
+        tex_path.display()
+    );
+    if let Some(main) = protected
+        && let Some(hit) = found.iter().find(|p| p.as_path() == main)
+    {
+        anyhow::bail!(
+            "Refusing to re-key the configured main bibliography {} found through the document; \
+             pass it with -b to re-key it on purpose.",
+            hit.display()
+        );
+    }
+    Ok(found)
+}
 
+/// Locks every file that may be written, in a fixed order.
+fn lock_all(bibs: &[PathBuf], docs: &[PathBuf]) -> anyhow::Result<Vec<FileLockGuard>> {
+    let ordered: BTreeSet<&PathBuf> = bibs.iter().chain(docs).collect();
+    ordered
+        .into_iter()
+        .map(|p| crate::fs_utils::lock_file_exclusive(p))
+        .collect()
+}
+
+pub(crate) fn plan_bibs(paths: &[PathBuf], style: &str) -> anyhow::Result<Vec<BibPlan>> {
+    paths
+        .iter()
+        .map(|path| {
+            let original = std::fs::read_to_string(path).map_err(|e| {
+                anyhow::anyhow!("failed to read bib file '{}': {e}", path.display())
+            })?;
+            let rekeyed = rekey_bib_text(&original, path, style)?;
+            Ok(BibPlan {
+                path: path.clone(),
+                original,
+                rekeyed,
+            })
+        })
+        .collect()
+}
+
+/// A key used by two entries of one file is refused: BibTeX resolves
+/// `\cite{dup}` to the first entry, but each entry gets its own new key, so
+/// no single rewrite is correct.
+fn check_duplicate_keys(plan: &BibPlan) -> anyhow::Result<()> {
+    let mut seen = HashSet::new();
+    for (old, _) in plan.key_pairs() {
+        anyhow::ensure!(
+            seen.insert(old),
+            "Duplicate key '{old}' in {}: two entries share it, so its \\cite commands \
+             cannot be rewritten. Rename or remove one of the entries first.",
+            plan.path.display()
+        );
+    }
     Ok(())
+}
+
+/// No key may appear twice in one file. Two bibliography files must not end
+/// with the same key for different entries, and a key shared by two files
+/// (the same entry kept in both) must become the same new key in each.
+pub(crate) fn check_key_collisions(plans: &[BibPlan]) -> anyhow::Result<()> {
+    for plan in plans {
+        check_duplicate_keys(plan)?;
+    }
+    let mut by_new: HashMap<&str, (&Path, &str)> = HashMap::new();
+    let mut by_old: HashMap<&str, (&Path, &str)> = HashMap::new();
+    for plan in plans {
+        for (old, new) in plan.key_pairs() {
+            let here = plan.path.as_path();
+            if let Some(&(file, other_old)) = by_new.get(new)
+                && file != here
+                && other_old != old
+            {
+                anyhow::bail!(
+                    "Key collision: '{old}' in {} and '{other_old}' in {} would both become '{new}'. \
+                     Re-key the files separately or merge them first.",
+                    here.display(),
+                    file.display()
+                );
+            }
+            if let Some(&(file, other_new)) = by_old.get(old)
+                && file != here
+                && other_new != new
+            {
+                anyhow::bail!(
+                    "Key '{old}' appears in {} and {} but would become '{other_new}' and '{new}'. \
+                     Remove the duplicate entry first.",
+                    file.display(),
+                    here.display()
+                );
+            }
+            by_new.entry(new).or_insert((here, old));
+            by_old.entry(old).or_insert((here, new));
+        }
+    }
+    Ok(())
+}
+
+/// The `\cite` rewrite map: this run's renames, plus older `% former-key:`
+/// records whose key is no longer used by any entry. All keys are replaced
+/// in one pass, so a key that moved to another entry in this run is safe.
+pub(crate) fn build_cite_mapping(plans: &[BibPlan]) -> anyhow::Result<HashMap<String, String>> {
+    let live: HashSet<&str> = plans
+        .iter()
+        .flat_map(|p| p.key_pairs())
+        .map(|(_, n)| n)
+        .collect();
+    let mut renames = HashMap::new();
+    for plan in plans {
+        let own = plan
+            .renames()
+            .map(|(o, n)| (o.to_string(), n.to_string()))
+            .collect();
+        merge_fixes(&mut renames, own)?;
+    }
+    let mut historical = HashMap::new();
+    for plan in plans {
+        let mut own = HashMap::new();
+        for entry in &plan.rekeyed.db.entries {
+            for former in &entry.former_keys {
+                let usable = former != &entry.key
+                    && !live.contains(former.as_str())
+                    && !renames.contains_key(former)
+                    && KeyGenerator::is_valid_citation_key(former);
+                if usable && let Some(prev) = own.insert(former.clone(), entry.key.clone()) {
+                    anyhow::ensure!(
+                        prev == entry.key,
+                        "Conflicting former-key mappings in {}: key '{former}' is claimed by both '{prev}' and '{}'",
+                        plan.path.display(),
+                        entry.key
+                    );
+                }
+            }
+        }
+        merge_fixes(&mut historical, own)?;
+    }
+    renames.extend(historical);
+    Ok(renames)
+}
+
+/// Every file whose content changes: re-keyed `.bib` files first, then the
+/// document and its `\input` files.
+pub(crate) fn collect_writes(
+    plans: &[BibPlan],
+    docs: &[PathBuf],
+    fixes: &HashMap<String, String>,
+) -> anyhow::Result<Vec<PendingWrite>> {
+    let mut writes: Vec<PendingWrite> = plans
+        .iter()
+        .filter(|p| p.rekeyed.formatted != p.original)
+        .map(|p| PendingWrite {
+            path: p.path.clone(),
+            original: p.original.clone(),
+            updated: p.rekeyed.formatted.clone(),
+        })
+        .collect();
+    if fixes.is_empty() {
+        return Ok(writes);
+    }
+    for doc in docs {
+        let original = std::fs::read_to_string(doc)
+            .map_err(|e| anyhow::anyhow!("failed to read {}: {e}", doc.display()))?;
+        let updated = replace_citation_keys(&original, fixes);
+        if updated != original {
+            writes.push(PendingWrite {
+                path: doc.clone(),
+                original,
+                updated,
+            });
+        }
+    }
+    Ok(writes)
+}
+
+/// Stages every new file beside its target, then swaps them in. A staging
+/// failure changes nothing; a swap failure restores, from their original
+/// content, the files already swapped and the failing one (a swap may fail
+/// after its rename, e.g. while syncing the directory).
+pub(crate) fn commit_writes(writes: &[PendingWrite], swap: &mut Swap<'_>) -> anyhow::Result<()> {
+    let staged = writes
+        .iter()
+        .map(|w| crate::fs_utils::stage_replacement(&w.path, w.updated.as_bytes()))
+        .collect::<anyhow::Result<Vec<_>>>()
+        .map_err(|e| e.context("could not stage the new files; nothing was changed"))?;
+    for (done, (temp, w)) in staged.into_iter().zip(writes).enumerate() {
+        if let Err(err) = swap(temp, &w.path) {
+            return Err(rollback(&writes[..=done], err));
+        }
+    }
+    Ok(())
+}
+
+fn rollback(done: &[PendingWrite], err: anyhow::Error) -> anyhow::Error {
+    let failed: Vec<String> = done
+        .iter()
+        .filter_map(|w| {
+            crate::fs_utils::replace_atomically(&w.path, w.original.as_bytes())
+                .err()
+                .map(|e| format!("{}: {e}", w.path.display()))
+        })
+        .collect();
+    if failed.is_empty() {
+        err.context("fix-keys failed; every file was restored, nothing was changed")
+    } else {
+        err.context(format!(
+            "fix-keys failed and could not restore: {}",
+            failed.join("; ")
+        ))
+    }
+}
+
+fn report_renames(plans: &[BibPlan]) {
+    for plan in plans {
+        let renames: Vec<_> = plan.renames().collect();
+        if renames.is_empty() {
+            continue;
+        }
+        println!(
+            "{}: {} key(s) renamed",
+            format_display_path(&plan.path),
+            renames.len()
+        );
+        for (old, new) in renames {
+            println!("  {old} -> {new}");
+        }
+    }
+}
+
+fn report_dry_run(writes: &[PendingWrite]) {
+    if writes.is_empty() {
+        println!("Dry run: nothing would change.");
+        return;
+    }
+    println!("Dry run: would update {} file(s):", writes.len());
+    for w in writes {
+        println!("  {}", format_display_path(&w.path));
+    }
+}
+
+fn report_written(writes: &[PendingWrite], plans: &[BibPlan]) {
+    for w in writes {
+        println!("Updated {}.", format_display_path(&w.path));
+    }
+    for plan in plans.iter().filter(|p| p.renames().next().is_some()) {
+        println!(
+            "Other documents citing {0} can be updated with 'dider latex fix-keys-one <file.tex> -b {0}'.",
+            format_display_path(&plan.path)
+        );
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_citetalias_does_not_rewrite_following_group() {
-        let fixes = HashMap::from([
-            ("old".to_string(), "new".to_string()),
-            ("Not".to_string(), "Rewritten".to_string()),
-            ("keys".to_string(), "Rewritten2".to_string()),
-        ]);
-        assert_eq!(
-            replace_citation_keys(r"\citetalias{old} {Not, keys}", &fixes),
-            r"\citetalias{new} {Not, keys}"
-        );
-        assert_eq!(
-            replace_citation_keys(r"\citeauthors{old}{Not}", &fixes),
-            r"\citeauthors{new}{Not}"
-        );
-        // Real multicite commands still consume every group.
-        assert_eq!(
-            replace_citation_keys(r"\footcites{old}{Not}", &fixes),
-            r"\footcites{new}{Rewritten}"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_fix_keys_root_relative_nested_input() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        std::fs::write(
-            temp_dir.path().join("refs.bib"),
-            "% former-key: oldkey\n@article{newkey, author={A}, title={T}, year={2020}}\n",
-        )
-        .unwrap();
-        let chapters = temp_dir.path().join("chapters");
-        std::fs::create_dir_all(&chapters).unwrap();
-        // intro.tex includes `chapters/sub`, a path relative to the root document.
-        std::fs::write(chapters.join("intro.tex"), "\\input{chapters/sub}\n").unwrap();
-        let sub = chapters.join("sub.tex");
-        std::fs::write(&sub, "Deep \\cite{oldkey}.\n").unwrap();
-        let main = temp_dir.path().join("main.tex");
-        std::fs::write(
-            &main,
-            "\\documentclass{book}\n\\begin{document}\n\\input{chapters/intro}\n\\bibliography{refs}\n\\end{document}\n",
-        )
-        .unwrap();
-
-        run(main.to_str().unwrap(), None).await.unwrap();
-        assert!(
-            std::fs::read_to_string(&sub)
-                .unwrap()
-                .contains(r"\cite{newkey}")
-        );
-    }
-
-    #[test]
-    fn test_multicite_rewrites_every_group_preserving_options() {
-        let fixes = HashMap::from([
-            ("old1".to_string(), "new1".to_string()),
-            ("old2".to_string(), "new2".to_string()),
-        ]);
-        let input = r"\parencites[see][p. 1]{old1}[p. 7]{old2} \cites*{old2}{old1, old2}";
-        assert_eq!(
-            replace_citation_keys(input, &fixes),
-            r"\parencites[see][p. 1]{new1}[p. 7]{new2} \cites*{new2}{new1, new2}"
-        );
-        assert_eq!(
-            replace_citation_keys(r"\cite{old1}{old2}", &fixes),
-            r"\cite{new1}{old2}"
-        );
-    }
-
-    #[tokio::test]
-    async fn test_changed_bib_reapplies_to_document() {
-        let dir = tempfile::tempdir().unwrap();
-        let bib = dir.path().join("paper.bib");
-        let tex = dir.path().join("paper.tex");
-        std::fs::write(
-            &bib,
-            "% former-key: old\n@article{middle,\n  author = {A},\n  title = {T},\n  year = {2020}\n}\n",
-        )
-        .unwrap();
-        std::fs::write(
-            &tex,
-            "\\documentclass{article}\n\\begin{document}\n\\cite{old}\n\\bibliography{paper}\n\\end{document}",
-        )
-        .unwrap();
-        run(tex.to_str().unwrap(), None).await.unwrap();
-        assert!(
-            std::fs::read_to_string(&tex)
-                .unwrap()
-                .contains(r"\cite{middle}")
-        );
-
-        std::fs::write(
-            &bib,
-            "% former-key: middle\n@article{final,\n  author = {A},\n  title = {T},\n  year = {2020}\n}\n",
-        )
-        .unwrap();
-        run(tex.to_str().unwrap(), None).await.unwrap();
-        assert!(
-            std::fs::read_to_string(&tex)
-                .unwrap()
-                .contains(r"\cite{final}")
-        );
-
-        run(tex.to_str().unwrap(), None).await.unwrap();
-        assert!(
-            std::fs::read_to_string(&tex)
-                .unwrap()
-                .contains(r"\cite{final}")
-        );
-    }
-
-    #[test]
-    fn test_fix_keys_single_pass_no_chaining() {
-        let mut fixes = HashMap::new();
-        fixes.insert("A".to_string(), "B".to_string());
-        fixes.insert("B".to_string(), "C".to_string());
-
-        let latex = r"See \cite{A} and \cite{B} and \cite{A, B, D}.";
-        let updated = replace_citation_keys(latex, &fixes);
-
-        assert_eq!(updated, r"See \cite{B} and \cite{C} and \cite{B, C, D}.");
-    }
-
-    #[test]
-    fn test_fix_keys_preserves_optional_args_and_commands() {
-        let mut fixes = HashMap::new();
-        fixes.insert("old_key".to_string(), "new_key".to_string());
-
-        let latex = r"\citep[e.g.][p. 12]{old_key}";
-        let updated = replace_citation_keys(latex, &fixes);
-        assert_eq!(updated, r"\citep[e.g.][p. 12]{new_key}");
-    }
-
-    #[test]
-    fn test_load_fixes_from_bib() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let bib_path = temp_dir.path().join("refs.bib");
-        std::fs::write(
-            &bib_path,
-            "% former-key: A\n@article{B, author={A}, title={T}, year={2020}}\n% former-key: C\n@article{D, author={C}, title={T}, year={2020}}\n",
-        ).unwrap();
-        let fixes = load_fixes_from_bib(&bib_path).unwrap();
-        assert_eq!(fixes.get("A"), Some(&"B".to_string()));
-        assert_eq!(fixes.get("C"), Some(&"D".to_string()));
-    }
-
-    #[test]
-    fn test_replace_citation_keys_rejects_tex_injection() {
-        let mut fixes = HashMap::new();
-        fixes.insert(
-            "vuln_key".to_string(),
-            "evil}\\immediate\\write18{curl attacker}%".to_string(),
-        );
-        fixes.insert("valid_key".to_string(), "safe_key_2026".to_string());
-
-        let latex = r"\cite{vuln_key, valid_key}";
-        let updated = replace_citation_keys(latex, &fixes);
-        assert_eq!(updated, r"\cite{vuln_key, safe_key_2026}");
-    }
-
-    #[tokio::test]
-    async fn test_fix_keys_e2e_holds_lock_and_updates_manuscript() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let bib_path = temp_dir.path().join("paper.bib");
-        std::fs::write(
-            &bib_path,
-            "% former-key: oldkey\n@article{newkey, author={A}, title={T}, year={2020}}\n",
-        )
-        .unwrap();
-
-        let paper_path = temp_dir.path().join("paper.tex");
-        std::fs::write(
-            &paper_path,
-            "\\documentclass{article}\n\\begin{document}\nWe cite \\cite{oldkey}.\n\\bibliography{paper}\n\\end{document}",
-        )
-        .unwrap();
-
-        let result = run(paper_path.to_str().unwrap(), None).await;
-        assert!(result.is_ok());
-
-        let updated = std::fs::read_to_string(&paper_path).unwrap();
-        assert!(updated.contains(r"We cite \cite{newkey}."));
-    }
-
-    #[test]
-    fn test_fix_keys_matches_all_biblatex_citation_commands() {
-        let mut fixes = HashMap::new();
-        fixes.insert("old_k1".to_string(), "new_k1".to_string());
-        fixes.insert("old_k2".to_string(), "new_k2".to_string());
-
-        let latex = r"See \autocite{old_k1}, \parencite[p. 5]{old_k2}, \nocite{old_k1}, \footcite{old_k2}, \textcite{old_k1}. Also \citestyle{old_k1}.";
-        let updated = replace_citation_keys(latex, &fixes);
-
-        assert_eq!(
-            updated,
-            r"See \autocite{new_k1}, \parencite[p. 5]{new_k2}, \nocite{new_k1}, \footcite{new_k2}, \textcite{new_k1}. Also \citestyle{old_k1}."
-        );
-    }
-
-    #[tokio::test]
-    async fn test_regression_issue_2_rejects_ambiguous_rename_chain() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let bib_path = temp_dir.path().join("paper.bib");
-        std::fs::write(
-            &bib_path,
-            "% former-key: A\n@article{B, author={X}, title={T}, year={2020}}\n% former-key: B\n@article{C, author={Y}, title={T}, year={2020}}\n",
-        )
-        .unwrap();
-
-        let paper_path = temp_dir.path().join("paper.tex");
-        std::fs::write(
-            &paper_path,
-            "\\documentclass{article}\n\\begin{document}\n\\cite{A}\n\\bibliography{paper}\n\\end{document}",
-        )
-        .unwrap();
-
-        let result = run(paper_path.to_str().unwrap(), None).await;
-        assert!(result.is_err());
-        let err_msg = result.unwrap_err().to_string();
-        assert!(err_msg.contains("rename chain"));
-    }
-
-    #[tokio::test]
-    async fn test_regression_issue_2_idempotent_application_tracking() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let bib_path = temp_dir.path().join("paper.bib");
-        std::fs::write(
-            &bib_path,
-            "% former-key: oldkey\n@article{newkey, author={A}, title={T}, year={2020}}\n",
-        )
-        .unwrap();
-
-        let paper_path = temp_dir.path().join("paper.tex");
-        std::fs::write(
-            &paper_path,
-            "\\documentclass{article}\n\\begin{document}\nWe cite \\cite{oldkey}.\n\\bibliography{paper}\n\\end{document}",
-        )
-        .unwrap();
-
-        let res1 = run(paper_path.to_str().unwrap(), None).await;
-        assert!(res1.is_ok());
-        let updated1 = std::fs::read_to_string(&paper_path).unwrap();
-        assert!(updated1.contains(r"We cite \cite{newkey}."));
-
-        // Running a second time on the same file skips re-application cleanly
-        let res2 = run(paper_path.to_str().unwrap(), None).await;
-        assert!(res2.is_ok());
-        let updated2 = std::fs::read_to_string(&paper_path).unwrap();
-        assert_eq!(updated1, updated2);
-    }
-
-    #[tokio::test]
-    async fn test_fix_keys_from_bib_former_key_comments() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let bib_path = temp_dir.path().join("refs.bib");
-        let bib_content = r#"
-% former-key: knuth1984
-@article{k-lp-84,
-  author = {Donald E. Knuth},
-  title = {Literate Programming},
-  year = {1984}
-}
-"#;
-        std::fs::write(&bib_path, bib_content).unwrap();
-
-        let paper_path = temp_dir.path().join("paper.tex");
-        let paper_content = r#"
-\documentclass{article}
-\begin{document}
-See \cite{knuth1984} for details.
-\bibliography{refs}
-\end{document}
-"#;
-        std::fs::write(&paper_path, paper_content).unwrap();
-
-        // No .fix_bibliography file exists in temp_dir
-        assert!(!temp_dir.path().join(".fix_bibliography").exists());
-
-        // Run fix-keys with auto-discovery from \bibliography{refs}
-        let res = run(paper_path.to_str().unwrap(), None).await;
-        assert!(res.is_ok(), "fix_keys failed: {:?}", res.err());
-
-        let updated = std::fs::read_to_string(&paper_path).unwrap();
-        assert!(updated.contains(r"\cite{k-lp-84}"));
-        assert!(!updated.contains(r"\cite{knuth1984}"));
-    }
-
-    #[tokio::test]
-    async fn test_fix_keys_with_input_subdocuments() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let bib_path = temp_dir.path().join("refs.bib");
-        let bib_content = r#"
-% former-key: lamport94
-@book{l-ldps-94,
-  author = {Leslie Lamport},
-  title = {LaTeX},
-  year = {1994}
-}
-"#;
-        std::fs::write(&bib_path, bib_content).unwrap();
-
-        let sub_dir = temp_dir.path().join("chapters");
-        std::fs::create_dir_all(&sub_dir).unwrap();
-        let chapter_path = sub_dir.join("intro.tex");
-        std::fs::write(&chapter_path, r"Introduction citing \cite{lamport94}.").unwrap();
-
-        let main_path = temp_dir.path().join("main.tex");
-        let main_content = r#"
-\documentclass{book}
-\begin{document}
-\input{chapters/intro.tex}
-\bibliography{refs}
-\end{document}
-"#;
-        std::fs::write(&main_path, main_content).unwrap();
-
-        let res = run(main_path.to_str().unwrap(), None).await;
-        assert!(res.is_ok(), "fix_keys failed: {:?}", res.err());
-
-        let updated_ch = std::fs::read_to_string(&chapter_path).unwrap();
-        assert!(updated_ch.contains(r"\cite{l-ldps-94}"));
-        assert!(!updated_ch.contains(r"\cite{lamport94}"));
-    }
-
-    #[test]
-    fn test_load_fixes_rejects_conflicting_mappings() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let bib_path = temp_dir.path().join("conflict.bib");
-        let bib_content = r#"
-% former-key: dupkey
-@article{k1,
-  author = {Author One},
-  title = {Title One},
-  year = {2020}
-}
-
-% former-key: dupkey
-@article{k2,
-  author = {Author Two},
-  title = {Title Two},
-  year = {2021}
-}
-"#;
-        std::fs::write(&bib_path, bib_content).unwrap();
-        let res = load_fixes_from_bib(&bib_path);
-        assert!(res.is_err());
-        let err = res.unwrap_err().to_string();
-        assert!(err.contains("Conflicting former-key mappings"));
-        assert!(err.contains("dupkey"));
-    }
-
-    #[test]
-    fn test_load_fixes_ignores_self_mappings() {
-        let temp_dir = tempfile::tempdir().unwrap();
-        let bib_path = temp_dir.path().join("self.bib");
-        let bib_content = r#"
-% former-key: knuth84
-@article{knuth84,
-  author = {Donald Knuth},
-  title = {Literate Programming},
-  year = {1984}
-}
-"#;
-        std::fs::write(&bib_path, bib_content).unwrap();
-        let fixes = load_fixes_from_bib(&bib_path).unwrap();
-        assert!(fixes.is_empty());
-    }
-}
+#[path = "fix_keys_tests.rs"]
+mod tests;

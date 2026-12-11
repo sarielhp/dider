@@ -34,7 +34,7 @@ A comprehensive, task-oriented guide with real-world examples for managing BibTe
    - [Auditing LaTeX Citations (`check`)](#auditing-latex-citations-check)
    - [Extracting Minimal Manuscript Bibliographies (`extract`)](#extracting-minimal-manuscript-bibliographies-extract)
    - [Pruning Bibliographies to Cited Entries](#pruning-bibliographies-to-cited-entries)
-   - [Propagating Renamed Citation Keys to `\cite{}` Tags (`fix-keys`)](#propagating-renamed-citation-keys-to-cite-tags-fix-keys)
+   - [Re-keying a Paper and Its `\cite{}` Tags (`fix-keys`, `fix-keys-one`)](#re-keying-a-paper-and-its-cite-tags-fix-keys-fix-keys-one)
 7. [PDF Metadata Extraction & Citation Auditing](#7-pdf-metadata-extraction--citation-auditing)
    - [Extracting BibTeX Directly from PDF Papers (`pdf`)](#extracting-bibtex-directly-from-pdf-papers-pdf)
    - [Extracting Cited References from a Paper PDF (`refs`)](#extracting-cited-references-from-a-paper-pdf-refs)
@@ -220,7 +220,7 @@ dider bibfile fix paper.bib -i --strip-junk-fields
 **What `dider bibfile fix` does**:
 - Moves `%` comments from inside entries to just above the entry (BibTeX has no comments inside entries). Comments directly above an entry stay with it.
 - Drops a field repeated inside one entry; BibTeX uses the first value. A repeat with a different value is kept as a `% dider: dropped repeated field ...` comment and reported.
-- Merges duplicate entries: identical entries, entries with the same DOI, and entries with the same title and type whose authors agree (both entries must name authors; entries without authors must both name the same editors and year). Merging is deliberately paranoid: nothing is merged when a core field disagrees: author or editor surnames in order, title, year, volume, number, pages, or the edition the venue names (a year or ordinal in the journal or booktitle, `@string` macros expanded, so `SODA_1999` and `SODA_2000` differ, and `SODA_1999` vs `Proc. 11th ...` cannot be compared). Such pairs are reported as suspected duplicates and both entries are kept. When a pair involves a DOI, its record is looked up (through dider's cache; only the DOIs of possible duplicates, typically a few dozen) and the pair merges only if the record fits both entries; otherwise the report says which entry the DOI belongs to, e.g. `DOI 10.1145/316188.316223 is "Routing with a clue": fits [bah-rwc-99], not [h-twpa-99-conf]`. Without network access the offline rules decide. Merging loses nothing: keywords are combined, and a value the kept entry overrides is kept as a comment above it (`% dider: merged [old-key] had note = {manuscript}`). Each merge lists the fields filled in and the differing fields where the kept entry's value won. Removed keys are kept as `% former-key:` lines, which `dider latex fix-keys` uses to rewrite `\cite` commands.
+- Merges duplicate entries: identical entries, entries with the same DOI, and entries with the same title and type whose authors agree (both entries must name authors; entries without authors must both name the same editors and year). Merging is deliberately paranoid: nothing is merged when a core field disagrees: author or editor surnames in order, title, year, volume, number, pages, or the edition the venue names (a year or ordinal in the journal or booktitle, `@string` macros expanded, so `SODA_1999` and `SODA_2000` differ, and `SODA_1999` vs `Proc. 11th ...` cannot be compared). Such pairs are reported as suspected duplicates and both entries are kept. When a pair involves a DOI, its record is looked up (through dider's cache; only the DOIs of possible duplicates, typically a few dozen) and the pair merges only if the record fits both entries; otherwise the report says which entry the DOI belongs to, e.g. `DOI 10.1145/316188.316223 is "Routing with a clue": fits [bah-rwc-99], not [h-twpa-99-conf]`. Without network access the offline rules decide. Merging loses nothing: keywords are combined, and a value the kept entry overrides is kept as a comment above it (`% dider: merged [old-key] had note = {manuscript}`). Each merge lists the fields filled in and the differing fields where the kept entry's value won. Removed keys are kept as `% former-key:` lines, which `dider latex fix-keys-one` uses to rewrite `\cite` commands.
 - Keeps every `@string` definition, used or not, at the top, each after the macros its value uses. Conflicting redefinitions, cycles and undefined macros are reported.
 - Moves `crossref` targets after the entries that cite them (BibTeX requires this) and reports targets missing from the file.
 - Converts Unicode to standard LaTeX so the file works with classic BibTeX and pdfLaTeX: accented letters become braced accents (`ő` → `{\H{o}}`, `é` → `{\'e}`), dashes and quotes become `--`, `---`, ` `` ` and `''`, and Greek letters and math symbols become math (`α` → `$\alpha$`, or `\alpha` inside `$...$`). Existing accents not in braces (`Erd\H{o}s`) get braces (`Erd{\H{o}}s`) so BibTeX sorts them correctly and does not lowercase them in titles. Math not in braces gets braces too (`$\Delta$` → `{$\Delta$}`; `\(M\)` becomes `{$M$}`), because BibTeX lowercases titles without knowing about math and would print `$\delta$`; a value with an odd number of `$` or with `$$` (display math, usually two math parts written together) is left alone and reported. `url`, `doi`, `eprint` and `file` fields are left as they are; characters with no LaTeX form (e.g. CJK) are kept and reported.
@@ -339,7 +339,7 @@ dider bibfile format keys paper.bib -i -s bbt
 ```
 
 **The Rename Mapping (`% former-key:` comments)**:
-When rewriting keys in place, `dider` records each old key as a `% former-key: <old>` comment directly above the renamed entry. [`dider latex fix-keys`](#propagating-renamed-citation-keys-to-cite-tags-fix-keys) reads these comments to update all `\cite{...}` commands across your LaTeX documents automatically. Every run that renames keys lists the renames (`old -> new`, up to ten) and points to `dider latex fix-keys`; when the bibliography itself goes to standard output, that list goes to standard error.
+When rewriting keys in place, `dider` records each old key as a `% former-key: <old>` comment directly above the renamed entry. [`dider latex fix-keys-one`](#re-keying-a-paper-and-its-cite-tags-fix-keys-fix-keys-one) reads these comments to update all `\cite{...}` commands across your LaTeX documents automatically. Every run that renames keys lists the renames (`old -> new`, up to ten) and points to `dider latex fix-keys-one`; when the bibliography itself goes to standard output, that list goes to standard error.
 
 ### Configuring Custom Key Formats
 If your team uses a custom citation key template, you can pass it via `-s`:
@@ -505,15 +505,39 @@ dider bibfile extract paper.tex --prune
 
 *(Safety Guardrail: `dider` refuses to prune your configured `main_bib` to protect your primary library from accidental data loss).*
 
-### Propagating Renamed Citation Keys to `\cite{}` Tags (`fix-keys`)
-When you standardize citation keys with `dider bibfile format keys -i`, `dider` records the old-to-new mapping as `% former-key:` comments in the bibliography. Update your LaTeX documents with one command:
+### Re-keying a Paper and Its `\cite{}` Tags (`fix-keys`, `fix-keys-one`)
+`dider latex fix-keys` standardizes a paper's citation keys in one step: it re-keys the paper's bibliography and rewrites the `\cite` commands to match.
 
 ```bash
-# Update all \cite, \citep, \citet commands in paper.tex:
+# Re-key the .bib files of paper.tex and update every \cite in it and its \input files:
 dider latex fix-keys paper.tex
+
+# Preview the old -> new key mapping and the files that would change; write nothing:
+dider latex fix-keys paper.tex -c
+
+# Re-key explicit bibliography files with another key style:
+dider latex fix-keys paper.tex -b refs.bib -b extra.bib -s bbt
 ```
 
-`dider` handles multi-key citation tags (e.g. `\cite{knuth84,lamport94}`) cleanly, updating each key independently.
+- **Which `.bib` files:** the ones named by `\bibliography{...}` or `\addbibresource{...}` in the document or in the files it `\input`s, or those given with `-b` (repeatable). Discovery only looks inside the document's directory, and it never picks the globally configured main bibliography; pass that with `-b` to re-key it on purpose. If no bibliography is found, the command stops and asks for `-b`.
+- **Re-keying:** each file is re-keyed exactly as `dider bibfile format keys -i` does, with the same key style (`-s` overrides the configured one). Old keys are kept as `% former-key:` comments; `@string` definitions (used or not, including redefinitions), `@preamble`s, comments, and bare macro references such as `journal = IPL` are kept.
+- **Citations:** every citation command (`\cite`, `\citep`, `\parencite`, `\cites`, ...) in the document and its `\input` files is rewritten in one pass, so a key that moved from one entry to another in this run is handled correctly. Older `% former-key:` records still apply to stale citations, unless that key now belongs to another entry.
+- **Several `.bib` files:** if two files would end up with the same key for different entries, or the same key in two files would get two different new keys, the command stops and changes nothing. It also stops when two entries of one file share a key, since no single `\cite` rewrite would be correct (BibTeX cites the first of them).
+- **All or nothing:** every new file is computed and staged first, then swapped in together; if any step fails, no file is changed. Each changed file is backed up once to `<file>.bak` (an existing `.bak` is kept); `--no-backup` skips this.
+- **Idempotent:** running it again changes nothing.
+
+A `.bib` file shared by several papers is re-keyed for all of them. The other papers can then pick up the new keys from the `% former-key:` comments with `fix-keys-one`, which rewrites `\cite` commands only and never changes the bibliography. It is also the second step after `dider bibfile format keys -i`:
+
+```bash
+# Update the \cite commands of another paper that uses the re-keyed file:
+dider latex fix-keys-one other.tex -b ../shared/refs.bib
+
+# Two-step variant: re-key a bibliography, then update one paper:
+dider bibfile format keys refs.bib -i
+dider latex fix-keys-one paper.tex
+```
+
+Both commands handle multi-key citation tags (e.g. `\cite{knuth84,lamport94}`) cleanly, updating each key independently.
 
 ---
 

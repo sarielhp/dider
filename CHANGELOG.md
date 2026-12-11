@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `dider latex fix-keys <paper.tex>` now re-keys the paper's bibliography and rewrites its `\cite` keys in one
+  step. It finds the `.bib` files from `\bibliography` / `\addbibresource` (following `\input`), or takes them
+  from `-b` (repeatable), re-keys each as `dider bibfile format keys -i` does (`-s/--key-style` accepted), then
+  updates `\cite` commands in the document and its `\input` files. All files are written together or not at
+  all; changed files are backed up to `<file>.bak` (`--no-backup` skips this); `-c/--dry-run` prints the
+  old -> new mapping and writes nothing. Key collisions across `.bib` files and keys shared by two entries of one file
+  stop the run, and the globally
+  configured main bibliography is never re-keyed through discovery.
+
+### Changed
+- The previous `dider latex fix-keys` behavior (rewrite `\cite` keys from existing `% former-key:` comments
+  without changing the bibliography) is now `dider latex fix-keys-one`. Rename hints printed by
+  `bibfile format`, `bibfile format keys`, and merges now point to `fix-keys-one`.
+
 ## [0.2.38] - 2026-12-02
 
 ## [0.2.37] - 2026-11-19

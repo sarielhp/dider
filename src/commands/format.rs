@@ -54,7 +54,7 @@ pub enum FormatAction {
 
     #[command(
         about = "Standardize citation keys according to style",
-        long_about = "Rewrites all citation keys in <file.bib> according to the active key style (specs, bbt, alpha, author_year, emacs, or custom).\n\nGenerates unique collision-free keys and embeds former-key comments directly into the bibliography, allowing 'dider latex fix-keys' to update LaTeX \\cite references automatically.\n\nUse -i (--in-place) to modify the file in place."
+        long_about = "Rewrites all citation keys in <file.bib> according to the active key style (specs, bbt, alpha, author_year, emacs, or custom).\n\nGenerates unique collision-free keys and embeds former-key comments directly into the bibliography, allowing 'dider latex fix-keys-one' to update LaTeX \\cite references automatically. To re-key a paper's bibliography and its \\cite keys in one step, use 'dider latex fix-keys <file.tex>'.\n\nUse -i (--in-place) to modify the file in place."
     )]
     Keys {
         #[arg(help = "Path to .bib file to standardize keys for")]
@@ -252,7 +252,7 @@ pub(crate) fn rename_lines(fix_log: &[String]) -> Vec<String> {
     }
     let mut lines = vec![format!(
         "Renamed {} citation key(s); old keys are kept as '% former-key:' lines. \
-         Run 'dider latex fix-keys <file.tex>' to update \\cite commands.",
+         Run 'dider latex fix-keys-one <file.tex>' to update \\cite commands.",
         fix_log.len()
     )];
     lines.extend(fix_log.iter().take(10).map(|l| format!("  {l}")));
@@ -302,7 +302,7 @@ mod tests {
         let log: Vec<String> = (0..12).map(|i| format!("k{i} -> n{i}")).collect();
         let lines = rename_lines(&log);
         assert!(lines[0].starts_with("Renamed 12 citation key(s)"));
-        assert!(lines[0].contains("dider latex fix-keys"));
+        assert!(lines[0].contains("dider latex fix-keys-one <file.tex>"));
         assert_eq!(lines[1], "  k0 -> n0");
         assert_eq!(lines.last().unwrap(), "  ... and 2 more");
     }

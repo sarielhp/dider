@@ -10,6 +10,7 @@ pub fn dispatch(tokens: &[&str]) -> bool {
         "check" => run_check(),
         "extract" => run_extract(),
         "fix-keys" => run_fix_keys(),
+        "fix-keys-one" => run_fix_keys_one(),
         _ => return false,
     }
     true
@@ -31,8 +32,12 @@ pub fn run_overview() {
         "dider latex extract paper.tex -o minimal.bib",
     );
     print_example(
-        "Update \\cite{} references across LaTeX manuscript following key renaming",
+        "Re-key the paper's .bib files and update its \\cite{} keys in one step",
         "dider latex fix-keys paper.tex",
+    );
+    print_example(
+        "Update \\cite{} keys from former-key comments in an already re-keyed .bib",
+        "dider latex fix-keys-one paper.tex",
     );
 }
 
@@ -71,14 +76,40 @@ pub fn run_extract() {
 pub fn run_fix_keys() {
     println!("{}", "=== dider latex fix-keys ===".bold().green());
     println!(
-        "Update \\cite keys in .tex following key formatting using former-key comments in bibliography.\n"
+        "Re-key the paper's bibliography (as 'bibfile format keys -i') and rewrite its \\cite keys.\n"
     );
     println!("{}", "Usage:".bold().cyan());
-    println!("  dider latex fix-keys <file.tex>\n");
+    println!(
+        "  dider latex fix-keys <file.tex> [-b <file.bib>]... [-s <style>] [-c] [--no-backup]\n"
+    );
     println!("{}", "Examples:".bold().cyan());
     print_example(
-        "Update \\cite references in manuscript following format keys",
+        "Re-key the .bib files named by \\bibliography and update every \\cite",
         "dider latex fix-keys paper.tex",
+    );
+    print_example(
+        "Preview the old -> new key mapping without writing anything",
+        "dider latex fix-keys paper.tex -c",
+    );
+    print_example(
+        "Re-key two explicit bibliographies with the bbt key style",
+        "dider latex fix-keys paper.tex -b refs.bib -b extra.bib -s bbt",
+    );
+}
+
+pub fn run_fix_keys_one() {
+    println!("{}", "=== dider latex fix-keys-one ===".bold().green());
+    println!("Update \\cite keys in .tex using former-key comments already in the bibliography.\n");
+    println!("{}", "Usage:".bold().cyan());
+    println!("  dider latex fix-keys-one <file.tex> [-b <file.bib>]\n");
+    println!("{}", "Examples:".bold().cyan());
+    print_example(
+        "Update \\cite references after 'dider bibfile format keys -i refs.bib'",
+        "dider latex fix-keys-one paper.tex",
+    );
+    print_example(
+        "Update another paper sharing a .bib re-keyed by 'latex fix-keys'",
+        "dider latex fix-keys-one other.tex -b ../shared/refs.bib",
     );
 }
 

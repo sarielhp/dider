@@ -1,5 +1,12 @@
 # Plan: re-key a paper's bibliography and citations in one command
 
+> **Status: implemented** (`src/commands/fix_keys.rs`). The user chose different names than the
+> `--rekey` flag proposed below: `dider latex fix-keys <paper.tex>` re-keys the bibliography and
+> rewrites the `\cite` keys, and the former cite-only behavior is `dider latex fix-keys-one`. The
+> dry run is `-c/--dry-run`; backups follow `bibfile format -i` (`<file>.bak`, `--no-backup`).
+> Discovery never picks the globally configured main bibliography (pass it with `-b`), and the old
+> `<stem>.bib` fallback is not used for re-keying.
+
 ## Problem
 
 Standardizing citation keys for a paper takes two commands today:

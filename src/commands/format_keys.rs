@@ -1,8 +1,39 @@
 use crate::config::Config;
 use crate::formatter;
 use crate::key_generator::KeyGenerator;
+use crate::models::BibDatabase;
 
+use anyhow::Context;
 use std::path::Path;
+
+/// One bibliography re-keyed in memory: what `bibfile format keys -i` writes.
+pub(crate) struct Rekeyed {
+    /// Entry keys before re-keying, in entry order.
+    pub original_keys: Vec<String>,
+    /// The re-keyed database; its entries are in the same order.
+    pub db: BibDatabase,
+    /// The formatted text, with `% former-key:` comments for renamed entries.
+    pub formatted: String,
+    /// `old -> new` lines, one per renamed key.
+    pub fix_log: Vec<String>,
+}
+
+/// Parses `content` (read from `path`) and re-keys it with `style`, without
+/// touching the disk. Both `bibfile format keys` and `latex fix-keys` use it.
+pub(crate) fn rekey_bib_text(content: &str, path: &Path, style: &str) -> anyhow::Result<Rekeyed> {
+    let hint = path.to_string_lossy();
+    let bib = crate::parser::parse_bib_with_hint(content, Some(&hint))
+        .map_err(|e| anyhow::anyhow!("Failed to parse bib file: {:#}", e))?;
+    let original_keys = bib.entries.iter().map(|e| e.key.clone()).collect();
+    let (db, fix_log) = KeyGenerator::rewrite_database(bib, style);
+    let formatted = formatter::format_bibliography(&db);
+    Ok(Rekeyed {
+        original_keys,
+        db,
+        formatted,
+        fix_log,
+    })
+}
 
 pub async fn run(file_path: &str, in_place: bool, key_style: Option<String>) -> anyhow::Result<()> {
     if file_path.is_empty() {
@@ -26,12 +57,12 @@ pub async fn run(file_path: &str, in_place: bool, key_style: Option<String>) -> 
         None
     };
 
-    let bib = crate::parser::load_bib_file(&resolved_path)
-        .map_err(|e| anyhow::anyhow!("Failed to parse bib file: {:#}", e))?;
-
+    let content = std::fs::read_to_string(&resolved_path)
+        .with_context(|| format!("failed to read bib file '{}'", resolved_path.display()))?;
     let style = key_style.unwrap_or_else(Config::key_style_resolved);
-    let (new_bib, fix_log) = KeyGenerator::rewrite_database(bib, &style);
-    let formatted = formatter::format_bibliography(&new_bib);
+    let Rekeyed {
+        formatted, fix_log, ..
+    } = rekey_bib_text(&content, &resolved_path, &style)?;
 
     if in_place {
         crate::fs_utils::replace_atomically(&resolved_path, formatted.as_bytes())?;

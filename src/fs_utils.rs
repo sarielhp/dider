@@ -249,22 +249,35 @@ fn preserve_permissions(target: &Path, file: &std::fs::File) -> anyhow::Result<(
 
 pub fn replace_atomically(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     let target = resolved_write_target(path).unwrap_or_else(|_| path.to_path_buf());
-    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let temp = stage_replacement(&target, bytes)?;
+    persist_staged(temp, &target)
+}
+
+/// Writes `bytes` to a synced temporary file beside `path`, keeping the
+/// target's permissions, without touching `path`; `persist_staged` swaps it
+/// in. Dropping the returned file discards it.
+pub fn stage_replacement(path: &Path, bytes: &[u8]) -> anyhow::Result<tempfile::NamedTempFile> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
     if !parent.as_os_str().is_empty() && !parent.exists() {
         std::fs::create_dir_all(parent)?;
     }
     let mut temp = tempfile::NamedTempFile::new_in(parent)?;
     temp.write_all(bytes)?;
     temp.as_file().sync_all()?;
-    preserve_permissions(&target, temp.as_file())?;
-    temp.persist(&target).map_err(|e| {
+    preserve_permissions(path, temp.as_file())?;
+    Ok(temp)
+}
+
+/// Atomically renames a file staged by `stage_replacement` over `path`.
+pub fn persist_staged(temp: tempfile::NamedTempFile, path: &Path) -> anyhow::Result<()> {
+    temp.persist(path).map_err(|e| {
         anyhow::anyhow!(
             "Failed to atomically persist to {}: {}",
-            target.display(),
+            path.display(),
             e.error
         )
     })?;
-    sync_dir(parent)?;
+    sync_dir(path.parent().unwrap_or_else(|| Path::new(".")))?;
     Ok(())
 }
 
