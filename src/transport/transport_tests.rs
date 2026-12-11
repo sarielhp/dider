@@ -1,5 +1,11 @@
 use super::*;
 
+/// An explicit online policy, so a test that flips the global offline
+/// flag (run concurrently) cannot turn these requests into cache misses.
+fn online() -> RequestPolicy {
+    RequestPolicy::default().with_offline(false)
+}
+
 #[test]
 fn test_request_policy_defaults_and_helpers() {
     let def = RequestPolicy::default();
@@ -221,7 +227,7 @@ async fn test_cached_get_fails_when_circuit_breaker_open() {
         None,
         None,
         &cache,
-        None,
+        Some(online()),
     )
     .await;
 
@@ -250,7 +256,16 @@ async fn test_cached_get_propagates_http_server_error() {
     });
 
     let url = format!("http://{addr}/api");
-    let res = cached_get_full(&client, &url, "custom_service", None, None, &cache, None).await;
+    let res = cached_get_full(
+        &client,
+        &url,
+        "custom_service",
+        None,
+        None,
+        &cache,
+        Some(online()),
+    )
+    .await;
     assert!(res.is_err());
     let err_msg = res.unwrap_err().to_string();
     assert!(err_msg.contains("500"));
@@ -275,7 +290,16 @@ async fn test_cached_get_404_returns_ok_none() {
     });
 
     let url = format!("http://{addr}/not_found");
-    let res = cached_get_full(&client, &url, "custom_service", None, None, &cache, None).await;
+    let res = cached_get_full(
+        &client,
+        &url,
+        "custom_service",
+        None,
+        None,
+        &cache,
+        Some(online()),
+    )
+    .await;
     assert_eq!(res.unwrap(), None);
 }
 
@@ -310,7 +334,16 @@ async fn test_cached_get_retries_on_503_and_succeeds() {
     });
 
     let url = format!("http://{addr}/flaky");
-    let res = cached_get_full(&client, &url, "custom_service", None, None, &cache, None).await;
+    let res = cached_get_full(
+        &client,
+        &url,
+        "custom_service",
+        None,
+        None,
+        &cache,
+        Some(online()),
+    )
+    .await;
     assert_eq!(res.unwrap(), Some(b"recovered".to_vec()));
 }
 
@@ -369,7 +402,16 @@ async fn test_openalex_429_immediately_trips_circuit_breaker() {
     assert!(!global_registry().is_open(Upstream::OpenAlex));
 
     let url = format!("http://{addr}/works");
-    let res = cached_get_full(&client, &url, "openalex", None, None, &cache, None).await;
+    let res = cached_get_full(
+        &client,
+        &url,
+        "openalex",
+        None,
+        None,
+        &cache,
+        Some(online()),
+    )
+    .await;
     assert!(res.is_err());
     let err_msg = res.unwrap_err().to_string();
     assert!(err_msg.contains("circuit breaker tripped") || err_msg.contains("quota exhausted"));
@@ -385,7 +427,7 @@ async fn test_openalex_429_immediately_trips_circuit_breaker() {
         None,
         None,
         &cache,
-        None,
+        Some(online()),
     )
     .await;
     assert!(res2.is_err());
@@ -425,7 +467,16 @@ async fn test_cached_get_honours_retry_after_on_429() {
 
     let started = std::time::Instant::now();
     let url = format!("http://{addr}/limited");
-    let res = cached_get_full(&client, &url, "custom_service", None, None, &cache, None).await;
+    let res = cached_get_full(
+        &client,
+        &url,
+        "custom_service",
+        None,
+        None,
+        &cache,
+        Some(online()),
+    )
+    .await;
     assert_eq!(res.unwrap(), Some(b"ok".to_vec()));
     assert!(started.elapsed() >= Duration::from_secs(1));
 }
@@ -466,7 +517,7 @@ async fn test_crossref_pool_requests_never_overlap() {
             let (client, cache) = (client.clone(), cache.clone());
             let url = format!("http://{addr}/w{i}");
             tokio::spawn(async move {
-                cached_get_full(&client, &url, service, None, None, &cache, None).await
+                cached_get_full(&client, &url, service, None, None, &cache, Some(online())).await
             })
         })
         .collect();
