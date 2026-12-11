@@ -100,6 +100,64 @@ impl Ranking {
     }
 }
 
+/// Caller-selected enrichment policy for one entry (or a whole run): which
+/// fields may be overwritten, the acceptance threshold, which fallback
+/// tiers may run, and whether already-stamped entries are forcefully
+/// re-enriched. Grouping these flags keeps call sites from passing a run
+/// of easily transposed `bool`s.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EnrichOptions {
+    /// Replace existing non-empty fields with candidate values.
+    pub overwrite: bool,
+    /// Minimum match score for a candidate to be accepted.
+    pub min_score: f64,
+    /// Tier 2: allow web-search DOI discovery.
+    pub web_search: bool,
+    /// Tier 3: allow AI DOI discovery.
+    pub ai: bool,
+    /// Re-enrich already-stamped entries / force a resolution pass.
+    pub force_enrich: bool,
+}
+
+impl Default for EnrichOptions {
+    /// The `dider enrich` defaults: no overwriting, `0.82` minimum score,
+    /// and no fallback tiers or forced re-enrichment.
+    fn default() -> Self {
+        Self {
+            overwrite: false,
+            min_score: 0.82,
+            web_search: false,
+            ai: false,
+            force_enrich: false,
+        }
+    }
+}
+
+/// Shared, borrowed environment for resolving one entry: the HTTP client,
+/// the DOI cache, and the enabled Tier 1 source names. Borrowing avoids
+/// cloning the client or the source list per entry; the concurrent pool
+/// wraps the same values in `Arc`s (see `SharedEnrichment`) only where
+/// they must be moved into worker tasks.
+struct EnrichContext<'a> {
+    client: &'a Client,
+    doi_cache: &'a DoiCache,
+    sources: &'a [String],
+}
+
+/// Owned environment shared by the enrichment pool's worker tasks. The
+/// `Arc`s already existed for spawning; this struct only groups them
+/// (plus the run statistics and the config-derived stamping flag) so the
+/// pool helpers take one argument instead of seven.
+#[derive(Clone)]
+struct SharedEnrichment {
+    client: Arc<Client>,
+    doi_cache: Arc<DoiCache>,
+    sources: Arc<Vec<String>>,
+    stats: Arc<Mutex<EnrichmentSummary>>,
+    /// Stamp enriched entries with `dider_en` (from config).
+    mark_enriched: bool,
+}
+
 /// Result of checking the entry's declared DOI against doi.org.
 #[derive(Default)]
 struct Triage {
@@ -113,89 +171,56 @@ struct Triage {
 }
 
 impl Enricher {
-    #[allow(clippy::too_many_arguments)]
     pub async fn enrich(
         bib: BibDatabase,
         shortcuts: &ShortcutRegistry,
         sources: Vec<String>,
         threads: usize,
-        overwrite: bool,
-        min_score: f64,
-        web_search: bool,
-        ai: bool,
-        force_enrich: bool,
+        options: EnrichOptions,
     ) -> anyhow::Result<BibDatabase> {
         let client = Arc::new(crate::transport::shared_client().clone());
-        Self::enrich_with_client(
-            bib,
-            shortcuts,
-            sources,
-            threads,
-            overwrite,
-            min_score,
-            web_search,
-            ai,
-            force_enrich,
-            client,
-        )
-        .await
+        Self::enrich_with_client(bib, shortcuts, sources, threads, options, client).await
     }
 
     /// Same as [`Enricher::enrich`] but reuses a caller-owned HTTP client, so
     /// that pipelines which already verified entries share connection pools.
-    #[allow(clippy::too_many_arguments)]
     pub async fn enrich_with_client(
         mut bib: BibDatabase,
         _shortcuts: &ShortcutRegistry,
         sources: Vec<String>,
         threads: usize,
-        overwrite: bool,
-        min_score: f64,
-        web_search: bool,
-        ai: bool,
-        force_enrich: bool,
+        options: EnrichOptions,
         client: Arc<Client>,
     ) -> anyhow::Result<BibDatabase> {
         let config = Config::load();
         let limit = threads.max(1);
         let total = bib.entries.len();
-        let stats = Arc::new(Mutex::new(EnrichmentSummary::default()));
+        let shared = SharedEnrichment {
+            client,
+            doi_cache: Arc::new(DoiCache::new()),
+            sources: Arc::new(sources),
+            stats: Arc::new(Mutex::new(EnrichmentSummary::default())),
+            mark_enriched: config.mark_enriched,
+        };
         bib.entries = Self::run_enrichment_pool(
             bib.entries.into_iter().enumerate(),
             total,
             limit,
-            client,
-            Arc::new(DoiCache::new()),
-            Arc::new(sources),
-            overwrite,
-            min_score,
-            stats.clone(),
-            web_search,
-            ai,
-            force_enrich,
-            config.mark_enriched,
+            &shared,
+            options,
         )
         .await?;
 
-        Self::print_summary(&*stats.lock().await);
+        Self::print_summary(&*shared.stats.lock().await);
         Ok(bib)
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn run_enrichment_pool(
         mut entries: impl Iterator<Item = (usize, BibEntry)>,
         total: usize,
         limit: usize,
-        client: Arc<Client>,
-        doi_cache: Arc<DoiCache>,
-        sources: Arc<Vec<String>>,
-        overwrite: bool,
-        min_score: f64,
-        stats: Arc<Mutex<EnrichmentSummary>>,
-        web_search: bool,
-        ai: bool,
-        force_enrich: bool,
-        mark_enriched: bool,
+        shared: &SharedEnrichment,
+        options: EnrichOptions,
     ) -> anyhow::Result<Vec<BibEntry>> {
         let mut join_set = tokio::task::JoinSet::new();
         let mut enriched_vec = Vec::with_capacity(total);
@@ -203,21 +228,7 @@ impl Enricher {
 
         for _ in 0..limit {
             if let Some((idx, entry)) = entries.next() {
-                Self::spawn_enrich_task(
-                    &mut join_set,
-                    idx,
-                    entry,
-                    &client,
-                    &doi_cache,
-                    &sources,
-                    overwrite,
-                    min_score,
-                    &stats,
-                    web_search,
-                    ai,
-                    force_enrich,
-                    mark_enriched,
-                );
+                Self::spawn_enrich_task(&mut join_set, idx, entry, shared, options);
             }
         }
 
@@ -234,21 +245,7 @@ impl Enricher {
             spinner.set_message(format!("Enriching entries ({completed}/{total})..."));
 
             if let Some((idx, entry)) = entries.next() {
-                Self::spawn_enrich_task(
-                    &mut join_set,
-                    idx,
-                    entry,
-                    &client,
-                    &doi_cache,
-                    &sources,
-                    overwrite,
-                    min_score,
-                    &stats,
-                    web_search,
-                    ai,
-                    force_enrich,
-                    mark_enriched,
-                );
+                Self::spawn_enrich_task(&mut join_set, idx, entry, shared, options);
             }
         }
 
@@ -257,59 +254,45 @@ impl Enricher {
         Ok(enriched_vec.into_iter().flatten().collect())
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn spawn_enrich_task(
         join_set: &mut tokio::task::JoinSet<(usize, BibEntry)>,
         idx: usize,
         entry: BibEntry,
-        client: &Arc<Client>,
-        doi_cache: &Arc<DoiCache>,
-        sources: &Arc<Vec<String>>,
-        overwrite: bool,
-        min_score: f64,
-        stats: &Arc<Mutex<EnrichmentSummary>>,
-        web_search: bool,
-        ai: bool,
-        force_enrich: bool,
-        mark_enriched: bool,
+        shared: &SharedEnrichment,
+        options: EnrichOptions,
     ) {
-        let c = client.clone();
-        let dc = doi_cache.clone();
-        let s = sources.clone();
-        let st = stats.clone();
+        let shared = shared.clone();
         join_set.spawn(async move {
+            let ctx = EnrichContext {
+                client: &shared.client,
+                doi_cache: &shared.doi_cache,
+                sources: &shared.sources,
+            };
             let enriched = Self::enrich_single_entry(
-                &c,
-                &dc,
+                &ctx,
                 entry,
-                &s,
-                overwrite,
-                min_score,
-                st,
-                web_search,
-                ai,
-                force_enrich,
-                mark_enriched,
+                options,
+                shared.stats.clone(),
+                shared.mark_enriched,
             )
             .await;
             (idx, enriched)
         });
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn resolve_and_apply(
-        client: &Client,
-        doi_cache: &DoiCache,
+        ctx: &EnrichContext<'_>,
         entry: &mut BibEntry,
-        sources: &[String],
-        overwrite: bool,
-        min_score: f64,
-        web_search: bool,
-        ai: bool,
-        force_resolve: bool,
+        options: EnrichOptions,
     ) -> (Vec<String>, Option<Candidate>, f64) {
-        let triage =
-            Self::triage_existing_doi(client, doi_cache, entry, overwrite, min_score).await;
+        let triage = Self::triage_existing_doi(
+            ctx.client,
+            ctx.doi_cache,
+            entry,
+            options.overwrite,
+            options.min_score,
+        )
+        .await;
         let (mut changes, mut best_cand, dead_doi) =
             (triage.changes, triage.applied, triage.demoted);
         // A DOI whose record only nearly matches stays, but is not trusted
@@ -318,28 +301,23 @@ impl Enricher {
         let mut considered: Vec<(Candidate, f64)> = triage.considered.into_iter().collect();
         let mut best_score = 1.0;
 
-        if force_resolve || dead_doi || doubtful_doi || Self::needs_enrichment(entry, overwrite) {
-            let (cand_opt, score, plausible) = Self::resolve_candidates(
-                client,
-                doi_cache,
-                entry,
-                sources,
-                min_score,
-                web_search,
-                ai,
-                dead_doi || doubtful_doi,
-            )
-            .await;
+        if options.force_enrich
+            || dead_doi
+            || doubtful_doi
+            || Self::needs_enrichment(entry, options.overwrite)
+        {
+            let (cand_opt, score, plausible) =
+                Self::resolve_candidates(ctx, entry, options, dead_doi || doubtful_doi).await;
             considered.extend(plausible);
             if let Some(cand) = cand_opt {
                 best_score = score;
-                let cand = Self::prepare_candidate_for_enrichment(client, cand).await;
+                let cand = Self::prepare_candidate_for_enrichment(ctx.client, cand).await;
                 let (applied, chosen) = Self::settle_candidate(
                     entry,
                     cand,
                     score,
                     (dead_doi, doubtful_doi),
-                    overwrite,
+                    options.overwrite,
                     &mut considered,
                 );
                 changes.extend(applied);
@@ -350,7 +328,7 @@ impl Enricher {
         changes.extend(super::alternatives::record_alternatives(
             entry,
             &considered,
-            min_score,
+            options.min_score,
         ));
         changes.sort();
         changes.dedup();
@@ -499,28 +477,21 @@ impl Enricher {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn enrich_single_entry(
-        client: &Client,
-        doi_cache: &DoiCache,
+        ctx: &EnrichContext<'_>,
         mut entry: BibEntry,
-        sources: &[String],
-        overwrite: bool,
-        min_score: f64,
+        options: EnrichOptions,
         stats: Arc<Mutex<EnrichmentSummary>>,
-        web_search: bool,
-        ai: bool,
-        force_enrich: bool,
         mark_enriched: bool,
     ) -> BibEntry {
-        if !force_enrich && is_entry_enriched(&entry) {
+        if !options.force_enrich && is_entry_enriched(&entry) {
             let mut s = stats.lock().await;
             s.skipped += 1;
             return entry;
         }
 
-        if !Self::needs_enrichment(&entry, overwrite) {
-            if mark_enriched && (!is_entry_enriched(&entry) || force_enrich) {
+        if !Self::needs_enrichment(&entry, options.overwrite) {
+            if mark_enriched && (!is_entry_enriched(&entry) || options.force_enrich) {
                 entry
                     .fields
                     .insert(ENRICHED_FIELD.to_string(), current_date_stamp());
@@ -529,18 +500,8 @@ impl Enricher {
         }
 
         let had_doi_wrong = entry.fields.contains_key("doi_wrong");
-        let (changes, best_cand, best_score) = Self::resolve_and_apply(
-            client,
-            doi_cache,
-            &mut entry,
-            sources,
-            overwrite,
-            min_score,
-            web_search,
-            ai,
-            force_enrich,
-        )
-        .await;
+        let (changes, best_cand, best_score) =
+            Self::resolve_and_apply(ctx, &mut entry, options).await;
 
         if !had_doi_wrong && entry.fields.contains_key("doi_wrong") {
             stats.lock().await.doi_demoted += 1;
@@ -565,7 +526,7 @@ impl Enricher {
             Self::log_enrichment(&entry.key, &source, best_score, &changes);
         }
 
-        if mark_enriched && (!changes.is_empty() || force_enrich) {
+        if mark_enriched && (!changes.is_empty() || options.force_enrich) {
             entry
                 .fields
                 .insert(ENRICHED_FIELD.to_string(), current_date_stamp());
@@ -583,9 +544,11 @@ impl Enricher {
             return Ok(false);
         }
 
-        let client = &SHARED_CLIENT;
-        let doi_cache = &SHARED_DOI_CACHE;
-        let sources = &AUTO_SOURCES_VEC;
+        let ctx = EnrichContext {
+            client: &SHARED_CLIENT,
+            doi_cache: &SHARED_DOI_CACHE,
+            sources: &AUTO_SOURCES_VEC,
+        };
 
         let mut changes = Vec::new();
         let mut best_cand = None;
@@ -595,10 +558,14 @@ impl Enricher {
         let should_web = !has_doi && config.enable_web_search;
         let should_ai = !has_doi && allow_ai && Config::ai_enabled();
         if Self::needs_enrichment(entry, false) {
-            let res = Self::resolve_and_apply(
-                client, doi_cache, entry, sources, false, 0.82, should_web, should_ai, false,
-            )
-            .await;
+            let options = EnrichOptions {
+                overwrite: false,
+                min_score: 0.82,
+                web_search: should_web,
+                ai: should_ai,
+                force_enrich: false,
+            };
+            let res = Self::resolve_and_apply(&ctx, entry, options).await;
             changes = res.0;
             best_cand = res.1;
             best_score = res.2;
@@ -656,17 +623,23 @@ impl Enricher {
         .await;
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn resolve_candidates(
-        client: &Client,
-        doi_cache: &DoiCache,
+        ctx: &EnrichContext<'_>,
         entry: &BibEntry,
-        sources: &[String],
-        min_score: f64,
-        web_search: bool,
-        ai: bool,
+        options: EnrichOptions,
         dead_doi: bool,
     ) -> (Option<Candidate>, f64, Vec<(Candidate, f64)>) {
+        let EnrichContext {
+            client,
+            doi_cache,
+            sources,
+        } = ctx;
+        let EnrichOptions {
+            min_score,
+            web_search,
+            ai,
+            ..
+        } = options;
         let mut ranking = Ranking::default();
         let mut prepared = Matcher::prepare_entry(entry);
         if dead_doi {

@@ -1,5 +1,5 @@
 use crate::config::Config;
-use crate::enricher::Enricher;
+use crate::enricher::{EnrichOptions, Enricher};
 use crate::formatter;
 use crate::shortcut_registry::ShortcutRegistry;
 use clap::Subcommand;
@@ -293,11 +293,13 @@ pub async fn run_metadata_pipeline(
         &shortcuts,
         src_list,
         threads,
-        overwrite,
-        min_score,
-        ws,
-        ai_enabled,
-        force_enrich,
+        EnrichOptions {
+            overwrite,
+            min_score,
+            web_search: ws,
+            ai: ai_enabled,
+            force_enrich,
+        },
     )
     .await?;
 

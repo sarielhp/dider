@@ -90,7 +90,7 @@ async fn test_enricher_joinset_order_preservation() {
     }
 
     let shortcuts = ShortcutRegistry::load(None);
-    let enriched = Enricher::enrich(bib, &shortcuts, vec![], 4, false, 0.8, false, false, false)
+    let enriched = Enricher::enrich(bib, &shortcuts, vec![], 4, enrich_options(0.8))
         .await
         .unwrap();
 
@@ -114,7 +114,7 @@ async fn test_enricher_joinset_cancellation_aborts_workers() {
     let shortcuts = ShortcutRegistry::load(None);
     let res = tokio::time::timeout(
         std::time::Duration::from_nanos(1),
-        Enricher::enrich(bib, &shortcuts, vec![], 1, false, 0.8, false, false, false),
+        Enricher::enrich(bib, &shortcuts, vec![], 1, enrich_options(0.8)),
     )
     .await;
 
@@ -134,7 +134,7 @@ async fn test_enricher_bounded_concurrency_queue() {
 
     let shortcuts = ShortcutRegistry::load(None);
     // Concurrency of 2 with 15 entries tests bounded pipeline replenishing
-    let res = Enricher::enrich(bib, &shortcuts, vec![], 2, false, 0.8, false, false, false).await;
+    let res = Enricher::enrich(bib, &shortcuts, vec![], 2, enrich_options(0.8)).await;
     assert!(res.is_ok());
     let enriched = res.unwrap();
     assert_eq!(enriched.len(), 15);
@@ -226,7 +226,7 @@ async fn test_enricher_skips_already_stamped_entries_without_force_enrich() {
     bib.insert(entry);
 
     let shortcuts = ShortcutRegistry::load(None);
-    let res = Enricher::enrich(bib, &shortcuts, vec![], 1, false, 0.8, false, false, false)
+    let res = Enricher::enrich(bib, &shortcuts, vec![], 1, enrich_options(0.8))
         .await
         .unwrap();
 
@@ -252,7 +252,7 @@ async fn test_enricher_skips_legacy_stamped_entries() {
     bib.insert(entry);
 
     let shortcuts = ShortcutRegistry::load(None);
-    let res = Enricher::enrich(bib, &shortcuts, vec![], 1, false, 0.8, false, false, false)
+    let res = Enricher::enrich(bib, &shortcuts, vec![], 1, enrich_options(0.8))
         .await
         .unwrap();
 
@@ -443,6 +443,29 @@ fn chebyshev_entry(doi: &str) -> BibEntry {
     entry
 }
 
+/// Options with every flag off except the given acceptance threshold.
+fn enrich_options(min_score: f64) -> EnrichOptions {
+    EnrichOptions {
+        overwrite: false,
+        min_score,
+        web_search: false,
+        ai: false,
+        force_enrich: false,
+    }
+}
+
+fn test_context<'a>(
+    client: &'a Client,
+    doi_cache: &'a DoiCache,
+    sources: &'a [String],
+) -> EnrichContext<'a> {
+    EnrichContext {
+        client,
+        doi_cache,
+        sources,
+    }
+}
+
 /// Client that fails instantly, simulating an offline host or a timeout.
 fn unreachable_client() -> Arc<Client> {
     Arc::new(
@@ -461,19 +484,11 @@ async fn test_enricher_moves_dead_doi_to_doi_wrong_on_definitive_404() {
     let doi_cache = Arc::new(DoiCache::new());
     doi_cache.seed(dead, None).await;
     let sources = vec![];
+    let client = unreachable_client();
+    let ctx = test_context(&client, &doi_cache, &sources);
 
-    let (changes, _cand, _score) = Enricher::resolve_and_apply(
-        &unreachable_client(),
-        &doi_cache,
-        &mut entry,
-        &sources,
-        false,
-        0.82,
-        false,
-        false,
-        false,
-    )
-    .await;
+    let (changes, _cand, _score) =
+        Enricher::resolve_and_apply(&ctx, &mut entry, enrich_options(0.82)).await;
 
     assert!(
         !entry.fields.contains_key("doi"),
@@ -493,20 +508,11 @@ async fn test_enricher_keeps_doi_when_doi_org_unreachable() {
     let mut entry = chebyshev_entry(doi);
     let doi_cache = Arc::new(DoiCache::new());
     let sources = vec![];
+    let client = unreachable_client();
+    let ctx = test_context(&client, &doi_cache, &sources);
 
     let started = std::time::Instant::now();
-    Enricher::resolve_and_apply(
-        &unreachable_client(),
-        &doi_cache,
-        &mut entry,
-        &sources,
-        false,
-        0.82,
-        false,
-        false,
-        false,
-    )
-    .await;
+    Enricher::resolve_and_apply(&ctx, &mut entry, enrich_options(0.82)).await;
     assert!(started.elapsed() < Duration::from_secs(30));
 
     assert_eq!(
@@ -522,17 +528,14 @@ async fn test_enricher_demotes_malformed_doi_and_counts_it() {
     let mut entry = chebyshev_entry("not a doi at all");
     let doi_cache = Arc::new(DoiCache::new());
     let stats = Arc::new(Mutex::new(EnrichmentSummary::default()));
+    let client = unreachable_client();
+    let sources: Vec<String> = vec![];
+    let ctx = test_context(&client, &doi_cache, &sources);
     let out = Enricher::enrich_single_entry(
-        &unreachable_client(),
-        &doi_cache,
+        &ctx,
         entry.clone(),
-        &[],
-        false,
-        0.82,
+        enrich_options(0.82),
         stats.clone(),
-        false,
-        false,
-        false,
         false,
     )
     .await;
@@ -613,20 +616,14 @@ async fn enrich_forced(
     entry: BibEntry,
     stats: Arc<Mutex<EnrichmentSummary>>,
 ) -> BibEntry {
-    Enricher::enrich_single_entry(
-        &unreachable_client(),
-        doi_cache,
-        entry,
-        &[],
-        false,
-        0.82,
-        stats,
-        false,
-        false,
-        true,
-        false,
-    )
-    .await
+    let client = unreachable_client();
+    let sources: Vec<String> = vec![];
+    let ctx = test_context(&client, doi_cache, &sources);
+    let options = EnrichOptions {
+        force_enrich: true,
+        ..enrich_options(0.82)
+    };
+    Enricher::enrich_single_entry(&ctx, entry, options, stats, false).await
 }
 
 /// The doi.org record disagrees on pages: the entry keeps its own pages,
@@ -673,19 +670,12 @@ async fn test_enricher_keeps_nearly_matching_doi_and_records_its_title() {
         let score = Matcher::score(&entry, &Candidate::from_bib_entry(&record, "doi2bib"));
         let doi_cache = DoiCache::new();
         doi_cache.seed(doi, Some(record)).await;
+        let client = unreachable_client();
+        let sources: Vec<String> = vec![];
+        let ctx = test_context(&client, &doi_cache, &sources);
 
-        let (changes, _, _) = Enricher::resolve_and_apply(
-            &unreachable_client(),
-            &doi_cache,
-            &mut entry,
-            &[],
-            false,
-            score + 0.05,
-            false,
-            false,
-            false,
-        )
-        .await;
+        let (changes, _, _) =
+            Enricher::resolve_and_apply(&ctx, &mut entry, enrich_options(score + 0.05)).await;
         assert_eq!(entry.fields["doi"], doi, "{author}");
         assert!(!entry.fields.contains_key("doi_wrong"), "{author}");
         assert_eq!(

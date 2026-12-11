@@ -1,4 +1,4 @@
-use crate::enricher::{DoiCache, DoiLookup, Enricher};
+use crate::enricher::{DoiCache, DoiLookup, EnrichOptions, Enricher};
 use crate::fetcher::Fetcher;
 use crate::formatter;
 use crate::matcher::Matcher;
@@ -762,11 +762,13 @@ async fn enrich_verified_entries(
         &shortcuts,
         src_list,
         args.threads,
-        false,
-        0.82,
-        false,
-        false,
-        false,
+        EnrichOptions {
+            overwrite: false,
+            min_score: 0.82,
+            web_search: false,
+            ai: false,
+            force_enrich: false,
+        },
         client,
     )
     .await
