@@ -466,3 +466,39 @@ async fn test_gather_slots_follow_merge_order() {
         assert_eq!(slots[i][0].source, format!("{p:?}"), "slot {i}");
     }
 }
+
+#[tokio::test]
+async fn test_resolve_keeps_plausible_candidates_of_every_provider_in_merge_order() {
+    // Alternatives (`*_alt`) need every plausible candidate, not only the
+    // best one: each provider's record must reach `ranking.considered`.
+    let entry = article(false);
+    let names = sources(&["crossref", "dblp", "openalex"]);
+    let plan = Tier1Plan::new(&entry, &names, no_breakers);
+    let prepared = Matcher::prepare_entry(&entry);
+    let query = |p: Tier1Provider| async move {
+        let pages = match p {
+            Tier1Provider::Crossref => "1--10",
+            Tier1Provider::Dblp => "1--12",
+            _ => "2--10",
+        };
+        vec![Candidate {
+            source: format!("{p:?}"),
+            title: Some(TITLE.to_string()),
+            authors: vec!["Michael T. Goodrich".to_string()],
+            year: Some("1995".to_string()),
+            pages: Some(pages.to_string()),
+            ..Default::default()
+        }]
+    };
+    let mut ranking = Ranking::default();
+    resolve(&plan, &prepared, 0.82, &mut ranking, query).await;
+
+    let sources: Vec<&str> = ranking
+        .considered
+        .iter()
+        .map(|(c, _)| c.source.as_str())
+        .collect();
+    assert_eq!(sources, ["Crossref", "Dblp", "OpenAlex"]);
+    let (best, _) = ranking.best.expect("a best match");
+    assert_eq!(best.source, "Crossref", "ties go to the earlier provider");
+}
