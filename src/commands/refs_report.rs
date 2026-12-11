@@ -56,36 +56,53 @@ pub(crate) fn cited_references(
 }
 
 pub fn print_audit_report(resolved: &[ResolvedCitation], filename: &str, has_paper: bool) {
+    let mut out = std::io::stdout().lock();
+    print_audit_report_to(resolved, filename, has_paper, &mut out);
+}
+
+/// `print_audit_report` writing to `out` instead of stdout, so a run that
+/// prints BibTeX to stdout (`-o -`) can keep the report off that stream.
+pub(crate) fn print_audit_report_to(
+    resolved: &[ResolvedCitation],
+    filename: &str,
+    has_paper: bool,
+    out: &mut dyn std::io::Write,
+) {
     let cited = cited_references(resolved, has_paper);
     let counts = AuditCounts::from_resolved(cited);
     let total = counts.total();
 
-    println!(
+    let _ = writeln!(
+        out,
         "\n{}",
         "--- Citation Integrity & AI Hallucination Report ---".bold()
     );
-    println!("File: {}", filename.cyan());
-    println!("Total Citations: {}", total);
-    println!(
+    let _ = writeln!(out, "File: {}", filename.cyan());
+    let _ = writeln!(out, "Total Citations: {}", total);
+    let _ = writeln!(
+        out,
         "  {} Verified Canonical:   {:2} ({:5.1}%)",
         "✓".green(),
         counts.verified,
         counts.pct(counts.verified)
     );
-    println!(
+    let _ = writeln!(
+        out,
         "  {} Semantic DOI Mismatch: {:2} ({:5.1}%)",
         "⚠".yellow(),
         counts.mismatch,
         counts.pct(counts.mismatch)
     );
-    println!(
+    let _ = writeln!(
+        out,
         "  {} Bogus / Hallucinated:  {:2} ({:5.1}%)",
         "✗".red(),
         counts.bogus,
         counts.pct(counts.bogus)
     );
     if counts.unchecked > 0 {
-        println!(
+        let _ = writeln!(
+            out,
             "  {} Unchecked (offline / informal): {:2} ({:5.1}%)",
             "?".cyan(),
             counts.unchecked,
@@ -93,8 +110,8 @@ pub fn print_audit_report(resolved: &[ResolvedCitation], filename: &str, has_pap
         );
     }
 
-    print_flagged_anomalies(cited);
-    print_audit_verdict(&counts);
+    print_flagged_anomalies(cited, out);
+    print_audit_verdict(&counts, out);
 }
 
 /// Citation tallies for the audit report. `unchecked` holds entries that were
@@ -168,17 +185,18 @@ impl AuditCounts {
     }
 }
 
-fn print_audit_verdict(counts: &AuditCounts) {
-    println!(
+fn print_audit_verdict(counts: &AuditCounts, out: &mut dyn std::io::Write) {
+    let _ = writeln!(
+        out,
         "{}",
         "----------------------------------------------------".bold()
     );
     let Some(unverified_pct) = counts.unverified_pct() else {
-        println!("Integrity Score: n/a (no registry checks performed)");
-        println!("Verdict: {}\n", counts.verdict().bold());
+        let _ = writeln!(out, "Integrity Score: n/a (no registry checks performed)");
+        let _ = writeln!(out, "Verdict: {}\n", counts.verdict().bold());
         return;
     };
-    println!("Integrity Score: {:.1}%", 100.0 - unverified_pct);
+    let _ = writeln!(out, "Integrity Score: {:.1}%", 100.0 - unverified_pct);
     let (risk_label, risk_color) = if unverified_pct <= 5.0 {
         ("LOW", "green")
     } else if unverified_pct <= 15.0 {
@@ -186,21 +204,23 @@ fn print_audit_verdict(counts: &AuditCounts) {
     } else {
         ("HIGH", "red")
     };
-    println!(
+    let _ = writeln!(
+        out,
         "Hallucination Risk: {} ({:.1}% of checked citations unverified or invalid)",
         risk_label.color(risk_color).bold(),
         unverified_pct
     );
     if counts.unchecked > 0 {
-        println!(
+        let _ = writeln!(
+            out,
             "Unchecked: {} citation(s) skipped (offline / informal) and excluded from the score.",
             counts.unchecked
         );
     }
-    println!("Verdict: {}\n", counts.verdict().bold());
+    let _ = writeln!(out, "Verdict: {}\n", counts.verdict().bold());
 }
 
-fn print_flagged_anomalies(resolved: &[ResolvedCitation]) {
+fn print_flagged_anomalies(resolved: &[ResolvedCitation], out: &mut dyn std::io::Write) {
     let anomalies: Vec<_> = resolved
         .iter()
         .filter(|r| {
@@ -217,7 +237,7 @@ fn print_flagged_anomalies(resolved: &[ResolvedCitation]) {
         return;
     }
 
-    println!("\n{}", "Flagged Anomalies:".bold().yellow());
+    let _ = writeln!(out, "\n{}", "Flagged Anomalies:".bold().yellow());
     for a in anomalies {
         let index_str = a.index.to_string();
         let label = a.parsed.label.as_deref().unwrap_or(&index_str);
@@ -225,7 +245,7 @@ fn print_flagged_anomalies(resolved: &[ResolvedCitation]) {
         let auth = a.parsed.authors.as_deref().unwrap_or("Unknown");
         let yr = a.parsed.year.as_deref().unwrap_or("n.d.");
 
-        println!("  [{}] \"{}\", {}, {}.", label.bold(), title, auth, yr);
+        let _ = writeln!(out, "  [{}] \"{}\", {}, {}.", label.bold(), title, auth, yr);
         match &a.status {
             CitationStatus::SemanticMismatch {
                 doi,
@@ -233,23 +253,27 @@ fn print_flagged_anomalies(resolved: &[ResolvedCitation]) {
                 resolved_venue,
                 ..
             } => {
-                println!("       Cited DOI: {}", doi.cyan());
-                println!("       Issue: Mismatch! DOI resolves to:");
+                let _ = writeln!(out, "       Cited DOI: {}", doi.cyan());
+                let _ = writeln!(out, "       Issue: Mismatch! DOI resolves to:");
                 let venue_str = resolved_venue.as_deref().unwrap_or("Unknown venue");
-                println!(
+                let _ = writeln!(
+                    out,
                     "              \"{}\", {}.",
                     resolved_title.yellow(),
                     venue_str
                 );
             }
             CitationStatus::FabricatedDOI { doi, status_code } => {
-                println!("       Cited DOI: {}", doi.cyan());
+                let _ = writeln!(out, "       Cited DOI: {}", doi.cyan());
                 let code_str = status_code
                     .map_or_else(|| "unreachable".to_string(), |c| format!("HTTP {}", c));
-                println!("       Issue: Fabricated DOI ({code_str} on doi.org).");
+                let _ = writeln!(out, "       Issue: Fabricated DOI ({code_str} on doi.org).");
             }
             CitationStatus::UnindexedOrHallucinated { .. } => {
-                println!("       Issue: Not found in CrossRef, DBLP, Semantic Scholar, or arXiv.");
+                let _ = writeln!(
+                    out,
+                    "       Issue: Not found in CrossRef, DBLP, Semantic Scholar, or arXiv."
+                );
             }
             _ => {}
         }

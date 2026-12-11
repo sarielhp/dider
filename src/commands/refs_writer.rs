@@ -3,7 +3,7 @@ use crate::config::Config;
 use crate::formatter;
 use crate::key_generator::KeyGenerator;
 use crate::models::BibEntry;
-use crate::pdf_refs_parser::{self, ParsedReference};
+use crate::pdf_refs_parser::ParsedReference;
 use colored::Colorize;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -19,6 +19,52 @@ pub struct WriteResolvedOptions {
     pub backup: bool,
 }
 
+/// First free key for `base_key`, comparing case-insensitively (BibTeX
+/// ignores key case, so `Smith2020` and `smith2020` collide). Suffixes
+/// follow `pdf_refs_parser::disambiguate_key`: `a`..`z`, then `_1`, `_2`.
+/// The chosen key is inserted into `used_keys` in its original case.
+pub fn disambiguate_key_case_insensitive(
+    base_key: &str,
+    used_keys: &mut HashSet<String>,
+) -> String {
+    let taken = |candidate: &str, used: &HashSet<String>| {
+        used.contains(candidate) || used.iter().any(|k| k.eq_ignore_ascii_case(candidate))
+    };
+    if !taken(base_key, used_keys) {
+        used_keys.insert(base_key.to_string());
+        return base_key.to_string();
+    }
+    for suffix in b'a'..=b'z' {
+        let candidate = format!("{}{}", base_key, suffix as char);
+        if !taken(&candidate, used_keys) {
+            used_keys.insert(candidate.clone());
+            return candidate;
+        }
+    }
+    let mut counter = 1;
+    loop {
+        let candidate = format!("{base_key}_{counter}");
+        if !taken(&candidate, used_keys) {
+            used_keys.insert(candidate.clone());
+            return candidate;
+        }
+        counter += 1;
+    }
+}
+
+/// Parses the append target (or an empty database when it does not exist
+/// yet) so keys and content already present can be honoured. An unparsable
+/// target is an error before anything is written, leaving it unchanged.
+fn load_existing_append_target(target: &Path) -> anyhow::Result<crate::models::BibDatabase> {
+    let resolved =
+        crate::fs_utils::resolved_write_target(target).unwrap_or_else(|_| target.to_path_buf());
+    if !resolved.exists() {
+        return Ok(crate::models::BibDatabase::new());
+    }
+    let content = std::fs::read_to_string(&resolved)?;
+    crate::parser::parse_bib_with_hint(&content, Some(&target.to_string_lossy()))
+}
+
 pub async fn write_resolved_entries(
     resolved: &mut [ResolvedCitation],
     output: Option<&str>,
@@ -27,67 +73,24 @@ pub async fn write_resolved_entries(
 ) -> anyhow::Result<Option<PathBuf>> {
     let config = Config::load();
     let mut used_keys = HashSet::new();
-    let mut formatted_entries = Vec::with_capacity(resolved.len());
-    let mut unverified_count = 0;
-
-    let total_count = resolved.len();
-    let show_spinner = !opts.stdout && total_count > 1;
-    let mut enrich_spinner = if show_spinner {
-        Some(crate::Spinner::new(format!(
-            "Formatting and verifying {} references...",
-            total_count
-        )))
-    } else {
+    let target_path = if opts.stdout {
         None
+    } else {
+        Some(output.map_or_else(|| default_output_path(pdf_path), PathBuf::from))
     };
-
-    for (idx, r) in resolved.iter_mut().enumerate() {
-        if let Some(ref s) = enrich_spinner {
-            s.set_message(format!(
-                "Formatting reference ({}/{}): {}",
-                idx + 1,
-                total_count,
-                r.entry.key
-            ));
-        }
-        let (formatted, is_verified) = format_single_resolved_citation(
-            r,
-            &config,
-            &mut used_keys,
-            opts.no_enrich,
-            opts.offline,
-            opts.no_ai,
-        )
-        .await;
-        if !is_verified {
-            unverified_count += 1;
-        }
-        formatted_entries.push(formatted);
+    // Appending to an existing bibliography: seed the used keys and a
+    // content index from it, so a distinct work whose key is taken gets a
+    // suffix and a work already present (same DOI or title) is not appended
+    // twice. Overwriting and stdout start fresh, as before.
+    let mut append_index: Option<crate::merger::MergeIndex> = None;
+    if opts.append
+        && let Some(target) = &target_path
+    {
+        append_index = Some(append_seed(target, &mut used_keys)?);
     }
-
-    if let Some(ref mut s) = enrich_spinner {
-        s.finish_and_clear();
-    }
-
-    if unverified_count > 0 {
-        let has_explicit_keys = resolved.iter().any(|r| r.parsed.key.is_some());
-        let note_suffix = if has_explicit_keys {
-            "Marked with 'dider_note'."
-        } else {
-            "Marked with 'UNVERIFIED-' key prefix and 'dider_note'."
-        };
-        eprintln!(
-            "{}",
-            format!(
-                "⚠️  WARNING: {}/{} written entr(ies), including the paper's own entry if present, could NOT be verified against registries! {}",
-                unverified_count,
-                resolved.len(),
-                note_suffix
-            )
-            .yellow()
-            .bold()
-        );
-    }
+    let (formatted_entries, unverified_count, skipped_duplicates) =
+        format_all_resolved(resolved, &config, &mut used_keys, opts, &mut append_index).await;
+    warn_if_unverified(unverified_count, formatted_entries.len(), resolved);
 
     if opts.stdout {
         for entry_str in formatted_entries {
@@ -96,7 +99,15 @@ pub async fn write_resolved_entries(
         return Ok(None);
     }
 
-    let target_path = output.map_or_else(|| default_output_path(pdf_path), PathBuf::from);
+    let Some(target_path) = target_path else {
+        return Ok(None);
+    };
+    if skipped_duplicates > 0 {
+        eprintln!(
+            "Skipped {skipped_duplicates} duplicate entr(ies) already present in {}",
+            target_path.display()
+        );
+    }
 
     if opts.append {
         append_to_file(&target_path, &formatted_entries, opts.backup)?;
@@ -114,6 +125,103 @@ pub async fn write_resolved_entries(
         target_path.display()
     );
     Ok(Some(target_path))
+}
+
+fn append_seed(
+    target: &Path,
+    used_keys: &mut HashSet<String>,
+) -> anyhow::Result<crate::merger::MergeIndex> {
+    let existing = load_existing_append_target(target)?;
+    used_keys.extend(existing.entries.iter().map(|e| e.key.clone()));
+    Ok(crate::merger::MergeIndex::build(&existing))
+}
+
+/// Formats every citation in order, assigning keys against `used_keys`.
+/// When `append_index` is present, citations duplicating its content
+/// (same DOI or title, key cleared for the probe) are skipped and every
+/// written entry is added to the index for the ones that follow. Returns
+/// the formatted entries, the unverified count among them, and how many
+/// duplicates were skipped.
+async fn format_all_resolved(
+    resolved: &mut [ResolvedCitation],
+    config: &Config,
+    used_keys: &mut HashSet<String>,
+    opts: WriteResolvedOptions,
+    append_index: &mut Option<crate::merger::MergeIndex>,
+) -> (Vec<String>, usize, usize) {
+    let total_count = resolved.len();
+    let mut enrich_spinner = if !opts.stdout && total_count > 1 {
+        Some(crate::Spinner::new(format!(
+            "Formatting and verifying {total_count} references..."
+        )))
+    } else {
+        None
+    };
+    let mut formatted_entries = Vec::with_capacity(total_count);
+    let mut unverified_count = 0;
+    let mut skipped_duplicates = 0usize;
+    for (idx, r) in resolved.iter_mut().enumerate() {
+        if let Some(index) = &append_index {
+            let mut probe = r.entry.clone();
+            probe.key.clear();
+            if index.find_match(&probe).is_some() {
+                skipped_duplicates += 1;
+                continue;
+            }
+        }
+        if let Some(ref s) = enrich_spinner {
+            s.set_message(format!(
+                "Formatting reference ({}/{}): {}",
+                idx + 1,
+                total_count,
+                r.entry.key
+            ));
+        }
+        let (formatted, is_verified) = format_single_resolved_citation(
+            r,
+            config,
+            used_keys,
+            opts.no_enrich,
+            opts.offline,
+            opts.no_ai,
+        )
+        .await;
+        if !is_verified {
+            unverified_count += 1;
+        }
+        if let Some(index) = append_index {
+            index.add_entry(&r.entry);
+        }
+        formatted_entries.push(formatted);
+    }
+    if let Some(ref mut s) = enrich_spinner {
+        s.finish_and_clear();
+    }
+    (formatted_entries, unverified_count, skipped_duplicates)
+}
+
+fn warn_if_unverified(
+    unverified_count: usize,
+    written_count: usize,
+    resolved: &[ResolvedCitation],
+) {
+    if unverified_count == 0 {
+        return;
+    }
+    let has_explicit_keys = resolved.iter().any(|r| r.parsed.key.is_some());
+    let note_suffix = if has_explicit_keys {
+        "Marked with 'dider_note'."
+    } else {
+        "Marked with 'UNVERIFIED-' key prefix and 'dider_note'."
+    };
+    eprintln!(
+        "{}",
+        format!(
+            "⚠️  WARNING: {unverified_count}/{written_count} written entr(ies), including the paper's own entry if present, could NOT be verified against registries! {note_suffix}"
+        )
+        .yellow()
+        .bold()
+    );
 }
 
 pub async fn format_single_resolved_citation(
@@ -161,13 +269,22 @@ pub async fn format_single_resolved_citation(
         };
     }
 
-    let key_candidate = if let Some(ref explicit_key) = r.parsed.key {
-        explicit_key.clone()
+    // An explicit key from the paper is honoured when it is a usable
+    // citation key; empty or invalid values fall back to the generated key.
+    // Either way the key is disambiguated case-insensitively against every
+    // key already used (seeded from the append target when appending).
+    let explicit_key = r
+        .parsed
+        .key
+        .as_deref()
+        .map(str::trim)
+        .filter(|k| KeyGenerator::is_valid_citation_key(k));
+    let key_candidate = if let Some(explicit_key) = explicit_key {
+        disambiguate_key_case_insensitive(explicit_key, used_keys)
     } else {
         let cand = determine_key_candidate(&entry, &r.status, is_verified);
-        pdf_refs_parser::disambiguate_key(&cand, used_keys)
+        disambiguate_key_case_insensitive(&cand, used_keys)
     };
-    used_keys.insert(key_candidate.clone());
     entry.key = key_candidate;
 
     let formatted = formatter::format_entry(&entry);

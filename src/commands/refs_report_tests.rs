@@ -5,6 +5,7 @@ use crate::commands::refs::CitationStatus;
 #[allow(unused_imports)]
 use crate::commands::refs_pipeline::count_cited_references;
 #[allow(unused_imports)]
+use crate::models::BibEntry;
 use crate::pdf_refs_parser::{self, ParsedReference};
 
 #[allow(unused_imports)]
@@ -175,4 +176,218 @@ fn test_refs_run_log_serialization_and_append() {
     let parsed2: RefsRunLog = serde_json::from_str(lines[1]).unwrap();
     assert_eq!(parsed2.pdf, "examples/pdfs/0002.pdf");
     assert_eq!(parsed2.status, "no_references");
+}
+
+fn citation_with_status(index: usize, status: CitationStatus) -> ResolvedCitation {
+    let mut entry = BibEntry::new(&format!("k{index}"), "article");
+    entry.set_field("title", "Some Title");
+    ResolvedCitation {
+        index,
+        parsed: ParsedReference {
+            raw: "Some Author. Some Title. 2020.".to_string(),
+            title: Some("Some Title".to_string()),
+            ..Default::default()
+        },
+        status,
+        entry,
+    }
+}
+
+fn verified_citation(index: usize) -> ResolvedCitation {
+    let mut entry = BibEntry::new(&format!("k{index}"), "article");
+    entry.set_field("title", "Some Title");
+    citation_with_status(
+        index,
+        CitationStatus::VerifiedCanonical {
+            source: "crossref".to_string(),
+            resolved_title: "Some Title".to_string(),
+            is_preprint: false,
+            entry: Some(entry),
+        },
+    )
+}
+
+#[test]
+fn audit_report_and_counts_handle_zero_references() {
+    let counts = AuditCounts::default();
+    assert_eq!(counts.total(), 0);
+    assert_eq!(counts.pct(0), 0.0);
+    assert_eq!(counts.unverified_pct(), None);
+    assert!(counts.verdict().contains("offline"));
+    assert_eq!(cited_references(&[], true).len(), 0);
+    assert_eq!(count_cited_references(&[], true), (0, 0));
+    print_audit_report(&[], "empty.pdf", false);
+    print_audit_report(&[], "empty.pdf", true);
+}
+
+#[test]
+fn audit_counts_add_up_over_all_statuses() {
+    let resolved = vec![
+        verified_citation(1),
+        citation_with_status(
+            2,
+            CitationStatus::SemanticMismatch {
+                doi: "10.1000/x".to_string(),
+                cited_title: "Some Title".to_string(),
+                resolved_title: "Other Title".to_string(),
+                resolved_venue: None,
+            },
+        ),
+        citation_with_status(
+            3,
+            CitationStatus::FabricatedDOI {
+                doi: "10.1000/fake".to_string(),
+                status_code: Some(404),
+            },
+        ),
+        citation_with_status(
+            4,
+            CitationStatus::UnindexedOrHallucinated {
+                title: "Some Title".to_string(),
+                authors: None,
+                year: None,
+            },
+        ),
+        citation_with_status(
+            5,
+            CitationStatus::InformalWorkingPaper {
+                title: "Draft".to_string(),
+                authors: None,
+                year: None,
+                marker: "Informal / Working Paper".to_string(),
+            },
+        ),
+        citation_with_status(6, CitationStatus::OfflineFallback),
+    ];
+    let counts = AuditCounts::from_resolved(&resolved);
+    assert_eq!(counts.verified, 1);
+    assert_eq!(counts.mismatch, 1);
+    assert_eq!(counts.bogus, 2);
+    assert_eq!(counts.unchecked, 2);
+    assert_eq!(counts.total(), resolved.len());
+    assert_eq!(count_cited_references(&resolved, false), (6, 1));
+    print_audit_report(&resolved, "mixed.pdf", false);
+}
+
+#[test]
+fn audit_report_handles_unicode_and_very_long_titles() {
+    let long_title = format!(
+        "École {} — 日本語のタイトル{}",
+        "Très longue étude des graphes quantiques. ".repeat(30),
+        "とても長い".repeat(20)
+    );
+    let mut citation = citation_with_status(
+        1,
+        CitationStatus::SemanticMismatch {
+            doi: "10.1000/x".to_string(),
+            cited_title: long_title.clone(),
+            resolved_title: long_title.clone(),
+            resolved_venue: Some(long_title.clone()),
+        },
+    );
+    citation.parsed.title = Some(long_title.clone());
+    citation.parsed.authors = Some("Élodie Üserhot — 日本語著者".to_string());
+    let counts = AuditCounts::from_resolved(std::slice::from_ref(&citation));
+    assert_eq!(counts.mismatch, 1);
+    assert_eq!(counts.total(), 1);
+    print_audit_report(&[citation], "ünïcode.pdf", false);
+}
+
+#[test]
+fn run_log_counts_add_up_and_preserve_unicode_titles() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let log_file = temp_dir.path().join("deep/nested/run.jsonl");
+    let log_str = log_file.to_string_lossy().to_string();
+    let paper_title = format!(
+        "École Polythechnique — {} 日本語",
+        "Très long titre. ".repeat(40)
+    );
+    record_run_log(
+        &log_str,
+        "paper.pdf",
+        None,
+        Some(RefsPipelineSummary {
+            paper_title: Some(paper_title.clone()),
+            paper_doi: Some("10.1000/paper".to_string()),
+            paper_verified: true,
+            total_refs: 3,
+            verified_refs: 2,
+            output_path: Some("résultats/out.bib".to_string()),
+        }),
+        None,
+        42,
+    );
+    record_run_log(
+        &log_str,
+        "empty.pdf",
+        Some("ignored.bib"),
+        Some(RefsPipelineSummary::empty()),
+        None,
+        7,
+    );
+
+    let content = std::fs::read_to_string(&log_file).unwrap();
+    let lines: Vec<&str> = content.lines().collect();
+    assert_eq!(lines.len(), 2);
+    let first: RefsRunLog = serde_json::from_str(lines[0]).unwrap();
+    assert_eq!(first.paper_title.as_deref(), Some(paper_title.as_str()));
+    assert_eq!(first.total_refs, 3);
+    assert_eq!(
+        first.verified_refs + first.unverified_refs,
+        first.total_refs
+    );
+    assert!((first.verification_rate - 2.0 / 3.0).abs() < 1e-12);
+    assert_eq!(first.output_bib.as_deref(), Some("résultats/out.bib"));
+    assert_eq!(first.status, "success");
+
+    let second: RefsRunLog = serde_json::from_str(lines[1]).unwrap();
+    assert_eq!(second.total_refs, 0);
+    assert_eq!(second.verified_refs, 0);
+    assert_eq!(second.unverified_refs, 0);
+    assert_eq!(second.verification_rate, 0.0);
+    assert_eq!(second.status, "no_references");
+}
+
+#[test]
+fn run_log_to_unwritable_path_warns_instead_of_panicking() {
+    let temp_dir = tempfile::tempdir().unwrap();
+    let blocker = temp_dir.path().join("blocker");
+    std::fs::write(&blocker, "not a directory").unwrap();
+    let log_file = blocker.join("run.jsonl");
+    record_run_log(
+        &log_file.to_string_lossy(),
+        "paper.pdf",
+        None,
+        Some(RefsPipelineSummary::empty()),
+        None,
+        1,
+    );
+    assert!(!log_file.exists());
+}
+
+#[test]
+fn audit_report_to_writes_to_the_given_sink() {
+    let mut buf: Vec<u8> = Vec::new();
+    print_audit_report_to(&[verified_citation(1)], "paper.pdf", false, &mut buf);
+    let text = String::from_utf8(buf).unwrap();
+    assert!(text.contains("Total Citations: 1"), "{text}");
+    assert!(text.contains("Verified Canonical"), "{text}");
+}
+
+#[test]
+#[ignore = "design_question: VerifiedCanonical{entry: None} is counted as verified by the audit report, but pipeline/log counts (like the writer and sync, which require entry: Some) do not count it; decide the single definition of verified"]
+fn design_question_verified_without_entry_counts_consistently() {
+    let citation = citation_with_status(
+        1,
+        CitationStatus::VerifiedCanonical {
+            source: "crossref".to_string(),
+            resolved_title: "Some Title".to_string(),
+            is_preprint: false,
+            entry: None,
+        },
+    );
+    let counts = AuditCounts::from_resolved(std::slice::from_ref(&citation));
+    let (total, verified) = count_cited_references(&[citation], false);
+    assert_eq!(counts.total(), total);
+    assert_eq!(counts.verified, verified);
 }

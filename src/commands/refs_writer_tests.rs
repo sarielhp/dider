@@ -406,3 +406,369 @@ async fn test_write_resolved_entries_offline_does_not_fabricate_verification() {
     assert!(written.contains("Unverified (offline)"), "{written}");
     assert!(!written.contains("Upgraded to canonical publication via crossref"));
 }
+
+fn hand_entry(key: &str, title: &str, author: &str, year: &str, doi: Option<&str>) -> BibEntry {
+    let mut entry = BibEntry::new(key, "article");
+    entry.set_field("author", author);
+    entry.set_field("title", title);
+    entry.set_field("year", year);
+    if let Some(doi) = doi {
+        entry.set_field("doi", doi);
+    }
+    entry
+}
+
+fn hand_verified(entry: &BibEntry) -> CitationStatus {
+    CitationStatus::VerifiedCanonical {
+        source: "crossref".to_string(),
+        resolved_title: entry.fields.get("title").cloned().unwrap_or_default(),
+        is_preprint: false,
+        entry: Some(entry.clone()),
+    }
+}
+
+fn hand_resolved(
+    index: usize,
+    parsed_key: Option<&str>,
+    entry: BibEntry,
+    status: CitationStatus,
+) -> ResolvedCitation {
+    let parsed = ParsedReference {
+        raw: format!(
+            "{}. {}.",
+            entry.fields.get("author").cloned().unwrap_or_default(),
+            entry.fields.get("title").cloned().unwrap_or_default()
+        ),
+        key: parsed_key.map(str::to_string),
+        authors: entry.fields.get("author").cloned(),
+        year: entry.fields.get("year").cloned(),
+        title: entry.fields.get("title").cloned(),
+        doi: entry.fields.get("doi").cloned(),
+        ..Default::default()
+    };
+    ResolvedCitation {
+        index,
+        parsed,
+        status,
+        entry,
+    }
+}
+
+fn formatted_key(formatted: &str) -> String {
+    let open = formatted.find('{').expect("formatted entry header");
+    let comma = formatted[open..]
+        .find(',')
+        .map(|p| open + p)
+        .expect("key comma");
+    formatted[open + 1..comma].to_string()
+}
+
+fn writer_opts(append: bool, stdout: bool) -> WriteResolvedOptions {
+    WriteResolvedOptions {
+        append,
+        stdout,
+        no_enrich: true,
+        offline: true,
+        no_ai: true,
+        backup: true,
+    }
+}
+
+#[tokio::test]
+async fn explicit_keys_colliding_case_insensitively_get_suffixes() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let config = Config::default();
+    let mut used_keys = HashSet::new();
+    let mut keys = Vec::new();
+    for (parsed_key, title) in [
+        ("Smith2020", "Quantum Graphs"),
+        ("smith2020", "Quantum Geometry"),
+        ("SMITH2020", "Quantum Groups"),
+    ] {
+        let entry = hand_entry("placeholder", title, "John Smith", "2020", None);
+        let mut citation = hand_resolved(1, Some(parsed_key), entry.clone(), hand_verified(&entry));
+        let (formatted, verified) = format_single_resolved_citation(
+            &mut citation,
+            &config,
+            &mut used_keys,
+            true,
+            true,
+            false,
+        )
+        .await;
+        assert!(verified);
+        keys.push(formatted_key(&formatted));
+    }
+    assert_eq!(keys[0], "Smith2020");
+    assert_eq!(keys[1].to_lowercase(), "smith2020a");
+    assert_eq!(keys[2].to_lowercase(), "smith2020b");
+}
+
+#[tokio::test]
+async fn generated_key_colliding_case_insensitively_with_used_key_gets_suffix() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let config = Config::default();
+    let entry = hand_entry("placeholder", "Quantum Graphs", "John Smith", "2020", None);
+    let mut used_keys: HashSet<String> = ["S-QG-20".to_string()].into_iter().collect();
+    let mut citation = hand_resolved(1, None, entry.clone(), hand_verified(&entry));
+    let (formatted, verified) =
+        format_single_resolved_citation(&mut citation, &config, &mut used_keys, true, true, false)
+            .await;
+    assert!(verified);
+    assert_eq!(formatted_key(&formatted).to_lowercase(), "s-qg-20a");
+}
+
+#[tokio::test]
+async fn empty_or_invalid_explicit_key_falls_back_to_generated_key() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let config = Config::default();
+    for explicit in ["", "  ", "bad key,2020"] {
+        let entry = hand_entry("placeholder", "Quantum Graphs", "John Smith", "2020", None);
+        let mut citation = hand_resolved(1, Some(explicit), entry.clone(), hand_verified(&entry));
+        let mut used_keys = HashSet::new();
+        let (formatted, _) = format_single_resolved_citation(
+            &mut citation,
+            &config,
+            &mut used_keys,
+            true,
+            true,
+            false,
+        )
+        .await;
+        assert_eq!(
+            formatted_key(&formatted).to_lowercase(),
+            "s-qg-20",
+            "explicit={explicit:?} formatted={formatted}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn write_append_skips_doi_duplicate_keeps_macros_and_is_idempotent() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let target = temp.path().join("out.bib");
+    let pdf_path = temp.path().join("paper.pdf");
+    let original = "@string{IPL = {Inform. Process. Lett.}}\n\n\
+        @article{existing2020,\n  author = {John Smith},\n  title = {Quantum Graphs},\n\
+        \x20 doi = {10.1000/qg},\n  journal = IPL,\n}\n";
+    std::fs::write(&target, original).unwrap();
+
+    fn make_resolved() -> Vec<ResolvedCitation> {
+        let dup = hand_entry(
+            "dupkey2020",
+            "Quantum Graphs",
+            "John Smith",
+            "2020",
+            Some("10.1000/QG"),
+        );
+        let novel = hand_entry(
+            "placeholder",
+            "A Novel Topology Paper",
+            "Ada Lovelace",
+            "2021",
+            Some("10.1000/novel"),
+        );
+        vec![
+            hand_resolved(1, Some("dupkey2020"), dup.clone(), hand_verified(&dup)),
+            hand_resolved(2, None, novel.clone(), hand_verified(&novel)),
+        ]
+    }
+
+    let out_str = target.to_string_lossy().to_string();
+    let mut first = make_resolved();
+    write_resolved_entries(
+        &mut first,
+        Some(&out_str),
+        &pdf_path,
+        writer_opts(true, false),
+    )
+    .await
+    .unwrap();
+    let after_first = std::fs::read_to_string(&target).unwrap();
+    assert_eq!(
+        after_first.matches("@string{IPL").count(),
+        1,
+        "{after_first}"
+    );
+    assert_eq!(after_first.matches("Quantum Graphs").count(), 1);
+    assert_eq!(after_first.matches("A Novel Topology Paper").count(), 1);
+    assert_eq!(crate::parser::parse_bib(&after_first).unwrap().len(), 2);
+    assert!(
+        after_first.find("existing2020").unwrap()
+            < after_first.find("Novel Topology").unwrap_or(usize::MAX),
+        "existing entries keep their place, new ones append in order: {after_first}"
+    );
+    let bak = temp.path().join("out.bib.bak");
+    assert_eq!(std::fs::read_to_string(&bak).unwrap(), original);
+
+    let mut second = make_resolved();
+    write_resolved_entries(
+        &mut second,
+        Some(&out_str),
+        &pdf_path,
+        writer_opts(true, false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), after_first);
+    assert_eq!(
+        std::fs::read_to_string(&bak).unwrap(),
+        original,
+        "a second, no-op append must not overwrite the one backup"
+    );
+}
+
+#[tokio::test]
+async fn write_append_skips_title_author_duplicate_but_suffixes_distinct_key_collision() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let target = temp.path().join("out.bib");
+    let pdf_path = temp.path().join("paper.pdf");
+    let original = "@article{S-QG-20,\n  author = {John Smith},\n  title = {Quantum Graphs},\n  year = {2020}\n}\n";
+    std::fs::write(&target, original).unwrap();
+
+    let dup = hand_entry("otherkey", "Quantum Graphs", "John Smith", "2020", None);
+    // Same author/title-initials/year as the existing entry, hence the same
+    // generated key, but a different work (different title words and DOI).
+    let distinct = hand_entry(
+        "placeholder",
+        "Quilts Galore",
+        "John Smith",
+        "2020",
+        Some("10.1000/gardens"),
+    );
+    let mut resolved = vec![
+        hand_resolved(1, Some("otherkey"), dup.clone(), hand_verified(&dup)),
+        hand_resolved(2, None, distinct.clone(), hand_verified(&distinct)),
+    ];
+    let out_str = target.to_string_lossy().to_string();
+    write_resolved_entries(
+        &mut resolved,
+        Some(&out_str),
+        &pdf_path,
+        writer_opts(true, false),
+    )
+    .await
+    .unwrap();
+
+    let content = std::fs::read_to_string(&target).unwrap();
+    let db = crate::parser::parse_bib(&content).unwrap();
+    assert_eq!(db.len(), 2, "{content}");
+    assert_eq!(content.matches("Quantum Graphs").count(), 1);
+    assert!(db.get("S-QG-20").is_some(), "{content}");
+    let suffixed = db
+        .entries
+        .iter()
+        .find(|e| e.key.eq_ignore_ascii_case("s-qg-20a"))
+        .unwrap_or_else(|| panic!("distinct work should be suffixed: {content}"));
+    assert_eq!(
+        suffixed.fields.get("title").map(String::as_str),
+        Some("Quilts Galore")
+    );
+}
+
+#[tokio::test]
+async fn write_append_to_unparsable_target_fails_without_touching_it() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let target = temp.path().join("out.bib");
+    let pdf_path = temp.path().join("paper.pdf");
+    let original = "@misc{Key}\n@article{foo,\n  title = {X},\n  year = 2000\n}\n";
+    std::fs::write(&target, original).unwrap();
+    let entry = hand_entry("k1", "New Paper", "Ada Lovelace", "2021", None);
+    let mut resolved = vec![hand_resolved(1, None, entry.clone(), hand_verified(&entry))];
+    let out_str = target.to_string_lossy().to_string();
+    let err = write_resolved_entries(
+        &mut resolved,
+        Some(&out_str),
+        &pdf_path,
+        writer_opts(true, false),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("malformed") || err.contains("Key"), "{err}");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), original);
+    assert!(!temp.path().join("out.bib.bak").exists());
+}
+
+#[tokio::test]
+async fn write_overwrite_preserves_input_order_with_unicode_and_long_titles() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let target = temp.path().join("nested/out.bib");
+    let pdf_path = temp.path().join("paper.pdf");
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(&target, "@article{old2000,\n  title = {Old Entry}\n}\n").unwrap();
+    let long_title = format!(
+        "École {}",
+        "Très Long Title About Quantum Graphs. ".repeat(20)
+    );
+    let titles = [
+        "Zebra Crossing Paper",
+        long_title.as_str(),
+        "Alpha Final Paper",
+    ];
+    let mut resolved = Vec::new();
+    for (i, title) in titles.iter().enumerate() {
+        let entry = hand_entry(
+            &format!("k{}", i + 1),
+            title,
+            "John Smith",
+            "2020",
+            Some(&format!("10.1000/t{}", i + 1)),
+        );
+        resolved.push(hand_resolved(
+            i + 1,
+            Some(&format!("k{}", i + 1)),
+            entry.clone(),
+            hand_verified(&entry),
+        ));
+    }
+    let out_str = target.to_string_lossy().to_string();
+    write_resolved_entries(
+        &mut resolved,
+        Some(&out_str),
+        &pdf_path,
+        writer_opts(false, false),
+    )
+    .await
+    .unwrap();
+    let content = std::fs::read_to_string(&target).unwrap();
+    let db = crate::parser::parse_bib(&content).unwrap();
+    assert_eq!(db.len(), 3, "{content}");
+    assert!(
+        !content.contains("old2000"),
+        "overwrite replaces the old file: {content}"
+    );
+    assert_eq!(db.entries[0].key, "k1");
+    assert_eq!(db.entries[1].key, "k2");
+    assert_eq!(db.entries[2].key, "k3");
+}
+
+#[tokio::test]
+async fn write_zero_references_does_not_panic() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let temp = tempfile::tempdir().unwrap();
+    let pdf_path = temp.path().join("paper.pdf");
+    let mut empty: Vec<ResolvedCitation> = Vec::new();
+    let result = write_resolved_entries(&mut empty, None, &pdf_path, writer_opts(false, true))
+        .await
+        .unwrap();
+    assert!(result.is_none());
+
+    let target = temp.path().join("empty_refs.bib");
+    let out_str = target.to_string_lossy().to_string();
+    let mut empty: Vec<ResolvedCitation> = Vec::new();
+    let written = write_resolved_entries(
+        &mut empty,
+        Some(&out_str),
+        &pdf_path,
+        writer_opts(false, false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(written, Some(target.clone()));
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "");
+}

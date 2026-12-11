@@ -1,8 +1,8 @@
 use super::refs::{CitationStatus, ResolvedCitation};
 use crate::config::Config;
 use crate::formatter;
+use crate::key_generator::KeyGenerator;
 use crate::models::{BibDatabase, BibEntry};
-use crate::pdf_refs_parser;
 use std::collections::HashSet;
 use std::path::PathBuf;
 
@@ -11,6 +11,13 @@ pub fn apply_field_enrichment(target: &mut BibEntry, canonical: &BibEntry) -> bo
     for (k, v) in &canonical.fields {
         if k != "keywords" && !target.fields.contains_key(k) {
             target.fields.insert(k.clone(), v.clone());
+            // Carry the macro-reference marker along: a bare `IPL` must
+            // stay a reference, not become the literal `{IPL}` on write.
+            if canonical.is_macro_reference(k) {
+                target.macro_refs.insert(k.clone(), v.clone());
+            } else {
+                target.macro_refs.remove(k);
+            }
             changed = true;
         }
     }
@@ -25,16 +32,17 @@ pub fn apply_field_enrichment(target: &mut BibEntry, canonical: &BibEntry) -> bo
             .join(", ");
         if cleaned.is_empty() {
             target.fields.remove("keywords");
-        } else {
+            changed = true;
+        } else if *kw != cleaned {
             *kw = cleaned;
+            changed = true;
         }
-        changed = true;
     }
     if let Some(cn) = canonical.fields.get("dider_note")
         && target
             .fields
             .get("dider_note")
-            .is_none_or(|n| n.starts_with("Unverified"))
+            .is_none_or(|n| n.starts_with("Unverified") && n != cn)
     {
         target.fields.insert("dider_note".to_string(), cn.clone());
         changed = true;
@@ -88,17 +96,30 @@ pub async fn sync_single_entry_to_db(
                 .await;
     }
 
-    if let Some(existing_key) = index.find_match(&entry) {
+    if entry.key.trim().is_empty() {
+        entry.key = KeyGenerator::generate(&entry);
+    }
+    // Match on content only (DOI/title, key cleared): an equal key alone
+    // is a collision for a different work, handled by the suffix below,
+    // not a duplicate of the entry that happens to carry that key.
+    let mut probe = entry.clone();
+    probe.key.clear();
+    if let Some(existing_key) = index.find_match(&probe) {
         let existing_key = existing_key.to_string();
-        if let Some(target) = db.get_mut(&existing_key)
-            && apply_field_enrichment(target, &entry)
-        {
+        let updated = db
+            .get_mut(&existing_key)
+            .is_some_and(|target| apply_field_enrichment(target, &entry));
+        if updated {
+            // Fields just filled (a DOI or title the target lacked) must
+            // be findable for later entries, as in `Merger`.
+            if let Some(target) = db.get(&existing_key) {
+                index.add_entry(target);
+            }
             return SyncEntryOutcome::Updated;
         }
         SyncEntryOutcome::Unchanged
     } else {
-        entry.key = pdf_refs_parser::disambiguate_key(&entry.key, used_keys);
-        used_keys.insert(entry.key.clone());
+        entry.key = super::refs_writer::disambiguate_key_case_insensitive(&entry.key, used_keys);
         index.add_entry(&entry);
         db.insert(entry);
         SyncEntryOutcome::Added

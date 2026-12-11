@@ -1,7 +1,8 @@
 use super::refs::{CitationStatus, ResolvedCitation};
 use super::refs_extract::extract_and_parse_references;
 use super::refs_report::{
-    RefsPipelineSummary, cited_references, print_audit_report, record_run_log,
+    RefsPipelineSummary, cited_references, print_audit_report, print_audit_report_to,
+    record_run_log,
 };
 use super::refs_resolve::resolve_all_references;
 use super::refs_sync::{SyncOptions, sync_to_main_bib};
@@ -73,10 +74,43 @@ pub async fn run(args: &RefsArgs<'_>) -> anyhow::Result<()> {
     res.map(|_| ())
 }
 
+/// True when two paths name the same file, through symlinks when they
+/// exist and through lexical normalization (`./`, `sub/../`) otherwise.
+fn same_path(a: &Path, b: &Path) -> bool {
+    if let (Ok(pa), Ok(pb)) = (
+        crate::fs_utils::resolved_write_target(a),
+        crate::fs_utils::resolved_write_target(b),
+    ) && pa == pb
+    {
+        return true;
+    }
+    normalized_absolute(a) == normalized_absolute(b)
+}
+
+fn normalized_absolute(path: &Path) -> PathBuf {
+    let mut out = if path.is_absolute() {
+        PathBuf::new()
+    } else {
+        std::env::current_dir().unwrap_or_default()
+    };
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 fn validate_refs_inputs(
     pdf_path: &Path,
+    output: Option<&str>,
     main: bool,
     audit: bool,
+    append: bool,
     stdout: bool,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
@@ -84,6 +118,31 @@ fn validate_refs_inputs(
         "PDF paper file not found: {}",
         pdf_path.display()
     );
+    anyhow::ensure!(
+        !(stdout && append),
+        "--append has no effect with -o - (stdout); remove --append to print entries to stdout"
+    );
+    if !stdout {
+        let target = output.map_or_else(|| default_output_path(pdf_path), PathBuf::from);
+        anyhow::ensure!(
+            !same_path(&target, pdf_path),
+            "Refusing to overwrite the input PDF {} with -o; choose another output file",
+            pdf_path.display()
+        );
+        if crate::commands::extract::is_target_main_bib(&target)? {
+            if main {
+                anyhow::bail!(
+                    "Refusing to use the configured main bibliography as -o while --main is set: {}; --main already writes it",
+                    target.display()
+                );
+            }
+            anyhow::ensure!(
+                append,
+                "Refusing to overwrite the configured main bibliography: {}; use --main to sync into it, --append to append to it, or choose another -o file",
+                target.display()
+            );
+        }
+    }
     if main {
         let main_bib = Config::get("main_bib").unwrap_or_default();
         if main_bib.is_empty() {
@@ -106,6 +165,26 @@ fn validate_refs_inputs(
     Ok(())
 }
 
+/// Syncs resolved citations into the configured main bibliography when
+/// `--main` was given. Used by both the normal path and the audit-only
+/// path, so `--audit --main` without `-o` still syncs instead of silently
+/// skipping the requested sync.
+async fn maybe_sync_to_main(
+    resolved: &[ResolvedCitation],
+    args: &RefsArgs<'_>,
+) -> anyhow::Result<()> {
+    if !args.main {
+        return Ok(());
+    }
+    let config = Config::load();
+    let sync_opts = SyncOptions {
+        no_enrich: args.no_enrich,
+        no_ai: args.no_ai,
+        offline: args.offline,
+    };
+    sync_to_main_bib(resolved, sync_opts, &config).await
+}
+
 async fn run_pipeline(args: &RefsArgs<'_>) -> anyhow::Result<RefsPipelineSummary> {
     let RefsArgs {
         pdf_file,
@@ -122,7 +201,7 @@ async fn run_pipeline(args: &RefsArgs<'_>) -> anyhow::Result<RefsPipelineSummary
         log: _,
     } = *args;
     let pdf_path = Path::new(pdf_file);
-    validate_refs_inputs(pdf_path, main, audit, stdout)?;
+    validate_refs_inputs(pdf_path, output, main, audit, append, stdout)?;
 
     let parsed_refs =
         extract_and_parse_references(pdf_path, offline, no_ai, force_ocr, stdout).await?;
@@ -138,8 +217,16 @@ async fn run_pipeline(args: &RefsArgs<'_>) -> anyhow::Result<RefsPipelineSummary
         attach_paper_entry(pdf_path, output, offline, no_ai, &mut resolved).await;
 
     if audit {
-        print_audit_report(&resolved, pdf_file, paper_title.is_some());
+        if stdout {
+            // The BibTeX itself goes to stdout (-o -); keep the report off
+            // that stream so piped entries stay parseable.
+            let mut err = std::io::stderr().lock();
+            print_audit_report_to(&resolved, pdf_file, paper_title.is_some(), &mut err);
+        } else {
+            print_audit_report(&resolved, pdf_file, paper_title.is_some());
+        }
         if output.is_none() && !stdout {
+            maybe_sync_to_main(&resolved, args).await?;
             let (tot, ver) = count_cited_references(&resolved, paper_title.is_some());
             return Ok(RefsPipelineSummary {
                 paper_title,
@@ -162,15 +249,7 @@ async fn run_pipeline(args: &RefsArgs<'_>) -> anyhow::Result<RefsPipelineSummary
     };
     let target_path = write_resolved_entries(&mut resolved, output, pdf_path, opts).await?;
 
-    if main {
-        let config = Config::load();
-        let sync_opts = SyncOptions {
-            no_enrich,
-            no_ai,
-            offline,
-        };
-        sync_to_main_bib(&resolved, sync_opts, &config).await?;
-    }
+    maybe_sync_to_main(&resolved, args).await?;
 
     let (tot, ver) = count_cited_references(&resolved, paper_title.is_some());
     Ok(RefsPipelineSummary {
@@ -195,7 +274,11 @@ async fn attach_paper_entry(
     {
         let paper_title = paper_entry.fields.get("title").cloned();
         let paper_doi = paper_entry.fields.get("doi").cloned();
-        let paper_verified = paper_entry.fields.contains_key("doi") && !offline;
+        let paper_verified = paper_entry
+            .fields
+            .get("doi")
+            .is_some_and(|d| !d.trim().is_empty())
+            && !offline;
 
         let paper_res = build_paper_resolved_citation(paper_entry, pdf_path, output, offline);
         resolved.insert(0, paper_res);
@@ -232,7 +315,11 @@ pub(crate) fn build_paper_resolved_citation(
     let rel_file = crate::pdf_extractor::compute_relative_pdf_path(&target_path, pdf_path);
     entry.fields.insert("file".to_string(), rel_file);
 
-    let is_verified = entry.fields.contains_key("doi") && !offline;
+    let is_verified = entry
+        .fields
+        .get("doi")
+        .is_some_and(|d| !d.trim().is_empty())
+        && !offline;
     let status = if is_verified {
         CitationStatus::VerifiedCanonical {
             source: "paper metadata".to_string(),
