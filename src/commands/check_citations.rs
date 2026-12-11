@@ -1,5 +1,6 @@
 use crate::config::Config;
 use crate::latex_parser::LatexParser;
+use crate::models::BibDatabase;
 
 use std::path::Path;
 
@@ -13,23 +14,7 @@ pub async fn run(file: &str, bib_arg: Option<String>) -> anyhow::Result<()> {
         anyhow::bail!("LaTeX document not found: {}", tex_path.display());
     }
 
-    let bib_path = match bib_arg {
-        Some(b) => b,
-        None => {
-            if !Config::exists() {
-                anyhow::bail!("Configuration file does not exist. Run \"dider config init\".");
-            }
-            let p = Config::get("main_bib").unwrap_or_default();
-            if p.is_empty() {
-                eprintln!(
-                    "{}",
-                    crate::ui::hint("Run \"dider config set main <path>\" or pass --bib.")
-                );
-                anyhow::bail!("main_bib not configured.");
-            }
-            p
-        }
-    };
+    let bib_path = resolve_bib_path(bib_arg)?;
 
     let keys = LatexParser::extract_keys(tex_path)?;
     if keys.is_empty() {
@@ -43,11 +28,7 @@ pub async fn run(file: &str, bib_arg: Option<String>) -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("Failed to parse bib file: {:#}", e))?;
 
     let total_keys = keys.len();
-    let existing_keys = bib.key_set();
-    let missing: Vec<String> = keys
-        .into_iter()
-        .filter(|k| !existing_keys.contains(k.as_str()))
-        .collect();
+    let missing = missing_keys(&keys, &bib);
 
     if !missing.is_empty() {
         println!("Found {} missing citations:", missing.len());
@@ -64,6 +45,47 @@ pub async fn run(file: &str, bib_arg: Option<String>) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The bibliography the `latex` commands check against: the explicit `--bib`
+/// file, else the configured `main_bib` (unavailable under `--nocfg`).
+pub(crate) fn resolve_bib_path(bib_arg: Option<String>) -> anyhow::Result<String> {
+    resolve_bib_path_with(bib_arg, || Config::get("main_bib").unwrap_or_default())
+}
+
+/// [`resolve_bib_path`] with the configured default bibliography taken from
+/// `configured` (empty when unset).
+pub(crate) fn resolve_bib_path_with(
+    bib_arg: Option<String>,
+    configured: impl FnOnce() -> String,
+) -> anyhow::Result<String> {
+    if let Some(b) = bib_arg {
+        return Ok(b);
+    }
+    if crate::config::is_nocfg() {
+        anyhow::bail!("--nocfg ignores main_bib; pass the bibliography with --bib.");
+    }
+    if !Config::exists() {
+        anyhow::bail!("Configuration file does not exist. Run \"dider config init\".");
+    }
+    let p = configured();
+    if p.is_empty() {
+        eprintln!(
+            "{}",
+            crate::ui::hint("Run \"dider config set main <path>\" or pass --bib.")
+        );
+        anyhow::bail!("main_bib not configured.");
+    }
+    Ok(p)
+}
+
+/// The cited `keys` that `bib` does not define, in the order given.
+pub(crate) fn missing_keys(keys: &[String], bib: &BibDatabase) -> Vec<String> {
+    let existing = bib.key_set();
+    keys.iter()
+        .filter(|k| !existing.contains(k.as_str()))
+        .cloned()
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -78,5 +100,21 @@ mod tests {
                 .to_string()
                 .contains("LaTeX document not found")
         );
+    }
+
+    #[test]
+    fn test_missing_keys_keeps_order_of_cited_keys() {
+        let bib = crate::parser::parse_bib("@misc{b, title={B}}\n").unwrap();
+        let keys = vec!["c".to_string(), "b".to_string(), "a".to_string()];
+        assert_eq!(missing_keys(&keys, &bib), vec!["c", "a"]);
+    }
+
+    #[tokio::test]
+    async fn test_resolve_bib_path_under_nocfg_requires_bib() {
+        let _lock = crate::config::TEST_ENV_MUTEX.lock().await;
+        let _nocfg = crate::config::TestNocfgGuard::set(true);
+        let err = resolve_bib_path(None).unwrap_err().to_string();
+        assert!(err.contains("--bib"), "{err}");
+        assert_eq!(resolve_bib_path(Some("x.bib".into())).unwrap(), "x.bib");
     }
 }

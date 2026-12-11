@@ -115,8 +115,19 @@ pub(crate) fn strip_latex_comment(line: &str) -> &str {
     line
 }
 
+/// The citation keys of a document, and whether it cites the whole
+/// bibliography (`\nocite{*}`).
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct CitedKeys {
+    /// Explicitly cited keys, sorted.
+    pub keys: Vec<String>,
+    /// `true` when a `*` key (`\nocite{*}`) pulls in every bibliography entry.
+    pub all: bool,
+}
+
 pub struct LatexParser {
     keys: HashSet<String>,
+    cites_all: bool,
     visited: HashSet<PathBuf>,
     root_dir: PathBuf,
 }
@@ -125,6 +136,12 @@ impl LatexParser {
     pub const MAX_INCLUDE_DEPTH: usize = 32;
 
     pub fn extract_keys(tex_path: &Path) -> anyhow::Result<Vec<String>> {
+        Ok(Self::extract_citations(tex_path)?.keys)
+    }
+
+    /// The explicitly cited keys of `tex_path` (following `\input` and
+    /// `\include`), plus whether `\nocite{*}` cites every entry.
+    pub fn extract_citations(tex_path: &Path) -> anyhow::Result<CitedKeys> {
         if !tex_path.exists() {
             anyhow::bail!("LaTeX document not found: {}", tex_path.display());
         }
@@ -135,13 +152,17 @@ impl LatexParser {
             .to_path_buf();
         let mut parser = Self {
             keys: HashSet::new(),
+            cites_all: false,
             visited: HashSet::new(),
             root_dir,
         };
         parser.parse_file(&canonical_tex, 0)?;
         let mut keys: Vec<String> = parser.keys.into_iter().collect();
         keys.sort();
-        Ok(keys)
+        Ok(CitedKeys {
+            keys,
+            all: parser.cites_all,
+        })
     }
 
     fn parse_file(&mut self, path: &Path, depth: usize) -> anyhow::Result<()> {
@@ -185,7 +206,9 @@ impl LatexParser {
     fn record_citation_keys(&mut self, keys_str: &str) {
         for k in keys_str.split(',') {
             let trimmed = k.trim();
-            if !trimmed.is_empty() && trimmed != "*" {
+            if trimmed == "*" {
+                self.cites_all = true;
+            } else if !trimmed.is_empty() {
                 self.keys.insert(trimmed.to_string());
             }
         }
@@ -233,6 +256,7 @@ impl LatexParser {
             .to_path_buf();
         let mut parser = Self {
             keys: HashSet::new(),
+            cites_all: false,
             visited: HashSet::new(),
             root_dir,
         };
@@ -323,6 +347,19 @@ impl LatexParser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_nocite_star_sets_cites_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("main.tex");
+        std::fs::write(&main, "\\cite{a}\n\\input{sub}\n").unwrap();
+        std::fs::write(dir.path().join("sub.tex"), "\\nocite{ b , * }\n").unwrap();
+        let cited = LatexParser::extract_citations(&main).unwrap();
+        assert_eq!(cited.keys, ["a", "b"]);
+        assert!(cited.all);
+        std::fs::write(dir.path().join("sub.tex"), "% \\nocite{*}\n").unwrap();
+        assert!(!LatexParser::extract_citations(&main).unwrap().all);
+    }
 
     #[test]
     fn test_following_brace_group_is_not_a_key() {

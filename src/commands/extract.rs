@@ -1,6 +1,6 @@
 use crate::config::Config;
 use crate::formatter;
-use crate::latex_parser::LatexParser;
+use crate::latex_parser::{CitedKeys, LatexParser};
 use crate::models::BibDatabase;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -301,7 +301,7 @@ fn backup_path_for(target: &Path) -> PathBuf {
 
 /// Backs up `target` (noclobber, `<target>.bak`) when it exists and is not
 /// empty, so an overwrite never discards the only copy of its contents.
-fn backup_before_overwrite(target: &Path) -> anyhow::Result<()> {
+pub(crate) fn backup_before_overwrite(target: &Path) -> anyhow::Result<()> {
     if std::fs::metadata(target).is_ok_and(|m| m.len() > 0) {
         crate::fs_utils::ensure_backup_file(target)?;
     }
@@ -492,13 +492,36 @@ pub fn resolve_target_bib(
     }
 }
 
-fn load_main_bib() -> anyhow::Result<(PathBuf, BibDatabase)> {
+/// The configured bibliography `latex extract` reads by default: the global
+/// `main_bib` (`global_main_bib`), else the effective `main_bib`; empty when
+/// neither is set.
+pub(crate) fn configured_source_bib() -> String {
     let global_main = Config::get("global_main_bib").unwrap_or_default();
-    let main_bib_path = if !global_main.is_empty() {
+    if !global_main.is_empty() {
         global_main
     } else {
         Config::get("main_bib").unwrap_or_default()
-    };
+    }
+}
+
+/// The keys a document cites: its explicit keys, or with `\nocite{*}`
+/// also every `source` entry (explicit keys first, then the rest in
+/// bibliography order), as BibTeX does.
+pub(crate) fn effective_cited_keys(cited: CitedKeys, source: &BibDatabase) -> Vec<String> {
+    let mut keys = cited.keys;
+    if cited.all {
+        let mut seen: HashSet<String> = keys.iter().cloned().collect();
+        for entry in &source.entries {
+            if seen.insert(entry.key.clone()) {
+                keys.push(entry.key.clone());
+            }
+        }
+    }
+    keys
+}
+
+fn load_main_bib() -> anyhow::Result<(PathBuf, BibDatabase)> {
+    let main_bib_path = configured_source_bib();
     if main_bib_path.is_empty() {
         if !Config::exists() {
             eprintln!(
@@ -546,7 +569,11 @@ fn load_or_init_target_bib(
     }
 }
 
-fn dependency_keys(keys: &[String], source: &BibDatabase, target: &BibDatabase) -> Vec<String> {
+pub(crate) fn dependency_keys(
+    keys: &[String],
+    source: &BibDatabase,
+    target: &BibDatabase,
+) -> Vec<String> {
     let source_map = source.key_map();
     let target_map = target.key_map();
     let mut pending: Vec<_> = keys.iter().cloned().map(|key| (key, false)).collect();
@@ -650,7 +677,7 @@ fn sync_preambles(source_db: &BibDatabase, target_db: &mut BibDatabase) {
     }
 }
 
-fn write_target_db(target_path: &Path, target_db: &BibDatabase) -> anyhow::Result<()> {
+pub(crate) fn write_target_db(target_path: &Path, target_db: &BibDatabase) -> anyhow::Result<()> {
     let formatted = formatter::format_bibliography(target_db);
     crate::fs_utils::replace_atomically(target_path, formatted.as_bytes())?;
     Ok(())
@@ -729,7 +756,7 @@ fn check_latexmk_status(output: &std::process::Output) -> anyhow::Result<()> {
     Ok(())
 }
 
-const LEGACY_DEFAULT_OUTPUT: &str = "extracted.bib";
+pub(crate) const LEGACY_DEFAULT_OUTPUT: &str = "extracted.bib";
 
 async fn run_legacy(
     file: &str,
@@ -772,24 +799,16 @@ async fn run_legacy(
     }
 
     let (_main_path, main_bib) = load_main_bib()?;
-    let keys = LatexParser::extract_keys(tex_path)?;
+    let keys = effective_cited_keys(LatexParser::extract_citations(tex_path)?, &main_bib);
 
-    let mut extracted_bib = BibDatabase::new();
-    extracted_bib.preambles = main_bib.preambles.clone();
-    let mut count = 0;
-
-    let entry_map = main_bib.key_map();
-    for key in &dependency_keys(&keys, &main_bib, &extracted_bib) {
-        if let Some(&entry) = entry_map.get(key.as_str()) {
-            extracted_bib.insert(entry.clone());
-            count += 1;
-        } else {
-            eprintln!(
-                "{}",
-                crate::ui::warning(&format!("Key {} not found in main bibliography.", key))
-            );
-        }
+    let (mut extracted_bib, missing) = collect_cited_entries(&keys, &main_bib);
+    for key in &missing {
+        eprintln!(
+            "{}",
+            crate::ui::warning(&format!("Key {} not found in main bibliography.", key))
+        );
     }
+    let count = extracted_bib.entries.len();
 
     let config = Config::load();
     if !opts.no_enrich && !opts.offline && config.auto_enrich {
@@ -805,6 +824,29 @@ async fn run_legacy(
         crate::fs_utils::format_display_path(&out_path)
     );
     Ok(())
+}
+
+/// The entries of `source` cited by `keys`, with their crossref/xdata parents
+/// (referrers first) and every source preamble, plus the keys (cited or
+/// parent) that `source` lacks. Macros are left to the caller, because
+/// enrichment may still add references: finish with
+/// `db.macros = db.required_macros(&source.macros)`.
+pub(crate) fn collect_cited_entries(
+    keys: &[String],
+    source: &BibDatabase,
+) -> (BibDatabase, Vec<String>) {
+    let mut extracted = BibDatabase::new();
+    extracted.preambles = source.preambles.clone();
+    let mut missing = Vec::new();
+    let entry_map = source.key_map();
+    for key in dependency_keys(keys, source, &extracted) {
+        if let Some(&entry) = entry_map.get(key.as_str()) {
+            extracted.insert(entry.clone());
+        } else {
+            missing.push(key);
+        }
+    }
+    (extracted, missing)
 }
 
 #[cfg(test)]

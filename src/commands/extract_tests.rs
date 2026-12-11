@@ -1022,6 +1022,45 @@ async fn test_extract_embedded_thebibliography_prune() {
 }
 
 #[test]
+fn test_effective_cited_keys_expands_nocite_star() {
+    let source = crate::parser::parse_bib(THREE_ENTRY_BIB).unwrap();
+    let explicit = crate::latex_parser::CitedKeys {
+        keys: vec!["c".to_string(), "x".to_string()],
+        all: false,
+    };
+    assert_eq!(effective_cited_keys(explicit.clone(), &source), ["c", "x"]);
+    let all = crate::latex_parser::CitedKeys {
+        all: true,
+        ..explicit
+    };
+    assert_eq!(effective_cited_keys(all, &source), ["c", "x", "a", "b"]);
+}
+
+#[tokio::test]
+async fn test_extract_honors_nocite_star() {
+    let _guard = TEST_MUTEX.lock().await;
+    let temp_dir = tempfile::tempdir().unwrap();
+    let (_main_bib, _cfg, _env_guard) = setup_test_config_and_bib(temp_dir.path(), THREE_ENTRY_BIB);
+    let tex = temp_dir.path().join("paper.tex");
+    std::fs::write(&tex, r"\cite{b}\nocite{*}").unwrap();
+    let out = temp_dir.path().join("out.bib");
+    let opts = LatexExtractOptions {
+        no_enrich: true,
+        offline: true,
+    };
+    run(
+        tex.to_str().unwrap(),
+        Some(out.to_string_lossy().to_string()),
+        opts,
+    )
+    .await
+    .unwrap();
+    let db = crate::parser::parse_bib(&std::fs::read_to_string(&out).unwrap()).unwrap();
+    let keys: Vec<&str> = db.entries.iter().map(|e| e.key.as_str()).collect();
+    assert_eq!(keys, ["b", "a", "c"]);
+}
+
+#[test]
 fn test_has_thebibliography_detection() {
     let dir = tempfile::tempdir().unwrap();
     let tex_path = dir.path().join("sample_embedded.tex");

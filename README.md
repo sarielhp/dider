@@ -17,7 +17,7 @@
   - **Tier 1 (Direct APIs)**: Queries DBLP, Crossref, arXiv DataCite, and OpenAlex in parallel with thread-safe field merging.
   - **Tier 2 (Web Search)**: Discovers candidate DOIs via DuckDuckGo Lite without external API keys.
   - **Tier 3 (AI Reasoning)**: Uses Google Gemini Flash to resolve informal working titles and disambiguate variants, with 100% ground-truth verification through `doi.org`.
-- **LaTeX Integration (`dider latex`)**: Extracts minimal `.bib` files for manuscripts, checks citation health, and updates `\cite` references following key renames.
+- **LaTeX Integration (`dider latex`)**: Extracts minimal `.bib` files for manuscripts, checks citation health, updates `\cite` references following key renames, and runs a one-shot pre-submission check (`dider latex preflight`).
 - **Bibliography Management (`dider bibfile` / `dider bibfile`)**: Imports papers by DOI/arXiv or keys from `main_bib`, searches entries, computes coverage stats, and merges files safely.
 - **Automatic Macro Healing & Syntax Normalization (`dider bibfile fix`)**: Automatically detects undefined venue macros, resolves them from `shortcuts.bib` or `main_bib`, and prepends missing `@string` definitions, eliminating Biber `undefined macro` warnings.
 - **Manual Citation Attestation (`dider bibfile verify`)**: Marks un-indexable scholarship (personal communications, archival notes) as `dider_audit = {MANUAL}`, recognized and preserved by audit pipelines.
@@ -66,7 +66,7 @@ The original Ruby gem implementation is preserved under [`ruby/`](ruby/). See [`
 | **`dider audit`** | *(file path)* | Comprehensive registry integrity check and AI hallucination triage |
 | **`dider bibfile format`** | `file`, `keys` | Formatting indentation, alignment, and key standardization |
 | **`dider enrich`** | `metadata`, `download`, `versions` | 3-tier progressive enrichment, PDF downloading, and companion versions |
-| **`dider latex`** | `check`, `extract`, `fix-keys`, `fix-keys-one` | LaTeX manuscript citation synchronization and auditing |
+| **`dider latex`** | `check`, `extract`, `fix-keys`, `fix-keys-one`, `preflight` | LaTeX manuscript citation synchronization, auditing, and pre-submission checks |
 | **`dider bibfile lint`** | *(file path)* | Syntax, structural, and venue macro validation |
 
 Use the canonical command hierarchy below. `dider enrich paper.bib` is the documented default metadata workflow.
@@ -194,6 +194,12 @@ producing the same key, a write error), no file changes. Changed files are backe
 ### 9. Audit LaTeX Manuscript Citations
 ```bash
 dider latex check paper.tex
+
+# Pre-submission check: citations, minimal .bib, lint, registry audit; ends with PASS/FAIL
+dider latex preflight paper.tex -b refs.bib -o submit.bib
+
+# Same without network access (skips the registry audit):
+dider latex preflight paper.tex -b refs.bib --no-audit
 ```
 
 ### 10. Extract Cited References from PDF & Audit Hallucinations

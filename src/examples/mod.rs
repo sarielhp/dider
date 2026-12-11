@@ -148,6 +148,10 @@ fn print_root_groups_3_and_4() {
                 "Update \\cite keys from former-key comments",
                 "dider latex fix-keys-one paper.tex",
             ),
+            (
+                "Pre-submission check: cites, extract, lint, audit",
+                "dider latex preflight paper.tex -b refs.bib -o submit.bib",
+            ),
         ],
     );
 }
