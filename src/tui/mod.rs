@@ -3,6 +3,7 @@
 pub mod app;
 pub mod clap_bridge;
 pub mod model;
+pub mod task_docs;
 pub mod tasks;
 pub mod ui;
 pub mod workspace;

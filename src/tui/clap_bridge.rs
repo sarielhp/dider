@@ -43,9 +43,9 @@ fn build_spec(cmd: &clap::Command, path: &[String], ws: &LocalWorkspace) -> Comm
     let group = path.first().cloned().unwrap_or_default();
     let title = path.join(" ");
     let summary = cmd.get_about().map(ToString::to_string).unwrap_or_default();
-    let long_help = cmd
-        .get_long_about()
+    let long_help = crate::tui::task_docs::command_guide(path)
         .map(ToString::to_string)
+        .or_else(|| cmd.get_long_about().map(ToString::to_string))
         .unwrap_or_else(|| summary.clone());
 
     let mut fields: Vec<FieldSpec> = cmd
@@ -99,6 +99,25 @@ fn arg_to_field(arg: &Arg, path: &[String], ws: &LocalWorkspace) -> FieldSpec {
     let kind = infer_kind(arg, path);
     let default_value = infer_default(&kind, required, ws);
 
+    let is_latex_bib = id == "bib"
+        && matches!(
+            (
+                path.first().map(String::as_str),
+                path.get(1).map(String::as_str),
+            ),
+            (Some("latex"), Some("preflight" | "check"))
+        );
+    let empty_hint = is_latex_bib
+        .then(|| {
+            ws.declared_bib_hint().or_else(|| {
+                ws.default_file(FileFilter::Bib)
+                    .is_none()
+                    .then(|| ws.main_bib_hint())
+                    .flatten()
+            })
+        })
+        .flatten();
+
     FieldSpec {
         id,
         label,
@@ -109,6 +128,7 @@ fn arg_to_field(arg: &Arg, path: &[String], ws: &LocalWorkspace) -> FieldSpec {
         is_root_policy: false,
         kind,
         default_value,
+        empty_hint,
     }
 }
 

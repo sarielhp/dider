@@ -5,6 +5,7 @@ require 'digest'
 require 'fileutils'
 require 'json'
 require 'open3'
+require 'securerandom'
 require_relative 'settings'
 require_relative 'language'
 
@@ -442,9 +443,18 @@ module Tooling
       FileUtils.ln_s(built, destination)
       raise "installed link mismatch: #{destination}" unless File.realpath(destination) == built
     end
-    FileUtils.cp(built, destination, preserve: true) unless link
+    install_copy(built, destination) unless link
     raise "installed artifact mismatch: #{destination}" unless expected == Digest::SHA256.file(destination).hexdigest
     raise "installed permissions mismatch: #{destination}" unless File.stat(built).mode == File.stat(destination).mode
+  end
+
+  def install_copy(built, destination)
+    dir = File.dirname(destination)
+    staging = File.join(dir, ".#{File.basename(destination)}.install.#{Process.pid}.#{SecureRandom.hex(6)}")
+    FileUtils.cp(built, staging, preserve: true)
+    File.rename(staging, destination)
+  ensure
+    FileUtils.rm_f(staging) if staging && File.exist?(staging)
   end
 
   def release(message, install_requested)

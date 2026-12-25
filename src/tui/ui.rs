@@ -1,7 +1,8 @@
 //! `ratatui` renderer for `dider tui`.
 
-use crate::tui::app::{App, Focus, InputMode, Tab};
+use crate::tui::app::{App, Focus, InputMode, Tab, TreeRow};
 use crate::tui::model::{FieldKind, FieldSpec, FieldValue, format_shell_preview};
+use crate::tui::task_docs;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -34,6 +35,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
     render_body(frame, app, chunks[1]);
     render_footer(frame, app, chunks[2]);
 
+    if app.show_docs {
+        render_docs_overlay(frame, app, area);
+    }
     if app.show_help {
         render_help_overlay(frame, area);
     }
@@ -109,38 +113,43 @@ fn render_body(frame: &mut Frame, app: &App, area: Rect) {
 
     let right = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Percentage(70), Constraint::Percentage(30)])
+        .constraints([Constraint::Percentage(72), Constraint::Percentage(28)])
         .split(cols[1]);
 
     render_form_pane(frame, app, right[0]);
-    render_detail_pane(frame, app, right[1]);
+    render_option_detail_pane(frame, app, right[1]);
 }
 
 fn render_list_pane(frame: &mut Frame, app: &App, area: Rect) {
-    let indices = app.filtered_indices();
+    let rows = app.visible_rows();
     let list = app.active_list();
-    let selected_idx = app.selected_idx();
-    let mut items = Vec::new();
-    let mut selected_row = None;
-    let mut last_group = String::new();
+    let mut items = Vec::with_capacity(rows.len());
 
-    for idx in indices {
-        let spec = &list[idx];
-        if spec.group != last_group {
-            last_group = spec.group.clone();
-            items.push(ListItem::new(Line::from(Span::styled(
-                format!("── {} ", spec.group),
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            ))));
+    for row in &rows {
+        match row {
+            TreeRow::Group {
+                name,
+                count,
+                expanded,
+            } => {
+                let marker = if *expanded { "▾" } else { "▸" };
+                items.push(ListItem::new(Line::from(Span::styled(
+                    format!("{marker} {name} ({count})"),
+                    Style::default()
+                        .fg(Color::Cyan)
+                        .add_modifier(Modifier::BOLD),
+                ))));
+            }
+            TreeRow::Item(idx) => {
+                items.push(ListItem::new(Line::from(format!(
+                    "   {}",
+                    list[*idx].title
+                ))));
+            }
         }
-        if idx == selected_idx {
-            selected_row = Some(items.len());
-        }
-        items.push(ListItem::new(Line::from(format!("  {}", spec.title))));
     }
 
+    let selected_row = (!rows.is_empty()).then_some(app.active_row().min(rows.len() - 1));
     if items.is_empty() {
         items.push(ListItem::new(Line::from(Span::styled(
             "  (no matches)",
@@ -154,8 +163,8 @@ fn render_list_pane(frame: &mut Frame, app: &App, area: Rect) {
         Color::DarkGray
     };
     let title = match app.tab {
-        Tab::Tasks => " Tasks ",
-        Tab::Commands => " Commands (clap) ",
+        Tab::Tasks => " Tasks (←/→ fold) ",
+        Tab::Commands => " Commands (←/→ fold) ",
     };
     let widget = List::new(items)
         .block(
@@ -184,7 +193,13 @@ fn render_form_pane(frame: &mut Frame, app: &App, area: Rect) {
         Color::DarkGray
     };
     let Some(spec) = app.selected_spec() else {
-        let empty = Paragraph::new("Select a command.").block(
+        let body = match app.selected_group() {
+            Some(group) => format!(
+                "Category: {group}\n\nPress Enter, →, or Space to expand and choose a task."
+            ),
+            None => "Select a command.".to_string(),
+        };
+        let empty = Paragraph::new(body).wrap(Wrap { trim: false }).block(
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(border_color))
@@ -264,7 +279,11 @@ fn render_field_row(
         (FieldKind::FilePicker(_), FieldValue::Text(s)) => {
             let suffix = if editing { "▏" } else { "" };
             let shown = if s.is_empty() && !editing {
-                "(none — Space/Enter)".to_string()
+                if let Some(hint) = &field.empty_hint {
+                    format!("({})", head_window(hint, max_val_width.saturating_sub(3)))
+                } else {
+                    "(none — Space/Enter)".to_string()
+                }
             } else if editing {
                 tail_window(s, max_val_width.saturating_sub(5))
             } else {
@@ -307,6 +326,17 @@ fn render_field_row(
     ]))
 }
 
+fn head_window(s: &str, max_chars: usize) -> String {
+    let limit = max_chars.max(4);
+    if s.chars().count() <= limit {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(limit + 3);
+    out.extend(s.chars().take(limit - 1));
+    out.push('…');
+    out
+}
+
 fn tail_window(s: &str, max_chars: usize) -> String {
     let limit = max_chars.max(4);
     let count = s.chars().count();
@@ -320,21 +350,154 @@ fn tail_window(s: &str, max_chars: usize) -> String {
     out
 }
 
-fn render_detail_pane(frame: &mut Frame, app: &App, area: Rect) {
-    let text = match (app.focus, app.selected_spec()) {
-        (Focus::Form, Some(spec)) if app.field_idx > 0 => spec
-            .fields
-            .get(app.field_idx - 1)
-            .map(|f| f.help.as_str())
-            .unwrap_or(&spec.summary),
-        (_, Some(spec)) => spec.long_help.as_str(),
-        (_, None) => "No command selected.",
+fn render_option_detail_pane(frame: &mut Frame, app: &App, area: Rect) {
+    let (title, text) = match (app.focus, app.selected_spec()) {
+        (Focus::Form, Some(spec)) if app.field_idx > 0 => (
+            " Option Details (d:full docs) ",
+            spec.fields
+                .get(app.field_idx - 1)
+                .map(|f| f.help.as_str())
+                .unwrap_or(&spec.summary),
+        ),
+        (Focus::Form, Some(_)) => (
+            " Option Details (d:full docs) ",
+            "Press Enter or r to run, d for full docs, E for built-in examples, or Esc to return to the tree.",
+        ),
+        (_, Some(spec)) => (" Details (d:full docs) ", spec.summary.as_str()),
+        (_, None) => (
+            " Details (d:full docs) ",
+            "Expand a category or press d for its overview.",
+        ),
     };
     let widget = Paragraph::new(text)
         .wrap(Wrap { trim: false })
         .style(Style::default().fg(Color::Gray))
-        .block(Block::default().borders(Borders::ALL).title(" Details "));
+        .block(Block::default().borders(Borders::ALL).title(title));
     frame.render_widget(widget, area);
+}
+
+fn render_docs_overlay(frame: &mut Frame, app: &App, area: Rect) {
+    let popup = centered_rect(88, 84, area);
+    frame.render_widget(Clear, popup);
+
+    let (title, lines) = if let Some(spec) = app.selected_spec() {
+        (
+            " Command Docs — ↑↓/PgUp/PgDn:scroll  Esc/d/q:close ",
+            build_command_doc_lines(spec),
+        )
+    } else if let Some(group) = app.selected_group() {
+        (
+            " Category Docs — ↑↓/PgUp/PgDn:scroll  Esc/d/q:close ",
+            build_group_doc_lines(app, &group),
+        )
+    } else {
+        (
+            " Docs — Esc/d/q:close ",
+            vec![Line::from("No command or category selected.")],
+        )
+    };
+
+    let widget = Paragraph::new(lines)
+        .wrap(Wrap { trim: false })
+        .scroll((app.doc_scroll, 0))
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Cyan))
+                .title(title),
+        );
+    frame.render_widget(widget, popup);
+}
+
+fn build_command_doc_lines(spec: &crate::tui::model::CommandSpec) -> Vec<Line<'static>> {
+    let mut lines = vec![Line::from(vec![
+        Span::styled(
+            spec.title.clone(),
+            Style::default()
+                .fg(Color::Green)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  —  "),
+        Span::styled(
+            format!("dider {}", spec.path.join(" ")),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+    ])];
+    lines.push(Line::from(""));
+    for raw in spec.long_help.lines() {
+        lines.push(Line::from(raw.to_string()));
+    }
+    let regular: Vec<&FieldSpec> = spec.fields.iter().filter(|f| !f.is_root_policy).collect();
+    let policy: Vec<&FieldSpec> = spec.fields.iter().filter(|f| f.is_root_policy).collect();
+    append_doc_fields(&mut lines, "Options:", &regular, Color::Yellow);
+    append_doc_fields(&mut lines, "Global Policy Flags:", &policy, Color::DarkGray);
+    lines
+}
+
+fn append_doc_fields(
+    lines: &mut Vec<Line<'static>>,
+    heading: &str,
+    fields: &[&FieldSpec],
+    heading_color: Color,
+) {
+    if fields.is_empty() {
+        return;
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        heading.to_string(),
+        Style::default()
+            .fg(heading_color)
+            .add_modifier(Modifier::BOLD),
+    )));
+    for field in fields {
+        let req = if field.required { " (required)" } else { "" };
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("  {}{req}: ", field.label),
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(field.help.clone(), Style::default().fg(Color::Gray)),
+        ]));
+    }
+}
+
+fn build_group_doc_lines(app: &App, group: &str) -> Vec<Line<'static>> {
+    let mut lines = vec![
+        Line::from(Span::styled(
+            group.to_string(),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+    ];
+    for raw in task_docs::group_guide(group).lines() {
+        lines.push(Line::from(raw.to_string()));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "Included tasks:",
+        Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD),
+    )));
+    for spec in app.active_list().iter().filter(|s| s.group == group) {
+        lines.push(Line::from(vec![
+            Span::styled(
+                format!("  • {}: ", spec.title),
+                Style::default()
+                    .fg(Color::White)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(spec.summary.clone(), Style::default().fg(Color::Gray)),
+        ]));
+    }
+    lines
 }
 
 fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
@@ -368,7 +531,7 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
         InputMode::EditingText => " Editing: type text  Backspace:delete  Enter/Esc:done",
         InputMode::Filtering => " Filter: type query  Backspace:delete  Enter:apply  Esc:clear",
         InputMode::Normal => {
-            " Tab:tab  /:filter  ↑↓:nav  Enter:edit  Space:toggle  r:run  E:ex  ?:help  q:quit"
+            " Tab:tab  /:filter  ↑↓:nav  ←→:fold/edit  d:docs  r:run  E:ex  ?:help  q:quit"
         }
     };
     let footer = Paragraph::new(vec![
@@ -393,7 +556,9 @@ fn render_help_overlay(frame: &mut Frame, area: Rect) {
         Line::from("  1 / 2 / Tab       Switch Tasks vs All Commands"),
         Line::from("  /                 Filter list live"),
         Line::from("  ↑ / ↓ or k / j    Move selection / form row"),
-        Line::from("  Enter / → / l     Open Options form / edit field"),
+        Line::from("  Enter / → / l     Expand group / open Options / edit field"),
+        Line::from("  ← / h             Jump to parent group / collapse group"),
+        Line::from("  d                 Full-screen docs for command & options"),
         Line::from("  Esc               Return to list pane"),
         Line::from("  Space / ← / →     Toggle bool / cycle choice or local file"),
         Line::from("  e                 Edit text or custom file path"),

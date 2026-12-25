@@ -3,14 +3,13 @@
 use crate::config::Config;
 use crate::tui::model::FileFilter;
 use regex::Regex;
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 static BIB_DECL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\\(?:bibliography|addbibresource)(?:\[[^\]]*\])?\{([^}]+)\}").unwrap()
 });
-static INPUT_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\\(?:input|include)\{([^}]+)\}").unwrap());
 
 /// Snapshot of bibliography-related files discovered in the working directory.
 #[derive(Debug, Clone, Default)]
@@ -22,6 +21,7 @@ pub struct LocalWorkspace {
     pub bak_targets: Vec<String>,
     pub main_bib: Option<String>,
     pub primary_tex_has_declared_bib: bool,
+    pub declared_bibs: Vec<String>,
 }
 
 impl LocalWorkspace {
@@ -62,6 +62,11 @@ impl LocalWorkspace {
             .map(|t| parse_declared_bibs_with_inputs(dir, t))
             .unwrap_or_default();
         let primary_tex_has_declared_bib = !declared_bibs.is_empty();
+        for decl in &declared_bibs {
+            if dir.join(decl).is_file() && !bib_files.iter().any(|b| b == decl) {
+                bib_files.push(decl.clone());
+            }
+        }
         sort_bib_files(&mut bib_files, &declared_bibs);
         pdf_files.sort();
         bak_targets.sort();
@@ -77,6 +82,7 @@ impl LocalWorkspace {
             bak_targets,
             main_bib,
             primary_tex_has_declared_bib,
+            declared_bibs,
         }
     }
 
@@ -119,6 +125,27 @@ impl LocalWorkspace {
                 all
             }
         }
+    }
+
+    /// Muted placeholder explaining which `.bib` file(s) the primary `.tex`
+    /// declares (so blank `-b` fields still show what will be checked).
+    pub fn declared_bib_hint(&self) -> Option<String> {
+        (!self.declared_bibs.is_empty())
+            .then(|| format!("auto from .tex: {}", self.declared_bibs.join(", ")))
+    }
+
+    /// Muted placeholder naming the configured `main_bib` fallback.
+    pub fn main_bib_hint(&self) -> Option<String> {
+        let main = self.main_bib.as_deref()?.trim();
+        if main.is_empty() {
+            return None;
+        }
+        let name = Path::new(main)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or(main);
+        Some(format!("auto main_bib: {name}"))
     }
 
     /// Best default file for `filter`, if one exists locally.
@@ -171,61 +198,83 @@ fn sort_tex_files(dir: &Path, tex_files: &mut [String]) {
     });
 }
 
+fn push_unique(list: &mut Vec<String>, item: String) {
+    if !list.contains(&item) {
+        list.push(item);
+    }
+}
+
+fn normalize_bib_token(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_start_matches("./");
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.to_ascii_lowercase().ends_with(".bib") {
+        Some(trimmed.to_string())
+    } else {
+        Some(format!("{trimmed}.bib"))
+    }
+}
+
+fn strip_comment_lines(content: &str) -> String {
+    content
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('%'))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn parse_declared_bibs_with_inputs(dir: &Path, tex_name: &str) -> Vec<String> {
     let root_path = dir.join(tex_name);
-    let mut bibs = parse_declared_bibs(&root_path);
-    let Ok(content) = std::fs::read_to_string(&root_path) else {
-        return bibs;
-    };
-    for line in content.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with('%') {
-            continue;
+    let canonical_dir = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+    let mut bibs = Vec::new();
+    let mut resolved_set: HashSet<PathBuf> = HashSet::new();
+
+    if let Ok(resolved) = crate::latex_parser::LatexParser::extract_bib_files(&root_path) {
+        for path in resolved {
+            let rel = path
+                .strip_prefix(&canonical_dir)
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_else(|_| path.to_string_lossy().to_string());
+            resolved_set.insert(path);
+            push_unique(&mut bibs, rel);
         }
-        for caps in INPUT_RE.captures_iter(trimmed) {
-            let raw = caps[1].trim();
-            if raw.is_empty() {
-                continue;
-            }
-            let target = if raw.to_ascii_lowercase().ends_with(".tex") {
-                dir.join(raw)
-            } else {
-                dir.join(format!("{raw}.tex"))
-            };
-            if target != root_path && target.is_file() {
-                bibs.extend(parse_declared_bibs(&target));
-            }
-        }
+    }
+
+    let docs = crate::latex_parser::LatexParser::extract_document_files(&root_path)
+        .unwrap_or_else(|_| vec![root_path]);
+    for doc in docs {
+        collect_unresolved_bib_tokens(&doc, &canonical_dir, &resolved_set, &mut bibs);
     }
     bibs
 }
 
-fn parse_declared_bibs(tex_path: &Path) -> Vec<String> {
-    let Ok(content) = std::fs::read_to_string(tex_path) else {
-        return Vec::new();
+fn collect_unresolved_bib_tokens(
+    doc: &Path,
+    canonical_dir: &Path,
+    resolved_set: &HashSet<PathBuf>,
+    bibs: &mut Vec<String>,
+) {
+    let Ok(content) = std::fs::read_to_string(doc) else {
+        return;
     };
-    let mut bibs = Vec::new();
-    for line in content.lines() {
-        let trimmed = line.trim_start();
-        if trimmed.starts_with('%') {
-            continue;
-        }
-        for caps in BIB_DECL_RE.captures_iter(trimmed) {
-            for part in caps[1].split(',') {
-                let raw = part.trim();
-                if raw.is_empty() {
-                    continue;
-                }
-                let normalized = if raw.to_ascii_lowercase().ends_with(".bib") {
-                    raw.to_string()
-                } else {
-                    format!("{raw}.bib")
-                };
-                bibs.push(normalized);
+    let doc_dir = doc.parent().unwrap_or(canonical_dir);
+    let stripped = strip_comment_lines(&content);
+    for caps in BIB_DECL_RE.captures_iter(&stripped) {
+        for part in caps[1].split(',') {
+            let Some(normalized) = normalize_bib_token(part) else {
+                continue;
+            };
+            let from_doc = doc_dir.join(&normalized).canonicalize().ok();
+            let from_root = canonical_dir.join(&normalized).canonicalize().ok();
+            if from_doc.is_some_and(|p| resolved_set.contains(&p))
+                || from_root.is_some_and(|p| resolved_set.contains(&p))
+            {
+                continue;
             }
+            push_unique(bibs, normalized);
         }
     }
-    bibs
 }
 
 fn sort_bib_files(bib_files: &mut [String], declared: &[String]) {

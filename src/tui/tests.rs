@@ -25,6 +25,7 @@ fn sample_workspace() -> LocalWorkspace {
         bak_targets: vec!["refs.bib".to_string()],
         main_bib: Some("/tmp/main.bib".to_string()),
         primary_tex_has_declared_bib: false,
+        declared_bibs: Vec::new(),
     }
 }
 
@@ -68,7 +69,7 @@ fn test_all_tasks_build_valid_cli_invocations() {
     let ws = sample_workspace();
     let tasks = build_tasks(&ws);
     assert!(!tasks.is_empty());
-    assert_eq!(tasks[0].group, "Local Paper");
+    assert_eq!(tasks[0].group, "Local Paper: Check");
 
     for spec in &tasks {
         let mut values = spec.default_values();
@@ -713,4 +714,290 @@ fn test_header_truncates_filter_to_keep_workspace_badge() {
         header_line.contains('…'),
         "expected filter truncated with ellipsis: {header_line}"
     );
+}
+
+#[test]
+fn test_workspace_discovers_declared_subdir_bib_and_sets_hint() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("bib")).unwrap();
+    std::fs::write(dir.path().join("bib/paper.bib"), "").unwrap();
+    std::fs::write(dir.path().join("other.bib"), "").unwrap();
+    std::fs::write(
+        dir.path().join("paper.tex"),
+        "\\documentclass{article}\n\\bibliography{./bib/paper}\n",
+    )
+    .unwrap();
+
+    let ws = LocalWorkspace::scan(dir.path());
+    assert_eq!(ws.declared_bibs, vec!["bib/paper.bib"]);
+    assert_eq!(ws.bib_files, vec!["bib/paper.bib", "other.bib"]);
+
+    let tasks = build_tasks(&ws);
+    let audit = tasks
+        .iter()
+        .find(|t| t.title == "Audit paper bibliography")
+        .unwrap();
+    assert_eq!(audit.default_values()[0].as_text(), "bib/paper.bib");
+
+    let preflight = tasks
+        .iter()
+        .find(|t| t.title == "Preflight paper (all-in-one check)")
+        .unwrap();
+    let bib_field = preflight.fields.iter().find(|f| f.id == "bib").unwrap();
+    assert_eq!(preflight.default_values()[1].as_text(), "");
+    assert_eq!(
+        bib_field.empty_hint.as_deref(),
+        Some("auto from .tex: bib/paper.bib")
+    );
+
+    let cmds = commands_from_clap(&ws);
+    let clap_preflight = cmds.iter().find(|c| c.title == "latex preflight").unwrap();
+    let clap_bib = clap_preflight
+        .fields
+        .iter()
+        .find(|f| f.id == "bib")
+        .unwrap();
+    assert_eq!(
+        clap_bib.empty_hint.as_deref(),
+        Some("auto from .tex: bib/paper.bib")
+    );
+}
+
+#[test]
+fn test_preflight_renders_auto_from_tex_hint_without_overriding_argv() {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    let ws = LocalWorkspace {
+        cwd_label: "my-paper".to_string(),
+        tex_files: vec!["paper.tex".to_string()],
+        bib_files: vec!["shortcuts.bib".to_string(), "paper.bib".to_string()],
+        primary_tex_has_declared_bib: true,
+        declared_bibs: vec!["shortcuts.bib".to_string(), "paper.bib".to_string()],
+        ..Default::default()
+    };
+    let app = App::new(ws);
+    assert_eq!(
+        app.selected_spec().unwrap().title,
+        "Preflight paper (all-in-one check)"
+    );
+    let built = build_command(app.selected_spec().unwrap(), &app.form_values);
+    assert_eq!(built.argv, vec!["latex", "preflight", "paper.tex"]);
+
+    let backend = TestBackend::new(110, 24);
+    let mut term = Terminal::new(backend).unwrap();
+    term.draw(|f| super::ui::draw(f, &app)).unwrap();
+    let buf = term.backend().buffer();
+    let narrow: String = (0..24)
+        .flat_map(|y| (0..110).map(move |x| (x, y)))
+        .map(|(x, y)| buf[(x, y)].symbol())
+        .collect();
+    assert!(
+        narrow.contains("auto from .tex:"),
+        "expected 'auto from .tex:' prefix preserved when narrow: {narrow}"
+    );
+
+    let wide_backend = TestBackend::new(140, 24);
+    let mut wide_term = Terminal::new(wide_backend).unwrap();
+    wide_term.draw(|f| super::ui::draw(f, &app)).unwrap();
+    let wide_buf = wide_term.backend().buffer();
+    let wide: String = (0..24)
+        .flat_map(|y| (0..140).map(move |x| (x, y)))
+        .map(|(x, y)| wide_buf[(x, y)].symbol())
+        .collect();
+    assert!(
+        wide.contains("auto from .tex: shortcuts.bib, paper.bib"),
+        "expected full auto-from-.tex hint in wide form: {wide}"
+    );
+}
+
+#[test]
+fn test_workspace_discovers_multiline_bib_in_nested_inputs() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("sections")).unwrap();
+    std::fs::create_dir_all(dir.path().join("bib")).unwrap();
+    std::fs::write(dir.path().join("bib/shortcuts.bib"), "").unwrap();
+    std::fs::write(dir.path().join("bib/paper.bib"), "").unwrap();
+    std::fs::write(
+        dir.path().join("paper.tex"),
+        "\\documentclass{article}\n\\input{sections/body}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("sections/body.tex"),
+        "\\section{Intro}\n\\input{sections/refs}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.path().join("sections/refs.tex"),
+        "\\bibliography{\n  ../bib/shortcuts,\n  ../bib/paper\n}\n",
+    )
+    .unwrap();
+
+    let ws = LocalWorkspace::scan(dir.path());
+    assert_eq!(ws.declared_bibs, vec!["bib/shortcuts.bib", "bib/paper.bib"]);
+    assert_eq!(ws.bib_files, vec!["bib/paper.bib", "bib/shortcuts.bib"]);
+
+    let tasks = build_tasks(&ws);
+    let preflight = tasks
+        .iter()
+        .find(|t| t.title == "Preflight paper (all-in-one check)")
+        .unwrap();
+    let bib_field = preflight.fields.iter().find(|f| f.id == "bib").unwrap();
+    assert_eq!(preflight.default_values()[1].as_text(), "");
+    assert_eq!(
+        bib_field.empty_hint.as_deref(),
+        Some("auto from .tex: bib/shortcuts.bib, bib/paper.bib")
+    );
+}
+
+#[test]
+fn test_hierarchical_tree_fold_expand_and_filter() {
+    use super::app::TreeRow;
+
+    let mut app = App::new(sample_workspace());
+    let rows = app.visible_rows();
+    // 5 collapsed-by-default group headers + 5 open items under "Local Paper: Check"
+    assert_eq!(rows.len(), 10, "rows={rows:?}");
+    assert_eq!(
+        app.selected_spec().unwrap().title,
+        "Preflight paper (all-in-one check)"
+    );
+
+    // Left jumps to parent group header; Left again collapses it
+    app.handle_key(key(KeyCode::Left));
+    assert_eq!(app.selected_group().as_deref(), Some("Local Paper: Check"));
+    app.handle_key(key(KeyCode::Left));
+    assert_eq!(app.visible_rows().len(), 5);
+
+    // Enter re-expands and lands on the first child
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.visible_rows().len(), 10);
+    assert_eq!(
+        app.selected_spec().unwrap().title,
+        "Preflight paper (all-in-one check)"
+    );
+
+    // Collapse "Local Paper: Check", then move to collapsed "PDF Tools" group and toggle with Space
+    app.handle_key(key(KeyCode::Left));
+    app.handle_key(key(KeyCode::Left));
+    app.handle_key(key(KeyCode::Down));
+    assert_eq!(app.selected_group().as_deref(), Some("Local Paper: Clean"));
+    app.handle_key(key(KeyCode::Down));
+    assert_eq!(app.selected_group().as_deref(), Some("PDF Tools"));
+    app.handle_key(key(KeyCode::Char(' ')));
+    assert!(matches!(
+        app.selected_tree_row(),
+        Some(TreeRow::Group {
+            name,
+            expanded: true,
+            ..
+        }) if name == "PDF Tools"
+    ));
+
+    // Filtering auto-expands matching collapsed groups and lands on the first item
+    app.handle_key(key(KeyCode::Char('/')));
+    for c in "download pdf".chars() {
+        app.handle_key(key(KeyCode::Char(c)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(
+        app.selected_spec().unwrap().title,
+        "Download PDFs for .bib entries"
+    );
+
+    // Clearing filter restores manual collapse state
+    app.handle_key(key(KeyCode::Esc));
+    assert!(app.filter_query.is_empty());
+    assert!(!app.expanded_task_groups.contains("Local Paper: Clean"));
+}
+
+#[test]
+fn test_all_tasks_and_commands_have_detailed_guides() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
+    let ws = sample_workspace();
+    for spec in build_tasks(&ws).into_iter().chain(commands_from_clap(&ws)) {
+        assert!(
+            spec.long_help.len() > spec.summary.len(),
+            "missing detailed guide for '{}' ({:?})",
+            spec.title,
+            spec.path
+        );
+        assert!(
+            spec.long_help.contains('\n'),
+            "expected multi-line guide for '{}' ({:?})",
+            spec.title,
+            spec.path
+        );
+        assert!(
+            spec.long_help.contains("Files:") || spec.long_help.contains("Network:"),
+            "expected Files:/Network: notes for '{}' ({:?})",
+            spec.title,
+            spec.path
+        );
+    }
+}
+
+#[test]
+fn test_docs_overlay_toggles_scrolls_and_lists_options() {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    let mut app = App::new(sample_workspace());
+    app.handle_key(key(KeyCode::Enter)); // enter Form pane
+    app.handle_key(key(KeyCode::Char('j'))); // focus LaTeX file field
+    assert_eq!(app.focus, Focus::Form);
+
+    let backend = TestBackend::new(110, 32);
+    let mut term = Terminal::new(backend).unwrap();
+    term.draw(|f| super::ui::draw(f, &app)).unwrap();
+    let buf = term.backend().buffer();
+    let base: String = (0..32)
+        .flat_map(|y| (0..110).map(move |x| (x, y)))
+        .map(|(x, y)| buf[(x, y)].symbol())
+        .collect();
+    assert!(!base.contains("What This Command Does"));
+    assert!(base.contains("d:full docs"), "expected d:full docs hint");
+
+    // Open full-screen docs overlay with 'd' while in Form focus
+    app.handle_key(key(KeyCode::Char('d')));
+    assert!(app.show_docs);
+    term.draw(|f| super::ui::draw(f, &app)).unwrap();
+    let buf = term.backend().buffer();
+    let overlay: String = (0..32)
+        .flat_map(|y| (0..110).map(move |x| (x, y)))
+        .map(|(x, y)| buf[(x, y)].symbol())
+        .collect();
+    assert!(overlay.contains("Command Docs"), "overlay={overlay}");
+    assert!(overlay.contains("Citation check"), "overlay={overlay}");
+    assert!(overlay.contains("Files:"), "overlay={overlay}");
+    assert!(overlay.contains("Options:"), "overlay={overlay}");
+
+    // Scroll inside overlay and verify 'q' closes overlay instead of quitting
+    assert_eq!(app.doc_scroll, 0);
+    app.handle_key(key(KeyCode::Char('j')));
+    assert_eq!(app.doc_scroll, 1);
+    app.handle_key(key(KeyCode::PageDown));
+    assert_eq!(app.doc_scroll, 7);
+    app.handle_key(key(KeyCode::Char('k')));
+    assert_eq!(app.doc_scroll, 6);
+    app.handle_key(key(KeyCode::Char('g')));
+    assert_eq!(app.doc_scroll, 0);
+    assert_eq!(app.handle_key(key(KeyCode::Char('q'))), AppAction::Continue);
+    assert!(!app.show_docs);
+
+    // Group header docs overlay lists included tasks
+    app.handle_key(key(KeyCode::Esc)); // back to List
+    app.handle_key(key(KeyCode::Left)); // jump to parent group
+    app.handle_key(key(KeyCode::Char('d')));
+    assert!(app.show_docs);
+    term.draw(|f| super::ui::draw(f, &app)).unwrap();
+    let buf = term.backend().buffer();
+    let group_overlay: String = (0..32)
+        .flat_map(|y| (0..110).map(move |x| (x, y)))
+        .map(|(x, y)| buf[(x, y)].symbol())
+        .collect();
+    assert!(group_overlay.contains("Category Docs"));
+    assert!(group_overlay.contains("Included tasks:"));
+    assert!(group_overlay.contains("Preflight paper"));
 }

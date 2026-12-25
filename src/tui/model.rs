@@ -58,6 +58,7 @@ pub struct FieldSpec {
     pub is_root_policy: bool,
     pub kind: FieldKind,
     pub default_value: FieldValue,
+    pub empty_hint: Option<String>,
 }
 
 /// Schema for a runnable task or CLI leaf command.
@@ -319,6 +320,7 @@ pub fn root_policy_fields_with(cfg: &TuiLaunchConfig) -> Vec<FieldSpec> {
             is_root_policy: true,
             kind: FieldKind::Bool,
             default_value: FieldValue::Bool(cfg.offline),
+            empty_hint: None,
         },
         FieldSpec {
             id: "root_no_ai".to_string(),
@@ -330,6 +332,7 @@ pub fn root_policy_fields_with(cfg: &TuiLaunchConfig) -> Vec<FieldSpec> {
             is_root_policy: true,
             kind: FieldKind::Bool,
             default_value: FieldValue::Bool(cfg.no_ai),
+            empty_hint: None,
         },
         FieldSpec {
             id: "root_cache".to_string(),
@@ -346,6 +349,7 @@ pub fn root_policy_fields_with(cfg: &TuiLaunchConfig) -> Vec<FieldSpec> {
                 "refresh".to_string(),
             ]),
             default_value: FieldValue::Text(cache_default.to_string()),
+            empty_hint: None,
         },
     ]
 }

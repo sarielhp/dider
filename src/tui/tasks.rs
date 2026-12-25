@@ -27,12 +27,16 @@ fn task(
     mut fields: Vec<FieldSpec>,
 ) -> CommandSpec {
     fields.extend(root_policy_fields());
+    let path_vec: Vec<String> = path.iter().map(|s| (*s).to_string()).collect();
+    let long_help = crate::tui::task_docs::command_guide(&path_vec)
+        .unwrap_or(summary)
+        .to_string();
     CommandSpec {
         group: group.to_string(),
         title: title.to_string(),
-        path: path.iter().map(|s| (*s).to_string()).collect(),
+        path: path_vec,
         summary: summary.to_string(),
-        long_help: summary.to_string(),
+        long_help,
         fields,
     }
 }
@@ -56,6 +60,7 @@ fn field_file(
         is_root_policy: false,
         kind: FieldKind::FilePicker(filter),
         default_value: FieldValue::Text(default.unwrap_or_default()),
+        empty_hint: None,
     }
 }
 
@@ -70,6 +75,7 @@ fn field_bool(id: &str, label: &str, help: &str, flag: &str, default: bool) -> F
         is_root_policy: false,
         kind: FieldKind::Bool,
         default_value: FieldValue::Bool(default),
+        empty_hint: None,
     }
 }
 
@@ -92,6 +98,7 @@ fn field_text(
         is_root_policy: false,
         kind: FieldKind::Text,
         default_value: FieldValue::Text(default.to_string()),
+        empty_hint: None,
     }
 }
 
@@ -113,6 +120,7 @@ fn field_choice(
         is_root_policy: false,
         kind: FieldKind::Choice(options.iter().map(|s| (*s).to_string()).collect()),
         default_value: FieldValue::Text(default.to_string()),
+        empty_hint: None,
     }
 }
 
@@ -149,12 +157,14 @@ fn bib_opt(ws: &LocalWorkspace, flag: &str, required: bool, help: &str) -> Field
 }
 
 fn latex_bib_opt(ws: &LocalWorkspace, help: &str) -> FieldSpec {
-    let d = if ws.primary_tex_has_declared_bib {
-        None
+    let (d, empty_hint) = if ws.primary_tex_has_declared_bib {
+        (None, ws.declared_bib_hint())
+    } else if let Some(local) = ws.default_file(FileFilter::Bib) {
+        (Some(local), None)
     } else {
-        ws.default_file(FileFilter::Bib)
+        (None, ws.main_bib_hint())
     };
-    field_file(
+    let mut spec = field_file(
         "bib",
         "Bibliography (-b)",
         help,
@@ -162,7 +172,9 @@ fn latex_bib_opt(ws: &LocalWorkspace, help: &str) -> FieldSpec {
         false,
         FileFilter::Bib,
         d,
-    )
+    );
+    spec.empty_hint = empty_hint;
+    spec
 }
 
 fn pdf_pos(ws: &LocalWorkspace, help: &str) -> FieldSpec {
@@ -186,7 +198,7 @@ fn in_place_opt(label: &str) -> FieldSpec {
     field_bool(
         "in_place",
         label,
-        "Rewrite input file (saves .bak)",
+        "Rewrite the input file in place (creates an atomic <file>.bak backup reversible via Undo). Without -i or -o, output is previewed on stdout.",
         "-i",
         false,
     )
@@ -196,7 +208,7 @@ fn no_backup_opt() -> FieldSpec {
     field_bool(
         "no_backup",
         "No backup (--no-backup)",
-        "Skip creating .bak backup",
+        "Skip creating a <file>.bak backup when writing -i or -o. Undo will not be available for that write.",
         "--no-backup",
         false,
     )
@@ -206,7 +218,7 @@ fn strip_junk_opt() -> FieldSpec {
     field_bool(
         "strip_junk",
         "Strip junk fields",
-        "Remove crawler metadata (timestamp, biburl, ...)",
+        "Remove non-standard crawler metadata fields (timestamp, biburl, bibsource, owner, date-added, etc.).",
         "--strip-junk-fields",
         false,
     )
@@ -216,7 +228,7 @@ fn json_opt() -> FieldSpec {
     field_bool(
         "json",
         "JSON report (--json)",
-        "Print JSON on stdout",
+        "Emit one machine-readable JSON report on stdout instead of formatted text (stdout carries JSON only).",
         "--json",
         false,
     )
@@ -226,7 +238,7 @@ fn no_enrich_opt() -> FieldSpec {
     field_bool(
         "no_enrich",
         "Skip auto-enrich",
-        "Skip auto-enrichment",
+        "Skip querying external APIs to fill missing metadata fields (faster, fully local when combined with --offline).",
         "--no-enrich",
         false,
     )
@@ -246,67 +258,77 @@ fn key_style_opt() -> FieldSpec {
 fn local_paper_check_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
     vec![
         task(
-            "Local Paper",
+            "Local Paper: Check",
             "Preflight paper (all-in-one check)",
             &["latex", "preflight"],
             "Citations, extract, lint, and registry audit (read-only PASS/FAIL).",
             vec![
                 tex_pos(ws),
-                latex_bib_opt(ws, "Optional explicit .bib"),
-                out_opt("Optional path to save minimal .bib"),
+                latex_bib_opt(
+                    ws,
+                    "Explicit .bib override. Leave blank to auto-use all \\bibliography/\\addbibresource files declared in the .tex (or main_bib).",
+                ),
+                out_opt(
+                    "Optional path to save the minimal extracted .bib (saves .bak). Leave blank for read-only check.",
+                ),
                 field_bool(
                     "no_audit",
                     "Skip audit (--no-audit)",
-                    "Skip network audit",
+                    "Skip online registry audit (still checks citations, lint, and any previously recorded retractions).",
                     "--no-audit",
                     false,
                 ),
             ],
         ),
         task(
-            "Local Paper",
+            "Local Paper: Check",
             "Audit paper bibliography",
             &["clean", "audit"],
             "Verify DOIs/arXiv IDs, hallucinations, and retractions (preview default).",
             vec![
                 bib_pos(ws, "Path to .bib file to audit"),
                 in_place_opt("Write in place (-i)"),
-                out_opt("Write audited bibliography elsewhere"),
+                out_opt("Write the triaged/audited bibliography to another file (clears -i)."),
                 strip_junk_opt(),
                 no_backup_opt(),
                 json_opt(),
             ],
         ),
         task(
-            "Local Paper",
+            "Local Paper: Check",
             "Check LaTeX \\cite keys",
             &["latex", "check"],
             "Verify every \\cite key in the paper exists in the bibliography.",
             vec![
                 tex_pos(ws),
-                latex_bib_opt(ws, "Optional explicit .bib"),
+                latex_bib_opt(
+                    ws,
+                    "Explicit .bib override. Leave blank to auto-use all \\bibliography/\\addbibresource files declared in the .tex.",
+                ),
                 json_opt(),
             ],
         ),
         task(
-            "Local Paper",
+            "Local Paper: Check",
             "Extract minimal paper .bib",
             &["latex", "extract"],
             "Extract cited entries (plus \\nocite{*}, crossrefs, macros).",
             vec![
                 tex_pos(ws),
-                out_opt("Target .bib (defaults to <tex>.bib)"),
+                out_opt(
+                    "Target .bib file (defaults to <tex>.bib; refuses to overwrite the .tex file).",
+                ),
                 field_bool(
                     "prune",
                     "Prune (--prune)",
-                    "Keep only cited entries",
+                    "Remove uncited entries from the target .bib (refused on configured main_bib).",
                     "--prune",
                     false,
                 ),
                 field_bool(
                     "compile",
                     "Compile (--compile)",
-                    "Run latexmk afterward",
+                    "Run latexmk after extraction to verify the paper compiles cleanly.",
                     "--compile",
                     false,
                 ),
@@ -314,7 +336,7 @@ fn local_paper_check_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
             ],
         ),
         task(
-            "Local Paper",
+            "Local Paper: Check",
             "Lint paper .bib",
             &["clean", "lint"],
             "Strict structural, syntactic, duplicate, macro, and venue validation.",
@@ -326,31 +348,31 @@ fn local_paper_check_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
 fn local_paper_transform_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
     vec![
         task(
-            "Local Paper",
+            "Local Paper: Clean",
             "Fix & heal paper .bib",
             &["clean", "fix"],
             "Repair syntax, resolve macros, convert Unicode, brace titles, dedup.",
             vec![
                 bib_pos(ws, "Path to .bib file to fix"),
                 in_place_opt("Write in place (-i)"),
-                out_opt("Write repaired bibliography elsewhere"),
+                out_opt("Write repaired bibliography to another file (clears -i)."),
                 strip_junk_opt(),
                 no_backup_opt(),
             ],
         ),
         task(
-            "Local Paper",
+            "Local Paper: Clean",
             "Enrich missing metadata",
             &["clean", "enrich"],
             "Query DBLP, Crossref, arXiv, OpenAlex, web search, and Gemini.",
             vec![
                 bib_pos(ws, "Path to .bib file to enrich"),
                 in_place_opt("Write in place (-i)"),
-                out_opt("Write enriched bibliography elsewhere"),
+                out_opt("Write enriched bibliography to another file (clears -i)."),
                 field_choice(
                     "tiers",
                     "Tiers (--tiers)",
-                    "1=APIs, 2=web, 3=AI",
+                    "1=direct APIs, 2=web search DOI discovery, 3=Gemini AI disambiguation.",
                     "--tiers",
                     &["", "1", "1,2", "1,2,3"],
                     "",
@@ -358,7 +380,7 @@ fn local_paper_transform_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
                 field_bool(
                     "overwrite",
                     "Overwrite (--overwrite)",
-                    "Replace existing fields",
+                    "Replace existing field values instead of only filling missing ones.",
                     "--overwrite",
                     false,
                 ),
@@ -366,18 +388,18 @@ fn local_paper_transform_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
             ],
         ),
         task(
-            "Local Paper",
+            "Local Paper: Clean",
             "Format & standardize keys",
             &["clean", "format"],
             "Align fields at column 15, sort canonically, and optionally re-key.",
             vec![
                 bib_pos(ws, "Path to .bib file to format"),
                 in_place_opt("Write in place (-i)"),
-                out_opt("Write formatted bibliography elsewhere"),
+                out_opt("Write formatted bibliography to another file (clears -i)."),
                 field_bool(
                     "rekey",
                     "Re-key (--rekey)",
-                    "Standardize citation keys",
+                    "Standardize citation keys according to key style (keeps former-key comments).",
                     "--rekey",
                     false,
                 ),
@@ -386,24 +408,27 @@ fn local_paper_transform_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
             ],
         ),
         task(
-            "Local Paper",
+            "Local Paper: Clean",
             "Re-key paper .bib & \\cite tags",
             &["latex", "rekey"],
             "Atomically re-key the paper's .bib and rewrite \\cite in .tex files.",
             vec![
                 tex_pos(ws),
-                latex_bib_opt(ws, "Optional explicit .bib"),
+                latex_bib_opt(
+                    ws,
+                    "Explicit .bib override. Leave blank to auto-use declared bibliography files.",
+                ),
                 field_bool(
                     "tex_only",
                     "TeX only (--tex-only)",
-                    "Only rewrite \\cite keys",
+                    "Only rewrite \\cite keys in .tex files to match an already re-keyed .bib (clears --key-style).",
                     "--tex-only",
                     false,
                 ),
                 field_bool(
                     "dry_run",
                     "Dry run (-c)",
-                    "Preview old -> new keys",
+                    "Preview old -> new key mappings without modifying any files.",
                     "-c",
                     false,
                 ),
@@ -412,14 +437,14 @@ fn local_paper_transform_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
             ],
         ),
         task(
-            "Local Paper",
+            "Local Paper: Clean",
             "Find companion versions",
             &["clean", "versions"],
             "Discover missing journal/conf/book/arXiv manifestations.",
             vec![
                 bib_pos(ws, "Path to .bib file to scan"),
                 in_place_opt("Append in place (-i)"),
-                out_opt("Append companions to another file"),
+                out_opt("Append companion versions to another file (clears -i)."),
                 no_backup_opt(),
                 no_enrich_opt(),
             ],
@@ -430,7 +455,7 @@ fn local_paper_transform_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
 fn pdf_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
     vec![
         task(
-            "PDF",
+            "PDF Tools",
             "Extract & audit PDF references",
             &["pdf", "refs"],
             "Extract cited references from a PDF paper and optionally audit them.",
@@ -461,7 +486,7 @@ fn pdf_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
             ],
         ),
         task(
-            "PDF",
+            "PDF Tools",
             "Extract BibTeX from PDF",
             &["pdf", "cite"],
             "Extract BibTeX metadata from a digital or scanned PDF paper.",
@@ -485,7 +510,7 @@ fn pdf_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
             ],
         ),
         task(
-            "PDF",
+            "PDF Tools",
             "Download PDFs for .bib entries",
             &["pdf", "fetch"],
             "Download open-access PDFs for every entry into a target directory.",
@@ -515,7 +540,7 @@ fn pdf_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
 fn library_entry_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
     vec![
         task(
-            "Library",
+            "Library & Exchange",
             "Add paper by DOI / arXiv / URL",
             &["bib", "add"],
             "Fetch canonical metadata by DOI, arXiv ID, zbMATH ID, or URL.",
@@ -534,7 +559,7 @@ fn library_entry_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
             ],
         ),
         task(
-            "Library",
+            "Library & Exchange",
             "Pull keys from main_bib",
             &["bib", "pull"],
             "Copy citation keys and venue macros from main_bib into target .bib.",
@@ -553,7 +578,7 @@ fn library_entry_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
             ],
         ),
         task(
-            "Library",
+            "Library & Exchange",
             "Search bibliography",
             &["bib", "find"],
             "Search entries by key, author, title, or year.",
@@ -571,7 +596,7 @@ fn library_entry_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
             ],
         ),
         task(
-            "Library",
+            "Library & Exchange",
             "Bibliography coverage stats",
             &["bib", "stats"],
             "Show entry counts, DOI/URL coverage, and entry-type breakdown.",
@@ -586,7 +611,7 @@ fn library_entry_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
 fn library_exchange_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
     vec![
         task(
-            "Library",
+            "Library & Exchange",
             "Merge bibliographies",
             &["bib", "merge"],
             "Merge entries from a source .bib into -f target or main_bib.",
@@ -612,7 +637,7 @@ fn library_exchange_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
             ],
         ),
         task(
-            "Library",
+            "Library & Exchange",
             "Import RIS / CSL-JSON",
             &["bib", "import"],
             "Convert RIS or CSL-JSON exports into clean BibTeX entries.",
@@ -631,7 +656,7 @@ fn library_exchange_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
             ],
         ),
         task(
-            "Library",
+            "Library & Exchange",
             "Export RIS / CSL-JSON",
             &["bib", "export"],
             "Export a bibliography as CSL-JSON or RIS with macros expanded.",
@@ -649,7 +674,7 @@ fn library_exchange_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
             ],
         ),
         task(
-            "Library",
+            "Library & Exchange",
             "Manually attest citations",
             &["clean", "verify"],
             "Mark un-indexable citations as dider_audit = {MANUAL}.",

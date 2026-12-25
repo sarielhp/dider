@@ -112,8 +112,8 @@ module LifecycleContract
     setting('INSTALL_TARGETS', "{ #{artifact.inspect} => #{target.inspect} }.freeze")
     path = File.join(@repo, 'tools/tooling.rb')
     content = File.read(path)
-    content.sub!('FileUtils.cp(built, destination, preserve: true) unless link',
-                 "FileUtils.cp(built, destination, preserve: true) unless link\n    File.binwrite(destination, 'corrupt')")
+    assert content.sub!('install_copy(built, destination) unless link',
+                        "install_copy(built, destination) unless link\n    File.binwrite(destination, 'corrupt')")
     File.write(path, content)
     assert_match(/installed artifact mismatch/, fails('install'))
   end

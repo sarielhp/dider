@@ -8,7 +8,18 @@ use crate::tui::model::{
 use crate::tui::tasks::build_tasks;
 use crate::tui::workspace::LocalWorkspace;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use std::collections::HashSet;
 use std::path::Path;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TreeRow {
+    Group {
+        name: String,
+        count: usize,
+        expanded: bool,
+    },
+    Item(usize),
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
@@ -47,11 +58,15 @@ pub struct App {
     pub filter_query: String,
     pub tasks: Vec<CommandSpec>,
     pub commands: Vec<CommandSpec>,
-    pub task_idx: usize,
-    pub cmd_idx: usize,
+    pub expanded_task_groups: HashSet<String>,
+    pub expanded_cmd_groups: HashSet<String>,
+    pub task_row: usize,
+    pub cmd_row: usize,
     pub form_values: Vec<FieldValue>,
     /// `0` is the `[ ▶ Run Command ]` row; `1..=fields.len()` are form fields.
     pub field_idx: usize,
+    pub doc_scroll: u16,
+    pub show_docs: bool,
     pub show_help: bool,
     pub status_message: Option<String>,
 }
@@ -66,6 +81,16 @@ impl App {
         let mut commands = commands_from_clap(&workspace);
         apply_launch_policy(&mut tasks, &launch_config);
         apply_launch_policy(&mut commands, &launch_config);
+        let mut expanded_task_groups = HashSet::new();
+        if let Some(first) = tasks.first() {
+            expanded_task_groups.insert(first.group.clone());
+        }
+        let mut expanded_cmd_groups = HashSet::new();
+        if let Some(first) = commands.first() {
+            expanded_cmd_groups.insert(first.group.clone());
+        }
+        let task_row = if tasks.is_empty() { 0 } else { 1 };
+        let cmd_row = if commands.is_empty() { 0 } else { 1 };
         let initial_values = tasks
             .first()
             .map(CommandSpec::default_values)
@@ -79,10 +104,14 @@ impl App {
             filter_query: String::new(),
             tasks,
             commands,
-            task_idx: 0,
-            cmd_idx: 0,
+            expanded_task_groups,
+            expanded_cmd_groups,
+            task_row,
+            cmd_row,
             form_values: initial_values,
             field_idx: 0,
+            doc_scroll: 0,
+            show_docs: false,
             show_help: false,
             status_message: None,
         }
@@ -96,10 +125,17 @@ impl App {
         self.commands = commands_from_clap(&self.workspace);
         apply_launch_policy(&mut self.tasks, &self.launch_config);
         apply_launch_policy(&mut self.commands, &self.launch_config);
-        if let Some(title) = prev_title {
-            let list = self.active_list();
-            if let Some(pos) = list.iter().position(|s| s.title == title) {
-                self.set_selected_idx(pos);
+        if let Some(title) = prev_title
+            && let Some(pos) = self.active_list().iter().position(|s| s.title == title)
+        {
+            let group = self.active_list()[pos].group.clone();
+            self.active_expanded_mut().insert(group);
+            if let Some(row) = self
+                .visible_rows()
+                .iter()
+                .position(|r| matches!(r, TreeRow::Item(i) if *i == pos))
+            {
+                self.set_active_row(row);
             }
         }
         self.clamp_selection();
@@ -113,6 +149,34 @@ impl App {
         }
     }
 
+    pub fn active_row(&self) -> usize {
+        match self.tab {
+            Tab::Tasks => self.task_row,
+            Tab::Commands => self.cmd_row,
+        }
+    }
+
+    fn set_active_row(&mut self, row: usize) {
+        match self.tab {
+            Tab::Tasks => self.task_row = row,
+            Tab::Commands => self.cmd_row = row,
+        }
+    }
+
+    fn active_expanded(&self) -> &HashSet<String> {
+        match self.tab {
+            Tab::Tasks => &self.expanded_task_groups,
+            Tab::Commands => &self.expanded_cmd_groups,
+        }
+    }
+
+    fn active_expanded_mut(&mut self) -> &mut HashSet<String> {
+        match self.tab {
+            Tab::Tasks => &mut self.expanded_task_groups,
+            Tab::Commands => &mut self.expanded_cmd_groups,
+        }
+    }
+
     pub fn filtered_indices(&self) -> Vec<usize> {
         let q = self.filter_query.trim().to_ascii_lowercase();
         self.active_list()
@@ -123,26 +187,58 @@ impl App {
             .collect()
     }
 
-    pub fn selected_idx(&self) -> usize {
-        match self.tab {
-            Tab::Tasks => self.task_idx,
-            Tab::Commands => self.cmd_idx,
+    /// Builds the flattened tree rows reflecting group collapse state and active filter.
+    pub fn visible_rows(&self) -> Vec<TreeRow> {
+        let indices = self.filtered_indices();
+        let list = self.active_list();
+        let expanded_set = self.active_expanded();
+        let filtering = !self.filter_query.trim().is_empty();
+        let mut rows = Vec::new();
+        let mut pos = 0;
+        while pos < indices.len() {
+            let group_name = list[indices[pos]].group.clone();
+            let start = pos;
+            while pos < indices.len() && list[indices[pos]].group == group_name {
+                pos += 1;
+            }
+            let expanded = filtering || expanded_set.contains(&group_name);
+            rows.push(TreeRow::Group {
+                name: group_name,
+                count: pos - start,
+                expanded,
+            });
+            if expanded {
+                for &item_idx in &indices[start..pos] {
+                    rows.push(TreeRow::Item(item_idx));
+                }
+            }
         }
+        rows
     }
 
-    fn set_selected_idx(&mut self, idx: usize) {
-        match self.tab {
-            Tab::Tasks => self.task_idx = idx,
-            Tab::Commands => self.cmd_idx = idx,
+    pub fn selected_tree_row(&self) -> Option<TreeRow> {
+        self.visible_rows().get(self.active_row()).cloned()
+    }
+
+    pub fn selected_group(&self) -> Option<String> {
+        match self.selected_tree_row() {
+            Some(TreeRow::Group { name, .. }) => Some(name),
+            _ => None,
         }
     }
 
     pub fn selected_spec(&self) -> Option<&CommandSpec> {
-        let idx = self.selected_idx();
-        if !self.filtered_indices().contains(&idx) {
-            return None;
+        match self.selected_tree_row() {
+            Some(TreeRow::Item(idx)) => self.active_list().get(idx),
+            _ => None,
         }
-        self.active_list().get(idx)
+    }
+
+    fn selected_item_index(&self) -> Option<usize> {
+        match self.selected_tree_row() {
+            Some(TreeRow::Item(idx)) => Some(idx),
+            _ => None,
+        }
     }
 
     pub fn built_command(&self) -> Option<BuiltCommand> {
@@ -166,11 +262,38 @@ impl App {
             }
             return AppAction::Continue;
         }
+        if self.show_docs {
+            return self.handle_docs_overlay_key(key.code);
+        }
         match self.input_mode {
             InputMode::EditingText => self.handle_editing_key(key),
             InputMode::Filtering => self.handle_filtering_key(key),
             InputMode::Normal => self.handle_normal_key(key),
         }
+    }
+
+    fn handle_docs_overlay_key(&mut self, code: KeyCode) -> AppAction {
+        match code {
+            KeyCode::Esc | KeyCode::Char('d' | 'q') => {
+                self.show_docs = false;
+                self.doc_scroll = 0;
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.doc_scroll = self.doc_scroll.saturating_add(1);
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.doc_scroll = self.doc_scroll.saturating_sub(1);
+            }
+            KeyCode::PageDown | KeyCode::Char(' ') => {
+                self.doc_scroll = self.doc_scroll.saturating_add(6);
+            }
+            KeyCode::PageUp => {
+                self.doc_scroll = self.doc_scroll.saturating_sub(6);
+            }
+            KeyCode::Home | KeyCode::Char('g') => self.doc_scroll = 0,
+            _ => {}
+        }
+        AppAction::Continue
     }
 
     fn handle_editing_key(&mut self, key: KeyEvent) -> AppAction {
@@ -207,10 +330,11 @@ impl App {
     }
 
     fn handle_filtering_key(&mut self, key: KeyEvent) -> AppAction {
+        let prev = self.selected_item_index();
         if key.modifiers.contains(KeyModifiers::CONTROL) {
             if key.code == KeyCode::Char('u') {
                 self.filter_query.clear();
-                self.clamp_selection();
+                self.clamp_selection_from(prev, true);
             }
             return AppAction::Continue;
         }
@@ -219,16 +343,16 @@ impl App {
                 self.input_mode = InputMode::Normal;
                 if key.code == KeyCode::Esc {
                     self.filter_query.clear();
-                    self.clamp_selection();
+                    self.clamp_selection_from(prev, true);
                 }
             }
             KeyCode::Backspace => {
                 self.filter_query.pop();
-                self.clamp_selection();
+                self.clamp_selection_from(prev, true);
             }
             KeyCode::Char(c) => {
                 self.filter_query.push(c);
-                self.clamp_selection();
+                self.clamp_selection_from(prev, true);
             }
             _ => {}
         }
@@ -254,6 +378,10 @@ impl App {
                 self.switch_tab(next);
             }
             KeyCode::Char('r') => return self.trigger_run(),
+            KeyCode::Char('d') => {
+                self.show_docs = true;
+                self.doc_scroll = 0;
+            }
             KeyCode::Char('E') => {
                 if let Some(spec) = self.selected_spec() {
                     return AppAction::ShowExamples(spec.path.clone());
@@ -275,18 +403,69 @@ impl App {
         match code {
             KeyCode::Up | KeyCode::Char('k') => self.move_list(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_list(1),
+            KeyCode::Char(' ') => self.toggle_selected_group(),
             KeyCode::Esc if !self.filter_query.is_empty() => {
+                let prev = self.selected_item_index();
                 self.filter_query.clear();
-                self.clamp_selection();
+                self.clamp_selection_from(prev, true);
             }
-            KeyCode::Enter | KeyCode::Right | KeyCode::Char('l')
-                if self.selected_spec().is_some() =>
-            {
-                self.focus = Focus::Form;
-            }
+            KeyCode::Enter | KeyCode::Right | KeyCode::Char('l') => self.activate_list_right(),
+            KeyCode::Left | KeyCode::Char('h') => self.collapse_or_jump_parent(),
             _ => {}
         }
         AppAction::Continue
+    }
+
+    fn toggle_selected_group(&mut self) {
+        let Some(TreeRow::Group { name, .. }) = self.selected_tree_row() else {
+            return;
+        };
+        let set = self.active_expanded_mut();
+        if !set.remove(&name) {
+            set.insert(name);
+        }
+        self.doc_scroll = 0;
+        self.reset_form();
+    }
+
+    fn activate_list_right(&mut self) {
+        match self.selected_tree_row() {
+            Some(TreeRow::Item(_)) => self.focus = Focus::Form,
+            Some(TreeRow::Group { name, expanded, .. }) => {
+                if !expanded {
+                    self.active_expanded_mut().insert(name);
+                }
+                let next_row = self.active_row() + 1;
+                if matches!(self.visible_rows().get(next_row), Some(TreeRow::Item(_))) {
+                    self.set_active_row(next_row);
+                }
+                self.doc_scroll = 0;
+                self.reset_form();
+            }
+            None => {}
+        }
+    }
+
+    fn collapse_or_jump_parent(&mut self) {
+        match self.selected_tree_row() {
+            Some(TreeRow::Group { name, expanded, .. }) if expanded => {
+                self.active_expanded_mut().remove(&name);
+                self.doc_scroll = 0;
+            }
+            Some(TreeRow::Item(_)) => {
+                let rows = self.visible_rows();
+                let cur = self.active_row();
+                if let Some(parent) = rows[..cur]
+                    .iter()
+                    .rposition(|r| matches!(r, TreeRow::Group { .. }))
+                {
+                    self.set_active_row(parent);
+                    self.doc_scroll = 0;
+                    self.reset_form();
+                }
+            }
+            _ => {}
+        }
     }
 
     fn handle_form_key(&mut self, code: KeyCode) -> AppAction {
@@ -370,29 +549,49 @@ impl App {
         }
         self.tab = tab;
         self.focus = Focus::List;
+        self.doc_scroll = 0;
         self.clamp_selection();
         self.reset_form();
     }
 
     fn move_list(&mut self, delta: isize) {
-        let indices = self.filtered_indices();
-        if indices.is_empty() {
+        let rows = self.visible_rows();
+        if rows.is_empty() {
             return;
         }
-        let current = self.selected_idx();
-        let pos = indices.iter().position(|&i| i == current).unwrap_or(0) as isize;
-        let max = indices.len() as isize - 1;
-        let next = (pos + delta).clamp(0, max) as usize;
-        self.set_selected_idx(indices[next]);
+        let max = rows.len() as isize - 1;
+        let next = (self.active_row() as isize + delta).clamp(0, max) as usize;
+        self.set_active_row(next);
+        self.doc_scroll = 0;
         self.reset_form();
     }
 
     fn clamp_selection(&mut self) {
-        let indices = self.filtered_indices();
-        if let Some(&first) = indices.first()
-            && !indices.contains(&self.selected_idx())
-        {
-            self.set_selected_idx(first);
+        let prev = self.selected_item_index();
+        self.clamp_selection_from(prev, false);
+    }
+
+    fn clamp_selection_from(&mut self, prev: Option<usize>, prefer_item: bool) {
+        let rows = self.visible_rows();
+        if rows.is_empty() {
+            self.set_active_row(0);
+            self.doc_scroll = 0;
+            self.reset_form();
+            return;
+        }
+        let filtering = !self.filter_query.trim().is_empty();
+        let cur = self.active_row();
+        if filtering || prefer_item {
+            if !matches!(rows.get(cur), Some(TreeRow::Item(_)))
+                && let Some(first_item) = rows.iter().position(|r| matches!(r, TreeRow::Item(_)))
+            {
+                self.set_active_row(first_item);
+            }
+        } else if cur >= rows.len() {
+            self.set_active_row(rows.len() - 1);
+        }
+        if self.selected_item_index() != prev {
+            self.doc_scroll = 0;
             self.reset_form();
         }
     }
