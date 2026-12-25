@@ -69,7 +69,7 @@ fn test_all_tasks_build_valid_cli_invocations() {
     let ws = sample_workspace();
     let tasks = build_tasks(&ws);
     assert!(!tasks.is_empty());
-    assert_eq!(tasks[0].group, "Local Paper: Check");
+    assert_eq!(tasks[0].group, "Quick Actions");
 
     for spec in &tasks {
         let mut values = spec.default_values();
@@ -143,8 +143,17 @@ fn test_app_navigation_toggle_filter_and_run() {
     assert_eq!(app.tab, Tab::Tasks);
     assert_eq!(app.focus, Focus::List);
 
-    // Move to "Audit paper bibliography" (second task)
+    // Opens directly on "Audit paper bibliography" inside Quick Actions
+    assert_eq!(
+        app.selected_spec().unwrap().title,
+        "Audit paper bibliography"
+    );
     app.handle_key(key(KeyCode::Char('j')));
+    assert_eq!(
+        app.selected_spec().unwrap().title,
+        "Re-key paper .bib & \\cite tags"
+    );
+    app.handle_key(key(KeyCode::Char('k')));
     assert_eq!(
         app.selected_spec().unwrap().title,
         "Audit paper bibliography"
@@ -261,8 +270,7 @@ fn test_required_file_picker_never_cycles_to_empty() {
 #[test]
 fn test_mutually_exclusive_flags_auto_clear_and_clap_validates() {
     let mut app = App::new(sample_workspace());
-    // Select Audit paper bibliography
-    app.handle_key(key(KeyCode::Char('j')));
+    // Opens directly on "Audit paper bibliography" inside Quick Actions
     app.handle_key(key(KeyCode::Enter));
     // Toggle -i (field_idx 2 -> pos 1)
     app.handle_key(key(KeyCode::Char('j')));
@@ -367,10 +375,8 @@ fn test_launch_config_forwards_root_flags_to_preview_and_argv() {
             "--no-ai",
             "--cache",
             "off",
-            "latex",
-            "preflight",
-            "paper.tex",
-            "-b",
+            "clean",
+            "audit",
             "refs.bib",
         ]
     );
@@ -776,7 +782,12 @@ fn test_preflight_renders_auto_from_tex_hint_without_overriding_argv() {
         declared_bibs: vec!["shortcuts.bib".to_string(), "paper.bib".to_string()],
         ..Default::default()
     };
-    let app = App::new(ws);
+    let mut app = App::new(ws);
+    // Navigate from Quick Actions -> Local Paper: Check -> Preflight paper
+    app.handle_key(key(KeyCode::Left));
+    app.handle_key(key(KeyCode::Left));
+    app.handle_key(key(KeyCode::Down));
+    app.handle_key(key(KeyCode::Enter));
     assert_eq!(
         app.selected_spec().unwrap().title,
         "Preflight paper (all-in-one check)"
@@ -857,30 +868,32 @@ fn test_hierarchical_tree_fold_expand_and_filter() {
 
     let mut app = App::new(sample_workspace());
     let rows = app.visible_rows();
-    // 5 collapsed-by-default group headers + 5 open items under "Local Paper: Check"
-    assert_eq!(rows.len(), 10, "rows={rows:?}");
+    // 6 collapsed-by-default group headers + 2 open items under "Quick Actions"
+    assert_eq!(rows.len(), 8, "rows={rows:?}");
     assert_eq!(
         app.selected_spec().unwrap().title,
-        "Preflight paper (all-in-one check)"
+        "Audit paper bibliography"
     );
 
     // Left jumps to parent group header; Left again collapses it
     app.handle_key(key(KeyCode::Left));
-    assert_eq!(app.selected_group().as_deref(), Some("Local Paper: Check"));
+    assert_eq!(app.selected_group().as_deref(), Some("Quick Actions"));
     app.handle_key(key(KeyCode::Left));
-    assert_eq!(app.visible_rows().len(), 5);
+    assert_eq!(app.visible_rows().len(), 6);
 
     // Enter re-expands and lands on the first child
     app.handle_key(key(KeyCode::Enter));
-    assert_eq!(app.visible_rows().len(), 10);
+    assert_eq!(app.visible_rows().len(), 8);
     assert_eq!(
         app.selected_spec().unwrap().title,
-        "Preflight paper (all-in-one check)"
+        "Audit paper bibliography"
     );
 
-    // Collapse "Local Paper: Check", then move to collapsed "PDF Tools" group and toggle with Space
+    // Collapse "Quick Actions", then move to collapsed "PDF Tools" group and toggle with Space
     app.handle_key(key(KeyCode::Left));
     app.handle_key(key(KeyCode::Left));
+    app.handle_key(key(KeyCode::Down));
+    assert_eq!(app.selected_group().as_deref(), Some("Local Paper: Check"));
     app.handle_key(key(KeyCode::Down));
     assert_eq!(app.selected_group().as_deref(), Some("Local Paper: Clean"));
     app.handle_key(key(KeyCode::Down));
@@ -987,7 +1000,7 @@ fn test_docs_overlay_toggles_scrolls_and_lists_options() {
         .map(|(x, y)| buf[(x, y)].symbol())
         .collect();
     assert!(overlay.contains("Command Docs"), "overlay={overlay}");
-    assert!(overlay.contains("Citation check"), "overlay={overlay}");
+    assert!(overlay.contains("Audits every entry"), "overlay={overlay}");
     assert!(overlay.contains("Files:"), "overlay={overlay}");
     assert!(overlay.contains("Options:"), "overlay={overlay}");
 
@@ -1017,5 +1030,6 @@ fn test_docs_overlay_toggles_scrolls_and_lists_options() {
         .collect();
     assert!(group_overlay.contains("Category Docs"));
     assert!(group_overlay.contains("Included tasks:"));
-    assert!(group_overlay.contains("Preflight paper"));
+    assert!(group_overlay.contains("Audit paper bibliography"));
+    assert!(group_overlay.contains("Re-key paper"));
 }

@@ -10,6 +10,7 @@ const KEY_STYLES: &[&str] = &["", "specs", "bbt", "alpha", "author_year", "emacs
 /// Builds the ordered list of curated tasks pre-filled from `ws`.
 pub fn build_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
     let mut tasks = Vec::new();
+    tasks.extend(quick_action_tasks(ws));
     tasks.extend(local_paper_check_tasks(ws));
     tasks.extend(local_paper_transform_tasks(ws));
     tasks.extend(pdf_tasks(ws));
@@ -255,6 +256,61 @@ fn key_style_opt() -> FieldSpec {
     )
 }
 
+fn quick_action_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
+    vec![
+        task(
+            "Quick Actions",
+            "Audit paper bibliography",
+            &["clean", "audit"],
+            "Verify DOIs/arXiv IDs, hallucinations, and retractions (preview default).",
+            vec![
+                bib_pos(ws, "Path to .bib file to audit"),
+                in_place_opt("Write in place (-i)"),
+                out_opt("Write the triaged/audited bibliography to another file (clears -i)."),
+                field_bool(
+                    "reset",
+                    "Reset & re-audit (-r)",
+                    "Strip prior dider_audit stamps and re-audit all entries from scratch.",
+                    "-r",
+                    false,
+                ),
+                strip_junk_opt(),
+                no_backup_opt(),
+                json_opt(),
+            ],
+        ),
+        task(
+            "Quick Actions",
+            "Re-key paper .bib & \\cite tags",
+            &["latex", "rekey"],
+            "Atomically re-key the paper's .bib and rewrite \\cite in .tex files.",
+            vec![
+                tex_pos(ws),
+                latex_bib_opt(
+                    ws,
+                    "Explicit .bib override. Leave blank to auto-use declared bibliography files.",
+                ),
+                field_bool(
+                    "tex_only",
+                    "TeX only (--tex-only)",
+                    "Only rewrite \\cite keys in .tex files to match an already re-keyed .bib (clears --key-style).",
+                    "--tex-only",
+                    false,
+                ),
+                field_bool(
+                    "dry_run",
+                    "Dry run (-c)",
+                    "Preview old -> new key mappings without modifying any files.",
+                    "-c",
+                    false,
+                ),
+                key_style_opt(),
+                no_backup_opt(),
+            ],
+        ),
+    ]
+}
+
 fn local_paper_check_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
     vec![
         task(
@@ -278,27 +334,6 @@ fn local_paper_check_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
                     "--no-audit",
                     false,
                 ),
-            ],
-        ),
-        task(
-            "Local Paper: Check",
-            "Audit paper bibliography",
-            &["clean", "audit"],
-            "Verify DOIs/arXiv IDs, hallucinations, and retractions (preview default).",
-            vec![
-                bib_pos(ws, "Path to .bib file to audit"),
-                in_place_opt("Write in place (-i)"),
-                out_opt("Write the triaged/audited bibliography to another file (clears -i)."),
-                field_bool(
-                    "reset",
-                    "Reset & re-audit (-r)",
-                    "Strip prior dider_audit stamps and re-audit all entries from scratch.",
-                    "-r",
-                    false,
-                ),
-                strip_junk_opt(),
-                no_backup_opt(),
-                json_opt(),
             ],
         ),
         task(
@@ -408,35 +443,6 @@ fn local_paper_transform_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
                     "Re-key (--rekey)",
                     "Standardize citation keys according to key style (keeps former-key comments).",
                     "--rekey",
-                    false,
-                ),
-                key_style_opt(),
-                no_backup_opt(),
-            ],
-        ),
-        task(
-            "Local Paper: Clean",
-            "Re-key paper .bib & \\cite tags",
-            &["latex", "rekey"],
-            "Atomically re-key the paper's .bib and rewrite \\cite in .tex files.",
-            vec![
-                tex_pos(ws),
-                latex_bib_opt(
-                    ws,
-                    "Explicit .bib override. Leave blank to auto-use declared bibliography files.",
-                ),
-                field_bool(
-                    "tex_only",
-                    "TeX only (--tex-only)",
-                    "Only rewrite \\cite keys in .tex files to match an already re-keyed .bib (clears --key-style).",
-                    "--tex-only",
-                    false,
-                ),
-                field_bool(
-                    "dry_run",
-                    "Dry run (-c)",
-                    "Preview old -> new key mappings without modifying any files.",
-                    "-c",
                     false,
                 ),
                 key_style_opt(),

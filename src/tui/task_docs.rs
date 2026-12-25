@@ -241,19 +241,24 @@ const COMMAND_GUIDES: &[(&[&str], &str)] = &[
 
 const GROUP_GUIDES: &[(&str, &str)] = &[
     (
+        "Quick Actions",
+        "Everyday high-level commands for the paper in this directory.\n\n\
+         Use 'Audit paper bibliography' to verify DOIs/arXiv IDs, detect hallucinations and retractions, and produce a triaged .bib (reuses prior dider_audit stamps unless --reset / -r is set). \
+         Use 'Re-key paper .bib & \\cite tags' to standardize citation keys across both .bib and .tex files atomically (use -c first to preview).\n\n\
+         Press Enter, →, or Space to expand.",
+    ),
+    (
         "Local Paper: Check",
-        "Read-only checks and verification for the paper in this directory.\n\n\
+        "Read-only checks and extraction for the paper in this directory.\n\n\
          Start with 'Preflight paper' for one combined PASS/FAIL report (citations, lint, and registry/retraction audit). \
-         Use 'Audit paper bibliography' to produce a triaged .bib with %% dider-audit banners, \
-         'Check LaTeX \\cite keys' for fast offline verification, 'Extract minimal paper .bib' to build a self-contained submission .bib, \
+         Use 'Check LaTeX \\cite keys' for fast offline verification, 'Extract minimal paper .bib' to build a self-contained submission .bib, \
          and 'Lint paper .bib' for strict structural checks.\n\n\
          Press Enter, →, or Space to expand.",
     ),
     (
         "Local Paper: Clean",
-        "Transformations that repair, enrich, format, and standardize the paper's bibliography.\n\n\
-         Most commands preview on stdout by default; pass -i to rewrite in place (with an atomic .bak backup reversible via Undo) or -o to write elsewhere. \
-         'Re-key paper .bib & \\cite tags' updates both .bib and .tex files atomically (use -c first to preview).\n\n\
+        "Transformations that repair, enrich, format, and find companion versions for the paper's bibliography.\n\n\
+         Most commands preview on stdout by default; pass -i to rewrite in place (with an atomic .bak backup reversible via Undo) or -o to write elsewhere.\n\n\
          Press Enter, →, or Space to expand.",
     ),
     (
