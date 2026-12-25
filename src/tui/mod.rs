@@ -14,7 +14,7 @@ use crossterm::execute;
 use crossterm::terminal::{
     EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
 };
-use model::format_shell_preview;
+use model::{TuiLaunchConfig, format_shell_preview};
 use ratatui::Terminal;
 use ratatui::backend::CrosstermBackend;
 use std::io::{self, IsTerminal, Write};
@@ -39,14 +39,14 @@ impl Drop for TerminalGuard {
 }
 
 /// Runs the interactive TUI loop, suspending cleanly to execute chosen commands.
-pub fn run() -> anyhow::Result<()> {
+pub fn run(launch_config: TuiLaunchConfig) -> anyhow::Result<()> {
     anyhow::ensure!(
         io::stdin().is_terminal() && io::stdout().is_terminal(),
         "'dider tui' requires an interactive terminal (TTY)."
     );
 
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    let mut app = App::new(LocalWorkspace::scan(&cwd));
+    let mut app = App::with_launch_config(LocalWorkspace::scan(&cwd), launch_config);
 
     loop {
         match run_ui_session(&mut app)? {

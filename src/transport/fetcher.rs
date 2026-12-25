@@ -164,7 +164,8 @@ impl Fetcher {
         client: &Client,
         id: &str,
     ) -> anyhow::Result<Option<BibEntry>> {
-        let url = format!("https://export.arxiv.org/api/query?id_list={}", id);
+        let encoded = crate::resolvers::url_encode(id.trim());
+        let url = format!("https://export.arxiv.org/api/query?id_list={encoded}");
         let policy = crate::transport::current_policy();
         let Some(bytes) = crate::transport::cached_get(client, &url, "arxiv").await? else {
             if !policy.can_request_online() {
@@ -182,7 +183,8 @@ impl Fetcher {
 /// in SICI-style DOIs (`<`, `>`, `#`) are percent-encoded by the URL builder.
 pub(crate) fn doi_url(clean_doi: &str) -> anyhow::Result<String> {
     anyhow::ensure!(
-        crate::matcher::DOI_OK.is_match(clean_doi),
+        crate::matcher::DOI_OK.is_match(clean_doi)
+            && !clean_doi.split('/').any(|s| s == "." || s == ".."),
         "refusing malformed DOI: {clean_doi:?}"
     );
     let mut u = reqwest::Url::parse("https://doi.org/").context("invalid base URL")?;

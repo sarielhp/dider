@@ -332,6 +332,9 @@ pub fn verdicts_from_response(
 /// Asks Wiktionary about `words`. Returns the verdicts found and the words
 /// that could not be checked (network or server trouble stops the lookups).
 pub async fn wiktionary_verdicts(words: &[String]) -> (HashMap<String, Verdict>, Vec<String>) {
+    if !crate::transport::current_policy().can_request_online() {
+        return (HashMap::new(), words.to_vec());
+    }
     let client = crate::transport::Transport::build_client(Duration::from_secs(10));
     let mut found = HashMap::new();
     for (n, chunk) in words.chunks(WORDS_PER_REQUEST).enumerate() {
@@ -669,5 +672,15 @@ mod tests {
         let bare = serde_json::json!({"query": {"normalized": []}});
         assert!(verdicts_from_response(&bare, &words).is_empty());
         assert!(verdicts_from_response(&serde_json::json!({}), &words).is_empty());
+    }
+
+    #[tokio::test]
+    async fn wiktionary_verdicts_skips_network_when_offline() {
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+        let _policy = crate::transport::TestGlobalPolicyGuard::set_offline(true);
+        let words = vec!["Dijkstra".to_string(), "Voronoi".to_string()];
+        let (found, unchecked) = wiktionary_verdicts(&words).await;
+        assert!(found.is_empty());
+        assert_eq!(unchecked, words);
     }
 }

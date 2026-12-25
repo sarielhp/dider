@@ -61,24 +61,32 @@ pub fn normalize_parenthesized_entries(content: &str) -> (String, usize) {
     let mut count = 0;
 
     while i < len {
+        if chars[i] == '%' {
+            while i < len && chars[i] != '\n' {
+                out.push(chars[i]);
+                i += 1;
+            }
+            continue;
+        }
         if chars[i] == '@' {
             let mut j = i + 1;
             while j < len && chars[j].is_ascii_alphabetic() {
                 j += 1;
             }
-            let ident: String = chars[(i + 1)..j].iter().collect();
-
             let mut k = j;
             while k < len && chars[k].is_ascii_whitespace() {
                 k += 1;
             }
-
-            if !ident.is_empty() && k < len && chars[k] == '(' {
+            if j > i + 1 && k < len && chars[k] == '(' {
                 count += 1;
                 out.extend(&chars[i..k]);
                 out.push('{');
-                i = k + 1;
-                i = scan_entry_body(&chars, i, len, &mut out);
+                i = scan_entry_body(&chars, k + 1, len, &mut out);
+                continue;
+            }
+            if j > i + 1 && k < len && chars[k] == '{' {
+                out.extend(&chars[i..=k]);
+                i = scan_braced_body(&chars, k + 1, len, &mut out);
                 continue;
             }
         }
@@ -87,6 +95,29 @@ pub fn normalize_parenthesized_entries(content: &str) -> (String, usize) {
     }
 
     (out, count)
+}
+
+/// Copies a braced `@type{...}` body verbatim so `@word(...)` inside field
+/// values or `@comment{...}` is never mistaken for a legacy entry.
+fn scan_braced_body(chars: &[char], mut i: usize, len: usize, out: &mut String) -> usize {
+    let mut brace_depth = 1usize;
+    let mut escaped = false;
+    while i < len && brace_depth > 0 {
+        let c = chars[i];
+        out.push(c);
+        i += 1;
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match c {
+            '\\' => escaped = true,
+            '{' => brace_depth += 1,
+            '}' => brace_depth -= 1,
+            _ => {}
+        }
+    }
+    i
 }
 
 /// Copies one `@type(...)` body, replacing the closing parenthesis with `}`.
@@ -177,5 +208,14 @@ mod tests {
         assert_eq!(db.len(), 1);
         assert!(diagnose_bib_syntax("@comment(only)\n", None).is_some());
         assert!(diagnose_bib_syntax(&fixed, None).is_none());
+    }
+
+    #[test]
+    fn test_normalize_parenthesized_ignores_comments_and_field_values() {
+        let bib = "% Example: @article(commented, title={No})\n\
+                   @article{real,\n  title = {Test @macro(arg) Inside Value},\n  year = 2020\n}\n";
+        let (fixed, count) = normalize_parenthesized_entries(bib);
+        assert_eq!(count, 0);
+        assert_eq!(fixed, bib);
     }
 }

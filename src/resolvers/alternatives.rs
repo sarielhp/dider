@@ -104,9 +104,10 @@ pub(crate) fn is_other_version(entry: &BibEntry, cand: &Candidate) -> bool {
 }
 
 fn authors_disagree(entry: &BibEntry, cand: &Candidate) -> bool {
+    let joined = (!cand.authors.is_empty()).then(|| cand.authors.join(" and "));
     crate::resolvers::consensus::check_author_mismatch(
         entry.fields.get("author").map(String::as_str),
-        cand.authors.first().map(String::as_str),
+        joined.as_deref(),
     )
 }
 

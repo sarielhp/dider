@@ -107,10 +107,11 @@ pub(crate) fn fallback_tail_section(text: &str) -> String {
 }
 
 pub async fn extract_full_digital_text(pdf_path: &Path) -> Option<String> {
-    let pdf = pdf_path.to_path_buf();
+    let pdf = crate::pdf_extractor::cli_path_arg(pdf_path);
     tokio::task::spawn_blocking(move || {
         let output = std::process::Command::new("pdftotext")
-            .args([&pdf.to_string_lossy(), "-"])
+            .arg(&pdf)
+            .arg("-")
             .output()
             .ok()?;
 
@@ -125,10 +126,12 @@ pub async fn extract_full_digital_text(pdf_path: &Path) -> Option<String> {
 }
 
 pub async fn extract_full_digital_text_layout(pdf_path: &Path) -> Option<String> {
-    let pdf = pdf_path.to_path_buf();
+    let pdf = crate::pdf_extractor::cli_path_arg(pdf_path);
     tokio::task::spawn_blocking(move || {
         let output = std::process::Command::new("pdftotext")
-            .args(["-layout", &pdf.to_string_lossy(), "-"])
+            .arg("-layout")
+            .arg(&pdf)
+            .arg("-")
             .output()
             .ok()?;
 

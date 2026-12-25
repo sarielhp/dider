@@ -308,3 +308,19 @@ fn test_tool_spawn_error_names_missing_tool_and_package() {
     let msg = tool_spawn_error("pdftoppm", "poppler-utils", &denied).to_string();
     assert!(msg.starts_with("failed to run 'pdftoppm'"), "{msg}");
 }
+
+#[test]
+fn test_extract_arxiv_id_subcategory_and_version() {
+    assert_eq!(
+        extract_arxiv_id("see arXiv:math.GT/0309136v2 for details"),
+        Some("math.GT/0309136v2".to_string())
+    );
+    assert_eq!(
+        extract_arxiv_id("https://arxiv.org/pdf/cs.DS/0102003v1"),
+        Some("cs.DS/0102003v1".to_string())
+    );
+    assert_eq!(
+        extract_arxiv_id("arXiv:hep-th/9901001"),
+        Some("hep-th/9901001".to_string())
+    );
+}

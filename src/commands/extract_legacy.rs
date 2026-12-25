@@ -47,7 +47,9 @@ pub(crate) async fn run_legacy(
             anyhow::anyhow!("Output path is not valid UTF-8: {}", out_path.display())
         })?;
         run_extract(file, &[], Some(out_str), embedded_opts).await?;
-        println!("Verify the converted entries against registries with: dider audit {out_str}");
+        println!(
+            "Verify the converted entries against registries with: dider clean audit {out_str}"
+        );
         return Ok(());
     }
 

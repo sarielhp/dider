@@ -45,12 +45,8 @@ fn replace_in_cite_group(keys_str: &str, fixes: &HashMap<String, String>) -> Str
                     );
                     return raw.to_string();
                 }
-                let leading: String = raw.chars().take_while(|c| c.is_whitespace()).collect();
-                let trailing: String = raw
-                    .chars()
-                    .rev()
-                    .take_while(|c| c.is_whitespace())
-                    .collect();
+                let leading = &raw[..raw.len() - raw.trim_start().len()];
+                let trailing = &raw[raw.trim_end().len()..];
                 format!("{leading}{new_key}{trailing}")
             } else {
                 raw.to_string()
@@ -90,7 +86,7 @@ fn load_fixes_from_bib(path: &Path) -> anyhow::Result<HashMap<String, String>> {
         .collect();
     anyhow::ensure!(
         ambiguous.is_empty(),
-        "former-key mappings are not idempotent (rename chain): {}. Re-run 'dider bibfile format keys' to regenerate clean former-key comments.",
+        "former-key mappings are not idempotent (rename chain): {}. Re-run 'dider clean format --rekey' to regenerate clean former-key comments.",
         ambiguous.join(", ")
     );
     Ok(fixes)

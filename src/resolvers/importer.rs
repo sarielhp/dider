@@ -11,11 +11,14 @@ use std::sync::LazyLock;
 static DOI_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^10\.\d{4,9}/[-._;()/:\w]+$").unwrap());
 static ARXIV_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)arxiv\.org/(?:abs|pdf)/([0-9]{4}\.[0-9]{4,5}|[a-z-]+/[0-9]{7})(?:v[0-9]+)?")
+    Regex::new(r"(?i)arxiv\.org/(?:abs|pdf)/([0-9]{4}\.[0-9]{4,5}|[a-z-]+(?:\.[a-z]{2})?/[0-9]{7})(?:v[0-9]+)?")
         .unwrap()
 });
 static ARXIV2_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)^(?:arXiv:\s*)?([0-9]{4}\.[0-9]{4,5}|[a-z-]+/[0-9]{7})(?:v[0-9]+)?$").unwrap()
+    Regex::new(
+        r"(?i)^(?:arXiv:\s*)?([0-9]{4}\.[0-9]{4,5}|[a-z-]+(?:\.[a-z]{2})?/[0-9]{7})(?:v[0-9]+)?$",
+    )
+    .unwrap()
 });
 static DBLP_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(journals|conf)/[a-zA-Z0-9_]+/[a-zA-Z0-9_]+$").unwrap());
@@ -362,6 +365,24 @@ mod tests {
                 DOI_RE.is_match(&cleaned) || crate::matcher::DOI_OK.is_match(&cleaned),
                 "Failed to recognize DOI: {case} -> {cleaned}"
             );
+        }
+    }
+
+    #[test]
+    fn test_importer_arxiv_subcategory_recognition() {
+        for url in [
+            "https://arxiv.org/abs/math.GT/0309136",
+            "https://arxiv.org/pdf/cs.DS/0102003v2",
+        ] {
+            assert!(ARXIV_RE.is_match(url), "ARXIV_RE missed {url}");
+        }
+        for id in [
+            "arXiv:math.GT/0309136",
+            "cs.DS/0102003v2",
+            "2001.01234v1",
+            "hep-th/9901001",
+        ] {
+            assert!(ARXIV2_RE.is_match(id), "ARXIV2_RE missed {id}");
         }
     }
 }

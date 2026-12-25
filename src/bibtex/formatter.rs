@@ -143,7 +143,8 @@ pub(crate) fn format_preambles(preambles: &[String], parts: &mut Vec<String>) {
         if p.is_empty() {
             continue;
         }
-        let body = if is_fully_braced(p) || (p.starts_with('"') && p.ends_with('"')) {
+        let body = if is_fully_braced(p) || (p.len() >= 2 && p.starts_with('"') && p.ends_with('"'))
+        {
             p.to_string()
         } else if has_top_level_quote(p) {
             format!("{{{}}}", p)
@@ -288,7 +289,10 @@ fn colorize_field_line(line: &str) -> String {
                 "\x1b[1;33m{{\x1b[0m\x1b[37m{}\x1b[0m\x1b[1;33m}}\x1b[0m",
                 inner
             )
-        } else if val_colored.starts_with('"') && val_colored.ends_with('"') {
+        } else if val_colored.len() >= 2
+            && val_colored.starts_with('"')
+            && val_colored.ends_with('"')
+        {
             format!("\x1b[32m{}\x1b[0m", val_colored)
         } else {
             format!("\x1b[1;34m{}\x1b[0m", val_colored)

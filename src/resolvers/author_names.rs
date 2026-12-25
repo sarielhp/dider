@@ -145,13 +145,13 @@ fn hyphen_before(name: &str, index: usize) -> bool {
 }
 
 fn split_names(value: &str) -> Vec<String> {
-    let mut depth = 0;
+    let mut depth: usize = 0;
     let mut start = 0;
     let mut names = Vec::new();
     for (index, character) in value.char_indices() {
         match character {
             '{' => depth += 1,
-            '}' => depth -= 1,
+            '}' => depth = depth.saturating_sub(1),
             _ => {}
         }
         let tail = &value[index..];

@@ -32,7 +32,8 @@ impl ArxivResolver {
     }
 
     pub async fn resolve_by_id(client: &Client, id: &str) -> Option<Candidate> {
-        let url = format!("https://export.arxiv.org/api/query?id_list={}", id);
+        let encoded = crate::resolvers::url_encode(id.trim());
+        let url = format!("https://export.arxiv.org/api/query?id_list={encoded}");
         let Ok(Some(bytes)) = crate::transport::cached_get(client, &url, "arxiv").await else {
             return None;
         };

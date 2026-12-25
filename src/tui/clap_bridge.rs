@@ -151,7 +151,14 @@ fn infer_file_filter(arg: &Arg, path: &[String]) -> Option<FileFilter> {
     if id == "pdf_file" || id == "pdf" {
         return Some(FileFilter::Pdf);
     }
-    if id == "bib_file" || id == "bib" || id == "source" && matches!(pillar, "bib" | "latex") {
+    if id == "bib_file"
+        || id == "bib"
+        || id == "source"
+            && matches!(
+                (pillar, sub),
+                ("bib", "merge") | ("latex", "extract") | ("pdf", "refs")
+            )
+    {
         return Some(FileFilter::Bib);
     }
     if id == "file" {

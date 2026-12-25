@@ -9,6 +9,8 @@ use std::sync::LazyLock;
 static BIB_DECL_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\\(?:bibliography|addbibresource)(?:\[[^\]]*\])?\{([^}]+)\}").unwrap()
 });
+static INPUT_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\\(?:input|include)\{([^}]+)\}").unwrap());
 
 /// Snapshot of bibliography-related files discovered in the working directory.
 #[derive(Debug, Clone, Default)]
@@ -19,6 +21,7 @@ pub struct LocalWorkspace {
     pub pdf_files: Vec<String>,
     pub bak_targets: Vec<String>,
     pub main_bib: Option<String>,
+    pub primary_tex_has_declared_bib: bool,
 }
 
 impl LocalWorkspace {
@@ -56,8 +59,9 @@ impl LocalWorkspace {
         sort_tex_files(dir, &mut tex_files);
         let declared_bibs = tex_files
             .first()
-            .map(|t| parse_declared_bibs(&dir.join(t)))
+            .map(|t| parse_declared_bibs_with_inputs(dir, t))
             .unwrap_or_default();
+        let primary_tex_has_declared_bib = !declared_bibs.is_empty();
         sort_bib_files(&mut bib_files, &declared_bibs);
         pdf_files.sort();
         bak_targets.sort();
@@ -72,6 +76,7 @@ impl LocalWorkspace {
             pdf_files,
             bak_targets,
             main_bib,
+            primary_tex_has_declared_bib,
         }
     }
 
@@ -164,6 +169,35 @@ fn sort_tex_files(dir: &Path, tex_files: &mut [String]) {
         let is_root = has_documentclass(&dir.join(name));
         (!is_root, name.clone())
     });
+}
+
+fn parse_declared_bibs_with_inputs(dir: &Path, tex_name: &str) -> Vec<String> {
+    let root_path = dir.join(tex_name);
+    let mut bibs = parse_declared_bibs(&root_path);
+    let Ok(content) = std::fs::read_to_string(&root_path) else {
+        return bibs;
+    };
+    for line in content.lines() {
+        let trimmed = line.trim_start();
+        if trimmed.starts_with('%') {
+            continue;
+        }
+        for caps in INPUT_RE.captures_iter(trimmed) {
+            let raw = caps[1].trim();
+            if raw.is_empty() {
+                continue;
+            }
+            let target = if raw.to_ascii_lowercase().ends_with(".tex") {
+                dir.join(raw)
+            } else {
+                dir.join(format!("{raw}.tex"))
+            };
+            if target != root_path && target.is_file() {
+                bibs.extend(parse_declared_bibs(&target));
+            }
+        }
+    }
+    bibs
 }
 
 fn parse_declared_bibs(tex_path: &Path) -> Vec<String> {

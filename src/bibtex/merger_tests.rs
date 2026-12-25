@@ -732,3 +732,70 @@ fn test_title_match_across_types_and_years_design_question() {
         "conference and journal versions kept apart: {merged:?}"
     );
 }
+
+#[test]
+fn test_fuzzy_title_match_rejects_conflicting_author_or_year() {
+    let mut target = BibDatabase::new();
+    target.insert(entry_with_key(
+        "ver",
+        "article",
+        &[
+            ("title", "Verified Paper"),
+            ("author", "Alice Adams"),
+            ("year", "2020"),
+        ],
+    ));
+    target.insert(entry_with_key(
+        "rg1",
+        "article",
+        &[
+            ("title", "On Random Graphs I"),
+            ("author", "Paul Erdos"),
+            ("year", "1959"),
+        ],
+    ));
+
+    let unv = entry_with_key(
+        "unv",
+        "article",
+        &[
+            ("title", "Unverified Paper"),
+            ("author", "Carol Clark"),
+            ("year", "2022"),
+        ],
+    );
+    assert!(Merger::find_duplicate(&unv, &target).is_none());
+
+    let rg2 = entry_with_key(
+        "rg2",
+        "article",
+        &[
+            ("title", "On Random Graphs II"),
+            ("author", "Paul Erdos"),
+            ("year", "1960"),
+        ],
+    );
+    assert!(Merger::find_duplicate(&rg2, &target).is_none());
+
+    // Matching author and year with a minor typo still matches.
+    let typo_same = entry_with_key(
+        "rg1_typo",
+        "article",
+        &[
+            ("title", "On Randm Graphs I"),
+            ("author", "P. Erdos"),
+            ("year", "1959"),
+        ],
+    );
+    assert_eq!(
+        Merger::find_duplicate(&typo_same, &target).map(|e| e.key.as_str()),
+        Some("rg1")
+    );
+
+    // Missing author and year still allows fuzzy title match.
+    let typo_bare = entry_with_key("bare", "article", &[("title", "On Randm Graphs I")]);
+    assert_eq!(
+        Merger::find_duplicate(&typo_bare, &target).map(|e| e.key.as_str()),
+        Some("rg1")
+    );
+}

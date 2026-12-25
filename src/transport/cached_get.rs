@@ -110,7 +110,7 @@ async fn wait_before_retry(backoff: &mut Duration, min_delay: Duration) {
     let jitter_ms = (system_now_secs() % 100) + 50;
     let wait = (*backoff).max(min_delay) + Duration::from_millis(jitter_ms);
     tokio::time::sleep(wait).await;
-    *backoff = wait * 2;
+    *backoff = (*backoff * 2).min(MAX_RETRY_AFTER);
 }
 
 /// Parses a delta-seconds `Retry-After`; HTTP-date forms fall back to backoff.

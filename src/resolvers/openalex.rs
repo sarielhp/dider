@@ -25,10 +25,7 @@ impl OpenAlexResolver {
     /// Resolves metadata for a work given its DOI.
     pub async fn resolve_by_doi(client: &Client, doi: &str) -> Option<Candidate> {
         let clean = crate::matcher::Matcher::clean_doi(doi);
-        if clean.is_empty() {
-            return None;
-        }
-        let url = format!("https://api.openalex.org/works/doi:{}", clean);
+        let url = Self::openalex_doi_url(&clean)?;
         let bytes = crate::transport::cached_get(client, &url, "openalex")
             .await
             .ok()??;
@@ -69,10 +66,7 @@ impl OpenAlexResolver {
     /// Resolves an open-access PDF URL for a given DOI if available.
     pub async fn resolve_oa_pdf(client: &Client, doi: &str) -> Option<String> {
         let clean = crate::matcher::Matcher::clean_doi(doi);
-        if clean.is_empty() {
-            return None;
-        }
-        let url = format!("https://api.openalex.org/works/doi:{}", clean);
+        let url = Self::openalex_doi_url(&clean)?;
         let bytes = crate::transport::cached_get(client, &url, "openalex")
             .await
             .ok()??;
@@ -86,6 +80,25 @@ impl OpenAlexResolver {
         } else {
             None
         }
+    }
+
+    /// Builds the OpenAlex DOI lookup URL, percent-encoding each path segment
+    /// while preserving `/` between the DOI prefix and suffix.
+    fn openalex_doi_url(clean_doi: &str) -> Option<String> {
+        if !crate::matcher::DOI_OK.is_match(clean_doi)
+            || clean_doi.split('/').any(|s| s == "." || s == "..")
+        {
+            return None;
+        }
+        let mut segments = clean_doi.split('/');
+        let first = segments.next()?;
+        let mut u = reqwest::Url::parse("https://api.openalex.org/works/").ok()?;
+        u.path_segments_mut()
+            .ok()?
+            .pop_if_empty()
+            .push(&format!("doi:{first}"))
+            .extend(segments);
+        Some(u.to_string())
     }
 
     /// Parses raw OpenAlex JSON into a list of candidates.
@@ -270,7 +283,9 @@ impl OpenAlexResolver {
             return Some(y.to_string());
         }
         if let Some(d) = work.get("publication_date").and_then(|d| d.as_str())
-            && d.len() >= 4
+            && d.as_bytes()
+                .get(..4)
+                .is_some_and(|b| b.iter().all(u8::is_ascii_digit))
         {
             return Some(d[..4].to_string());
         }
@@ -460,5 +475,44 @@ mod tests {
         let json_empty = r"{}";
         let val: Value = serde_json::from_str(json_empty).unwrap();
         assert_eq!(OpenAlexResolver::extract_oa_pdf(&val), None);
+    }
+
+    #[test]
+    fn test_extract_year_non_ascii_publication_date_does_not_panic() {
+        let val: Value = serde_json::from_str(r#"{"publication_date": "aéé"}"#).unwrap();
+        assert_eq!(OpenAlexResolver::extract_year(&val), None);
+        let valid: Value = serde_json::from_str(r#"{"publication_date": "2023-05-01"}"#).unwrap();
+        assert_eq!(
+            OpenAlexResolver::extract_year(&valid).as_deref(),
+            Some("2023")
+        );
+    }
+
+    #[test]
+    fn test_openalex_doi_url_preserves_slash_and_encodes_segments() {
+        assert_eq!(
+            OpenAlexResolver::openalex_doi_url("10.1145/123.456").as_deref(),
+            Some("https://api.openalex.org/works/doi:10.1145/123.456")
+        );
+        let sici = OpenAlexResolver::openalex_doi_url(
+            "10.1002/(SICI)1097-0266(1999)10:1<50::AID-SMJ1>3.0.CO;2-A",
+        )
+        .unwrap();
+        assert!(
+            sici.starts_with("https://api.openalex.org/works/doi:10.1002/"),
+            "{sici}"
+        );
+        assert!(sici.contains("%3C50::AID-SMJ1%3E"), "{sici}");
+        assert!(
+            OpenAlexResolver::openalex_doi_url("10.1000/a#b")
+                .unwrap()
+                .contains("%23")
+        );
+        assert_eq!(OpenAlexResolver::openalex_doi_url("not-a-doi"), None);
+        assert_eq!(
+            OpenAlexResolver::openalex_doi_url("10.1000/../../etc"),
+            None
+        );
+        assert_eq!(OpenAlexResolver::openalex_doi_url(""), None);
     }
 }

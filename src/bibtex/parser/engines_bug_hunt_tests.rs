@@ -67,3 +67,74 @@ fn test_biblatex_adapter_survives_deep_crossref_chain() {
     assert_eq!(keys[0], "c0");
     assert_eq!(keys[299], "c299");
 }
+
+#[test]
+fn test_biblatex_adapter_accepts_braced_quotes_inside_quoted_value() {
+    let content =
+        "@article{q1, author={A}, title=\"Quoted {\"Title\"} Value\", journal={J}, year={2020}}\n";
+    let b = BiblatexAdapter::parse(content).unwrap();
+    let n = NomAdapter::parse(content).unwrap();
+    assert_eq!(
+        b.get("q1").unwrap().fields.get("title").map(String::as_str),
+        Some("Quoted {\"Title\"} Value")
+    );
+    assert_eq!(
+        b.get("q1").unwrap().fields.get("title"),
+        n.get("q1").unwrap().fields.get("title")
+    );
+}
+
+#[test]
+fn test_parsers_reject_unclosed_delimiters_without_panicking() {
+    let cases = [
+        "@comment{",
+        "@comment{é",
+        "@preamble{",
+        "@preamble{é",
+        "@string{",
+        "@article{k, title={",
+        "@article{k, title={é",
+        "@article{k, title=\"é",
+        "@comment{a} @comment{",
+        "@comment{a{b}",
+    ];
+    for case in cases {
+        assert!(
+            BiblatexAdapter::parse(case).is_err(),
+            "biblatex should reject {case:?}"
+        );
+        assert!(
+            NomAdapter::parse(case).is_err(),
+            "nom should reject {case:?}"
+        );
+    }
+}
+
+#[test]
+fn test_biblatex_adapter_accepts_dollar_inside_url_and_text() {
+    let input = r#"@misc{u1,
+  author = {Doe, Jane},
+  title = {URL Dollar Test},
+  howpublished = {\url{https://example.org/a$b~c}},
+  url = {https://example.org/p$q},
+  note = {Cost $5},
+  year = {2020}
+}"#;
+    let b = BiblatexAdapter::parse(input).expect("biblatex should accept $ inside values");
+    let n = NomAdapter::parse(input).expect("nom should accept $ inside values");
+    for field in ["howpublished", "url", "note"] {
+        assert_eq!(
+            b.get("u1").unwrap().fields.get(field),
+            n.get("u1").unwrap().fields.get(field),
+            "{field} must be preserved verbatim"
+        );
+    }
+    assert_eq!(
+        b.get("u1")
+            .unwrap()
+            .fields
+            .get("howpublished")
+            .map(String::as_str),
+        Some(r"\url{https://example.org/a$b~c}")
+    );
+}

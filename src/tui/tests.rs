@@ -24,6 +24,7 @@ fn sample_workspace() -> LocalWorkspace {
         pdf_files: vec!["draft.pdf".to_string()],
         bak_targets: vec!["refs.bib".to_string()],
         main_bib: Some("/tmp/main.bib".to_string()),
+        primary_tex_has_declared_bib: false,
     }
 }
 
@@ -233,5 +234,483 @@ fn test_app_missing_required_field_blocks_run_and_focuses_it() {
     assert_eq!(
         sample_workspace().files_for_filter(FileFilter::BakTarget),
         vec!["refs.bib"]
+    );
+}
+
+#[test]
+fn test_required_file_picker_never_cycles_to_empty() {
+    let mut app = App::new(sample_workspace());
+    app.handle_key(key(KeyCode::Char('/')));
+    for c in "lint paper .bib".chars() {
+        app.handle_key(key(KeyCode::Char(c)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    app.handle_key(key(KeyCode::Enter)); // enter form
+    app.handle_key(key(KeyCode::Char('j'))); // Bibliography (required)
+    assert_eq!(app.form_values[0], FieldValue::Text("refs.bib".to_string()));
+    app.handle_key(key(KeyCode::Char(' ')));
+    assert_eq!(
+        app.form_values[0],
+        FieldValue::Text("paper_refs.bib".to_string())
+    );
+    app.handle_key(key(KeyCode::Char(' ')));
+    assert_eq!(app.form_values[0], FieldValue::Text("refs.bib".to_string()));
+}
+
+#[test]
+fn test_mutually_exclusive_flags_auto_clear_and_clap_validates() {
+    let mut app = App::new(sample_workspace());
+    // Select Audit paper bibliography
+    app.handle_key(key(KeyCode::Char('j')));
+    app.handle_key(key(KeyCode::Enter));
+    // Toggle -i (field_idx 2 -> pos 1)
+    app.handle_key(key(KeyCode::Char('j')));
+    app.handle_key(key(KeyCode::Char('j')));
+    app.handle_key(key(KeyCode::Char(' ')));
+    assert_eq!(app.form_values[1], FieldValue::Bool(true));
+    // Enter -o (field_idx 3 -> pos 2) and type out.bib; -i must auto-clear
+    app.handle_key(key(KeyCode::Char('j')));
+    app.handle_key(key(KeyCode::Enter));
+    for c in "out.bib".chars() {
+        app.handle_key(key(KeyCode::Char(c)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.form_values[1], FieldValue::Bool(false));
+    assert_eq!(app.form_values[2], FieldValue::Text("out.bib".to_string()));
+
+    // Invalid numeric arg in Tab 2 clean enrich is blocked by clap validation
+    app.handle_key(key(KeyCode::Esc));
+    app.handle_key(key(KeyCode::Tab));
+    app.handle_key(key(KeyCode::Char('/')));
+    for c in "clean enrich".chars() {
+        app.handle_key(key(KeyCode::Char(c)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    app.handle_key(key(KeyCode::Enter));
+    for _ in 0..5 {
+        app.handle_key(key(KeyCode::Char('j')));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    for c in "abc".chars() {
+        app.handle_key(key(KeyCode::Char(c)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert_eq!(app.handle_key(key(KeyCode::Char('r'))), AppAction::Continue);
+    assert!(app.status_message.is_some());
+}
+
+#[test]
+fn test_dash_prefixed_positional_inserts_double_dash() {
+    let ws = LocalWorkspace {
+        cwd_label: "d".to_string(),
+        bib_files: vec!["-weird.bib".to_string()],
+        ..Default::default()
+    };
+    let tasks = build_tasks(&ws);
+    let audit = tasks
+        .iter()
+        .find(|t| t.title == "Audit paper bibliography")
+        .unwrap();
+    let mut vals = audit.default_values();
+    vals[1] = FieldValue::Bool(true); // -i
+    let built = build_command(audit, &vals);
+    assert_eq!(built.argv, vec!["clean", "audit", "-i", "--", "-weird.bib"]);
+    let mut full = vec!["dider".to_string()];
+    full.extend(built.argv);
+    assert!(Cli::try_parse_from(&full).is_ok());
+}
+
+#[test]
+fn test_header_keeps_workspace_badge_when_filtered_and_esc_clears_filter() {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    let mut app = App::new(sample_workspace());
+    app.handle_key(key(KeyCode::Char('/')));
+    for c in "format".chars() {
+        app.handle_key(key(KeyCode::Char(c)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+
+    let backend = TestBackend::new(110, 24);
+    let mut term = Terminal::new(backend).unwrap();
+    term.draw(|f| super::ui::draw(f, &app)).unwrap();
+    let buf = term.backend().buffer();
+    let header: String = (0..110).map(|x| buf[(x, 1)].symbol()).collect();
+    assert!(header.contains("/format"), "header={header:?}");
+    assert!(header.contains("1 .bak"), "header={header:?}");
+
+    app.handle_key(key(KeyCode::Esc));
+    assert!(app.filter_query.is_empty());
+}
+
+#[test]
+fn test_launch_config_forwards_root_flags_to_preview_and_argv() {
+    use super::model::TuiLaunchConfig;
+    let cfg = TuiLaunchConfig {
+        offline: true,
+        no_ai: true,
+        cache: Some(crate::cli::CacheMode::Off),
+        nocfg: true,
+        parser: Some("nom".to_string()),
+    };
+    let app = App::with_launch_config(sample_workspace(), cfg);
+    let built = app.built_command().unwrap();
+    assert_eq!(
+        built.argv,
+        vec![
+            "--nocfg",
+            "--parser",
+            "nom",
+            "--offline",
+            "--no-ai",
+            "--cache",
+            "off",
+            "latex",
+            "preflight",
+            "paper.tex",
+            "-b",
+            "refs.bib",
+        ]
+    );
+    let mut full = vec!["dider".to_string()];
+    full.extend(built.argv);
+    assert!(Cli::try_parse_from(&full).is_ok());
+}
+
+#[test]
+fn test_tiny_terminal_renders_resize_message_cleanly() {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    let app = App::new(sample_workspace());
+    let backend = TestBackend::new(20, 6);
+    let mut term = Terminal::new(backend).unwrap();
+    term.draw(|f| super::ui::draw(f, &app)).unwrap();
+    let buf = term.backend().buffer();
+    let all: String = (0..6)
+        .flat_map(|y| (0..20).map(move |x| (x, y)))
+        .map(|(x, y)| buf[(x, y)].symbol())
+        .collect();
+    assert!(all.contains("too small"), "rendered={all:?}");
+}
+
+#[test]
+fn test_alt_modifier_ignored_and_ctrl_u_clears_edit() {
+    let mut app = App::new(sample_workspace());
+    assert_eq!(
+        app.handle_key(KeyEvent::new(KeyCode::Char('q'), KeyModifiers::ALT)),
+        AppAction::Continue
+    );
+    // Enter Add paper by DOI edit, type text, clear with Ctrl+u
+    app.handle_key(key(KeyCode::Char('/')));
+    for c in "add paper".chars() {
+        app.handle_key(key(KeyCode::Char(c)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    app.handle_key(key(KeyCode::Enter));
+    app.handle_key(key(KeyCode::Char('j')));
+    app.handle_key(key(KeyCode::Enter));
+    for c in "junk".chars() {
+        app.handle_key(key(KeyCode::Char(c)));
+    }
+    app.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
+    assert_eq!(app.form_values[0], FieldValue::Text(String::new()));
+}
+
+#[test]
+fn test_all_clap_bridge_commands_build_parseable_argv() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
+    let ws = sample_workspace();
+    for spec in commands_from_clap(&ws) {
+        let mut values = spec.default_values();
+        for (field, val) in spec.fields.iter().zip(values.iter_mut()) {
+            if field.required && val.is_empty() {
+                *val = match &field.kind {
+                    FieldKind::Text | FieldKind::FilePicker(_) => {
+                        FieldValue::Text("sample".to_string())
+                    }
+                    FieldKind::Choice(opts) => {
+                        FieldValue::Text(opts.first().cloned().unwrap_or_default())
+                    }
+                    FieldKind::Bool => FieldValue::Bool(true),
+                };
+            }
+        }
+        let built = build_command(&spec, &values);
+        assert!(
+            built.missing.is_empty(),
+            "clap command '{}' missing {:?}",
+            spec.title,
+            built.missing
+        );
+        let mut full = vec!["dider".to_string()];
+        full.extend(built.argv);
+        assert!(
+            Cli::try_parse_from(&full).is_ok(),
+            "clap command '{}' produced unparseable argv: {full:?}",
+            spec.title
+        );
+    }
+}
+
+#[test]
+fn test_declared_bib_leaves_latex_b_flag_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join("main.tex"),
+        "\\documentclass{article}\n\\input{back}\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("back.tex"), "\\bibliography{a,b}\n").unwrap();
+    std::fs::write(dir.path().join("a.bib"), "").unwrap();
+    std::fs::write(dir.path().join("b.bib"), "").unwrap();
+
+    let ws_declared = LocalWorkspace::scan(dir.path());
+    assert!(ws_declared.primary_tex_has_declared_bib);
+    for task in build_tasks(&ws_declared) {
+        if matches!(
+            task.path.as_slice(),
+            [p, c] if p == "latex" && (c == "preflight" || c == "check" || c == "rekey")
+        ) {
+            let built = build_command(&task, &task.default_values());
+            assert!(
+                !built.argv.iter().any(|a| a == "-b"),
+                "expected no default -b for declared multi-bib in {:?}: {:?}",
+                task.path,
+                built.argv
+            );
+        }
+    }
+
+    let dir_undeclared = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir_undeclared.path().join("main.tex"),
+        "\\documentclass{article}\n\\cite{x}\n",
+    )
+    .unwrap();
+    std::fs::write(dir_undeclared.path().join("refs.bib"), "").unwrap();
+    let ws_undeclared = LocalWorkspace::scan(dir_undeclared.path());
+    assert!(!ws_undeclared.primary_tex_has_declared_bib);
+    let preflight = build_tasks(&ws_undeclared)
+        .into_iter()
+        .find(|t| t.path == ["latex", "preflight"])
+        .unwrap();
+    let built = build_command(&preflight, &preflight.default_values());
+    assert!(built.argv.windows(2).any(|w| w == ["-b", "refs.bib"]));
+}
+
+#[test]
+fn test_multi_word_split_respects_quotes_and_dashes() {
+    use super::model::split_shell_words;
+    assert_eq!(
+        split_shell_words(r#""literate programming" knuth 'donald e' a\ b"#),
+        vec!["literate programming", "knuth", "donald e", "a b"]
+    );
+    assert_eq!(
+        split_shell_words(r#""unclosed phrase"#),
+        vec!["unclosed phrase"]
+    );
+
+    let ws = sample_workspace();
+    let find_spec = build_tasks(&ws)
+        .into_iter()
+        .find(|t| t.path == ["bib", "find"])
+        .unwrap();
+    let mut vals = find_spec.default_values();
+    vals[0] = FieldValue::Text(r#""literate programming" -dash"#.to_string());
+    let built = build_command(&find_spec, &vals);
+    let dd_pos = built
+        .argv
+        .iter()
+        .position(|a| a == "--")
+        .expect("expected '--' before dash-prefixed multi-word token");
+    assert_eq!(
+        &built.argv[dd_pos + 1..],
+        &["literate programming", "-dash"]
+    );
+}
+
+#[test]
+fn test_no_match_filter_hides_selection_and_blocks_run() {
+    let mut app = App::new(sample_workspace());
+    app.handle_key(key(KeyCode::Char('/')));
+    for c in "zzzzzz_no_such_command".chars() {
+        app.handle_key(key(KeyCode::Char(c)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    assert!(app.selected_spec().is_none());
+    assert_eq!(app.handle_key(key(KeyCode::Char('r'))), AppAction::Continue);
+    assert_eq!(app.handle_key(key(KeyCode::Enter)), AppAction::Continue);
+    assert_eq!(app.focus, Focus::List);
+    // Clearing filter with Esc restores selection.
+    app.handle_key(key(KeyCode::Esc));
+    assert!(app.selected_spec().is_some());
+}
+
+#[test]
+fn test_ctrl_chars_ignored_in_editing_and_filtering() {
+    let mut app = App::new(sample_workspace());
+    app.handle_key(key(KeyCode::Char('/')));
+    app.handle_key(key(KeyCode::Char('a')));
+    app.handle_key(ctrl('w'));
+    assert_eq!(app.filter_query, "a");
+    app.handle_key(ctrl('u'));
+    assert_eq!(app.filter_query, "");
+    app.handle_key(key(KeyCode::Esc));
+
+    // Add paper by DOI text edit ignores Ctrl+a/Ctrl+w.
+    app.handle_key(key(KeyCode::Char('/')));
+    for c in "add paper".chars() {
+        app.handle_key(key(KeyCode::Char(c)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    app.handle_key(key(KeyCode::Enter));
+    app.handle_key(key(KeyCode::Char('j')));
+    app.handle_key(key(KeyCode::Enter));
+    app.handle_key(key(KeyCode::Char('x')));
+    app.handle_key(ctrl('a'));
+    app.handle_key(ctrl('w'));
+    assert_eq!(app.form_values[0], FieldValue::Text("x".to_string()));
+}
+
+#[test]
+fn test_clap_bridge_source_field_filters() {
+    let ws = sample_workspace();
+    let specs = commands_from_clap(&ws);
+    let bib_add = specs.iter().find(|s| s.path == ["bib", "add"]).unwrap();
+    let bib_add_src = bib_add.fields.iter().find(|f| f.id == "source").unwrap();
+    assert_eq!(bib_add_src.kind, FieldKind::Text);
+
+    let pdf_refs = specs.iter().find(|s| s.path == ["pdf", "refs"]).unwrap();
+    let pdf_refs_src = pdf_refs.fields.iter().find(|f| f.id == "source").unwrap();
+    assert_eq!(pdf_refs_src.kind, FieldKind::FilePicker(FileFilter::Bib));
+
+    let bib_merge = specs.iter().find(|s| s.path == ["bib", "merge"]).unwrap();
+    let bib_merge_src = bib_merge.fields.iter().find(|f| f.id == "source").unwrap();
+    assert_eq!(bib_merge_src.kind, FieldKind::FilePicker(FileFilter::Bib));
+}
+
+#[test]
+fn test_all_clap_bridge_individual_fields_parse() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
+    let ws = sample_workspace();
+    for spec in commands_from_clap(&ws) {
+        let mut base = spec.default_values();
+        for (field, val) in spec.fields.iter().zip(base.iter_mut()) {
+            if field.required && val.is_empty() {
+                *val = match &field.kind {
+                    FieldKind::Text | FieldKind::FilePicker(_) => {
+                        FieldValue::Text("sample".to_string())
+                    }
+                    FieldKind::Choice(opts) => {
+                        FieldValue::Text(opts.first().cloned().unwrap_or_default())
+                    }
+                    FieldKind::Bool => FieldValue::Bool(true),
+                };
+            }
+        }
+        for (i, field) in spec.fields.iter().enumerate() {
+            let mut vals = base.clone();
+            vals[i] = match &field.kind {
+                FieldKind::Bool => FieldValue::Bool(true),
+                FieldKind::Choice(opts) => FieldValue::Text(
+                    opts.iter()
+                        .find(|o| !o.is_empty())
+                        .cloned()
+                        .unwrap_or_default(),
+                ),
+                FieldKind::FilePicker(_) => FieldValue::Text(if field.multi_word {
+                    "a.bib b.bib".to_string()
+                } else {
+                    "sample.bib".to_string()
+                }),
+                FieldKind::Text => {
+                    let numeric = matches!(
+                        field.id.as_str(),
+                        "threads" | "timeout" | "limit" | "min_citations" | "max" | "min_score"
+                    );
+                    let sample = if numeric {
+                        if field.id == "min_score" { "0.8" } else { "3" }
+                    } else if field.multi_word {
+                        "alpha beta"
+                    } else {
+                        "val"
+                    };
+                    FieldValue::Text(sample.to_string())
+                }
+            };
+            let built = build_command(&spec, &vals);
+            let mut full = vec!["dider".to_string()];
+            full.extend(built.argv);
+            assert!(
+                Cli::try_parse_from(&full).is_ok(),
+                "cmd '{}' field '{}' produced unparseable argv: {full:?}",
+                spec.title,
+                field.label
+            );
+        }
+    }
+}
+
+#[test]
+fn test_long_text_edit_keeps_cursor_visible() {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    let mut app = App::new(sample_workspace());
+    app.handle_key(key(KeyCode::Char('/')));
+    for c in "add paper".chars() {
+        app.handle_key(key(KeyCode::Char(c)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+    app.handle_key(key(KeyCode::Enter));
+    app.handle_key(key(KeyCode::Char('j')));
+    app.handle_key(key(KeyCode::Enter));
+    for _ in 0..80 {
+        app.handle_key(key(KeyCode::Char('a')));
+    }
+    for c in "END".chars() {
+        app.handle_key(key(KeyCode::Char(c)));
+    }
+
+    let backend = TestBackend::new(90, 24);
+    let mut term = Terminal::new(backend).unwrap();
+    term.draw(|f| super::ui::draw(f, &app)).unwrap();
+    let buf = term.backend().buffer();
+    let all: String = (0..24)
+        .flat_map(|y| (0..90).map(move |x| (x, y)))
+        .map(|(x, y)| buf[(x, y)].symbol())
+        .collect();
+    assert!(all.contains("END▏"), "expected visible cursor tail");
+    assert!(all.contains('…'), "expected ellipsis prefix");
+}
+
+#[test]
+fn test_header_truncates_filter_to_keep_workspace_badge() {
+    use ratatui::Terminal;
+    use ratatui::backend::TestBackend;
+
+    let mut ws = sample_workspace();
+    ws.bak_targets = vec!["paper.tex".to_string(), "refs.bib".to_string()];
+    let mut app = App::new(ws);
+    app.handle_key(key(KeyCode::Char('/')));
+    for c in "Re-key paper .bib".chars() {
+        app.handle_key(key(KeyCode::Char(c)));
+    }
+    app.handle_key(key(KeyCode::Enter));
+
+    let backend = TestBackend::new(100, 24);
+    let mut term = Terminal::new(backend).unwrap();
+    term.draw(|f| super::ui::draw(f, &app)).unwrap();
+    let buf = term.backend().buffer();
+    let header_line: String = (0..100).map(|x| buf[(x, 1)].symbol()).collect();
+    assert!(
+        header_line.contains("2 .bak"),
+        "expected full workspace badge in header: {header_line}"
+    );
+    assert!(
+        header_line.contains('…'),
+        "expected filter truncated with ellipsis: {header_line}"
     );
 }

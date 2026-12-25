@@ -30,7 +30,11 @@ fn clean_extracted_doi(doi: &str) -> String {
     // URL glued onto the DOI truncates here ("...2017.7.https://..."
     // becomes "...2017.7"), and the trailing "." strip below removes
     // the sentence dot that preceded it (a DOI never ends ".").
-    if let Some(pos) = s.to_lowercase().find("http") {
+    if let Some(pos) = s
+        .as_bytes()
+        .windows(4)
+        .position(|w| w.eq_ignore_ascii_case(b"http"))
+    {
         s = &s[..pos];
     }
     while let Some(last) = s.chars().last() {
@@ -45,11 +49,12 @@ fn clean_extracted_doi(doi: &str) -> String {
 }
 
 static ARXIV_PREFIX_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)\barxiv:\s*([0-9]{4}\.[0-9]{4,5}(?:v[0-9]+)?|[a-z-]+/[0-9]{7})").unwrap()
+    Regex::new(r"(?i)\barxiv:\s*([0-9]{4}\.[0-9]{4,5}(?:v[0-9]+)?|[a-z-]+(?:\.[a-z]{2})?/[0-9]{7}(?:v[0-9]+)?)")
+        .unwrap()
 });
 
 static ARXIV_URL_RE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)arxiv\.org/(?:abs|pdf)/([0-9]{4}\.[0-9]{4,5}(?:v[0-9]+)?|[a-z-]+/[0-9]{7})")
+    Regex::new(r"(?i)arxiv\.org/(?:abs|pdf)/([0-9]{4}\.[0-9]{4,5}(?:v[0-9]+)?|[a-z-]+(?:\.[a-z]{2})?/[0-9]{7}(?:v[0-9]+)?)")
         .unwrap()
 });
 

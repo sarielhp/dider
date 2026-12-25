@@ -27,7 +27,6 @@ const DROPPED_COMMANDS: &[&str] = &[
     "textnormal",
     "mbox",
     "hbox",
-    "url",
     "em",
     "bf",
     "it",
@@ -202,6 +201,18 @@ impl<'a> Decoder<'a> {
         }
         if matches!(name, "cite" | "noopsort" | "ref" | "label") {
             return skip_group(self.s, name_end);
+        }
+        if name == "url" && self.s[name_end..].starts_with('{') {
+            let end = group_end(self.s, name_end);
+            let inner_end = if end > name_end + 1 && self.s.as_bytes()[end - 1] == b'}' {
+                end - 1
+            } else {
+                end
+            };
+            self.out.push_str(&super::bridge::unescape_url_escapes(
+                &self.s[name_end + 1..inner_end],
+            ));
+            return end;
         }
         let single = name.chars().next().filter(|_| name.len() == 1);
         if single.is_some_and(|c| LETTER_ACCENTS.contains(&c))
@@ -476,9 +487,9 @@ fn drop_unescaped_braces(s: &str) -> String {
 
 fn braces_balanced(s: &str) -> bool {
     let mut depth = 0i64;
-    let mut prev = None;
+    let mut escaped = false;
     for c in s.chars() {
-        if prev != Some('\\') {
+        if !escaped {
             match c {
                 '{' => depth += 1,
                 '}' => depth -= 1,
@@ -488,7 +499,7 @@ fn braces_balanced(s: &str) -> bool {
         if depth < 0 {
             return false;
         }
-        prev = Some(c);
+        escaped = c == '\\' && !escaped;
     }
     depth == 0
 }
@@ -606,5 +617,28 @@ mod tests {
         assert_eq!(to_unicode("$O(n^2)$ time"), "$O(n^2)$ time");
         assert_eq!(to_unicode("$x_i$"), "$x_i$");
         assert_eq!(to_unicode("\\textasciitilde{}x"), "~x");
+    }
+
+    #[test]
+    fn url_preserves_tilde_dashes_and_unescapes_reserved_chars() {
+        assert_eq!(
+            to_unicode(r"\url{https://example.org/~knuth/a--b_1%20#frag}"),
+            "https://example.org/~knuth/a--b_1%20#frag"
+        );
+        assert_eq!(
+            to_unicode(r"{\url{https://example.org/~knuth/draft\_1.pdf}}"),
+            "https://example.org/~knuth/draft_1.pdf"
+        );
+        assert_eq!(
+            to_unicode_nocase(r"\url{https://example.org/~knuth/draft_1.pdf}"),
+            "https://example.org/~knuth/draft_1.pdf"
+        );
+    }
+
+    #[test]
+    fn braces_balanced_tracks_escaped_backslashes() {
+        assert!(braces_balanced(r"{a\\}"));
+        assert!(!braces_balanced(r"{a\\"));
+        assert!(!braces_balanced(r"a\\}"));
     }
 }

@@ -215,9 +215,14 @@ impl<'a> Scanner<'a> {
                     return end;
                 }
                 self.finish_word(i);
-                let name = s[i + 1..]
-                    .find(|ch: char| !ch.is_ascii_alphabetic())
-                    .map_or(s.len(), |j| i + 1 + j.max(1));
+                let name = match s[i + 1..].find(|ch: char| !ch.is_ascii_alphabetic()) {
+                    Some(0) => {
+                        let ch_len = s[i + 1..].chars().next().map_or(0, char::len_utf8);
+                        i + 1 + ch_len
+                    }
+                    Some(j) => i + 1 + j,
+                    None => s.len(),
+                };
                 name.min(s.len())
             }
             c if c.is_alphabetic() => {
@@ -495,6 +500,22 @@ mod tests {
         assert_eq!(
             texts,
             vec![Some("Café".to_string()), Some("Šimek".to_string())]
+        );
+    }
+
+    #[test]
+    fn backslash_before_multibyte_char_does_not_panic() {
+        let texts: Vec<Option<String>> = title_words("On \\é and Lipschitz")
+            .into_iter()
+            .map(|w| w.text)
+            .collect();
+        assert_eq!(
+            texts,
+            vec![
+                Some("On".to_string()),
+                Some("and".to_string()),
+                Some("Lipschitz".to_string())
+            ]
         );
     }
 }

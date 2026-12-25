@@ -148,6 +148,23 @@ fn bib_opt(ws: &LocalWorkspace, flag: &str, required: bool, help: &str) -> Field
     )
 }
 
+fn latex_bib_opt(ws: &LocalWorkspace, help: &str) -> FieldSpec {
+    let d = if ws.primary_tex_has_declared_bib {
+        None
+    } else {
+        ws.default_file(FileFilter::Bib)
+    };
+    field_file(
+        "bib",
+        "Bibliography (-b)",
+        help,
+        Some("-b"),
+        false,
+        FileFilter::Bib,
+        d,
+    )
+}
+
 fn pdf_pos(ws: &LocalWorkspace, help: &str) -> FieldSpec {
     let d = ws.default_file(FileFilter::Pdf);
     field_file("pdf", "PDF file", help, None, true, FileFilter::Pdf, d)
@@ -235,7 +252,7 @@ fn local_paper_check_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
             "Citations, extract, lint, and registry audit (read-only PASS/FAIL).",
             vec![
                 tex_pos(ws),
-                bib_opt(ws, "-b", false, "Optional explicit .bib"),
+                latex_bib_opt(ws, "Optional explicit .bib"),
                 out_opt("Optional path to save minimal .bib"),
                 field_bool(
                     "no_audit",
@@ -267,7 +284,7 @@ fn local_paper_check_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
             "Verify every \\cite key in the paper exists in the bibliography.",
             vec![
                 tex_pos(ws),
-                bib_opt(ws, "-b", false, "Optional explicit .bib"),
+                latex_bib_opt(ws, "Optional explicit .bib"),
                 json_opt(),
             ],
         ),
@@ -375,7 +392,7 @@ fn local_paper_transform_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
             "Atomically re-key the paper's .bib and rewrite \\cite in .tex files.",
             vec![
                 tex_pos(ws),
-                bib_opt(ws, "-b", false, "Optional explicit .bib"),
+                latex_bib_opt(ws, "Optional explicit .bib"),
                 field_bool(
                     "tex_only",
                     "TeX only (--tex-only)",

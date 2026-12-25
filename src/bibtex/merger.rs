@@ -5,12 +5,71 @@ use strsim::jaro_winkler;
 
 use std::collections::{HashMap, HashSet};
 
+struct IndexedTitle {
+    key: String,
+    norm_title: String,
+    lastnames: Vec<String>,
+    year: Option<i32>,
+}
+
+impl IndexedTitle {
+    fn from_entry(entry: &BibEntry, norm_title: String) -> Self {
+        Self {
+            key: entry.key.clone(),
+            norm_title,
+            lastnames: entry_lastnames(entry),
+            year: entry_year(entry),
+        }
+    }
+}
+
+fn entry_lastnames(entry: &BibEntry) -> Vec<String> {
+    entry
+        .fields
+        .get("author")
+        .map(|a| Matcher::extract_lastnames(a))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|n| Matcher::fold_text(&n))
+        .filter(|n| !n.is_empty())
+        .collect()
+}
+
+fn entry_year(entry: &BibEntry) -> Option<i32> {
+    entry
+        .fields
+        .get("year")
+        .and_then(|y| crate::matcher::YEAR_RE.find(y))
+        .and_then(|m| m.as_str().parse::<i32>().ok())
+}
+
+fn fuzzy_meta_conflicts(
+    query_lastnames: &[String],
+    query_year: Option<i32>,
+    target: &IndexedTitle,
+) -> bool {
+    if let (Some(qy), Some(ty)) = (query_year, target.year)
+        && qy != ty
+    {
+        return true;
+    }
+    if query_lastnames.is_empty() || target.lastnames.is_empty() {
+        return false;
+    }
+    !query_lastnames.iter().any(|qa| {
+        target
+            .lastnames
+            .iter()
+            .any(|ta| qa == ta || jaro_winkler(qa, ta) >= 0.85)
+    })
+}
+
 pub struct MergeIndex {
     /// Lowercased key -> key as written; BibTeX ignores case in keys.
     keys: HashMap<String, String>,
     dois: HashMap<String, String>,
     exact_titles: HashMap<String, String>,
-    titles: Vec<(String, String)>,
+    titles: Vec<IndexedTitle>,
     trigrams: HashMap<[u8; 3], Vec<usize>>,
     short_titles: Vec<usize>,
 }
@@ -52,7 +111,8 @@ impl MergeIndex {
                     .entry(norm.clone())
                     .or_insert_with(|| entry.key.clone());
                 let idx = self.titles.len();
-                self.titles.push((entry.key.clone(), norm.clone()));
+                self.titles
+                    .push(IndexedTitle::from_entry(entry, norm.clone()));
                 Self::index_title_trigrams(&mut self.trigrams, &mut self.short_titles, idx, &norm);
             }
         }
@@ -106,16 +166,21 @@ impl MergeIndex {
         let mut candidates: Vec<usize> = self.fuzzy_candidates(&norm).into_iter().collect();
         candidates.sort_unstable();
         let n_len = norm.len() as isize;
+        let query_lastnames = entry_lastnames(entry);
+        let query_year = entry_year(entry);
         let mut best: Option<(f64, &str)> = None;
         for idx in candidates {
-            let (target_key, target_title) = &self.titles[idx];
-            let t_len = target_title.len() as isize;
+            let target = &self.titles[idx];
+            let t_len = target.norm_title.len() as isize;
             if (n_len - t_len).abs() > 15 {
                 continue;
             }
-            let score = jaro_winkler(&norm, target_title);
+            if fuzzy_meta_conflicts(&query_lastnames, query_year, target) {
+                continue;
+            }
+            let score = jaro_winkler(&norm, &target.norm_title);
             if score > 0.95 && best.as_ref().is_none_or(|(top, _)| score > *top) {
-                best = Some((score, target_key.as_str()));
+                best = Some((score, target.key.as_str()));
             }
         }
         best.map(|(_, key)| key)
@@ -134,8 +199,8 @@ impl MergeIndex {
         let bytes = norm.as_bytes();
         if bytes.len() < 3 {
             let mut candidates: HashSet<usize> = self.short_titles.iter().copied().collect();
-            for (idx, (_, t)) in self.titles.iter().enumerate() {
-                if t.len() <= 15 {
+            for (idx, t) in self.titles.iter().enumerate() {
+                if t.norm_title.len() <= 15 {
                     candidates.insert(idx);
                 }
             }

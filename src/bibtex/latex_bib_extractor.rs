@@ -57,8 +57,12 @@ static PAGES_STRIP_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:(?:pp\.?|pages|p\.)\s*)?\d{1,5}\s*(?:--|-|–|—)\s*\d{1,5}").unwrap()
 });
 
-static ARXIV_STRIP_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)arXiv:?\s*[0-9]{4}\.[0-9]{4,5}(?:v\d+)?").unwrap());
+static ARXIV_STRIP_RE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"(?i)arXiv:?\s*(?:[0-9]{4}\.[0-9]{4,5}(?:v\d+)?|[a-z-]+(?:\.[a-z]{2})?/[0-9]{7}(?:v\d+)?)",
+    )
+    .unwrap()
+});
 
 static DOI_STRIP_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)(?:https?://[^\s]+|doi:\s*[^\s,]+|10\.\d{4,9}/[^\s,]+)").unwrap()
@@ -708,6 +712,12 @@ mod tests {
             bibtex_author_list("A. One, B. Two and C. Three"),
             "A. One and B. Two and C. Three"
         );
+    }
+
+    #[test]
+    fn test_arxiv_strip_re_matches_old_style_subcategory() {
+        let out = ARXIV_STRIP_RE.replace_all("preprint arXiv:math.GT/0309136v2, 2003", "");
+        assert!(!out.contains("math.GT"), "got {out:?}");
     }
 }
 

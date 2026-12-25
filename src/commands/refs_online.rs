@@ -58,10 +58,6 @@ async fn resolve_doi_identifier(
             doi: doi.to_string(),
             status_code: Some(404),
         },
-        Err(e) if e.to_string().contains("404") => CitationStatus::FabricatedDOI {
-            doi: doi.to_string(),
-            status_code: Some(404),
-        },
         Err(_) => CitationStatus::UnindexedOrHallucinated {
             title: parsed.title.as_deref().unwrap_or(&parsed.raw).to_string(),
             authors: parsed.authors.as_deref().map(|s| s.to_string()),
@@ -153,9 +149,9 @@ pub(crate) fn evaluate_doi_match(
 async fn resolve_arxiv_identifier(
     arxiv_id: &str,
     parsed: &ParsedReference,
-    _client: &reqwest::Client,
+    client: &reqwest::Client,
 ) -> CitationStatus {
-    match Fetcher::fetch_arxiv(arxiv_id).await {
+    match Fetcher::fetch_arxiv_with_client(client, arxiv_id).await {
         Ok(Some(entry)) => {
             let resolved_title = entry.fields.get("title").cloned().unwrap_or_default();
             let sim =

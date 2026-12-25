@@ -9,6 +9,10 @@ const DBLP_DUMP_URL: &str = "https://dblp.org/xml/dblp.xml.gz";
 /// Downloads `url` to `dest` atomically and returns the MD5 hex digest of
 /// the bytes received.
 pub async fn download_dblp_dump(url: &str, dest: &Path) -> anyhow::Result<String> {
+    anyhow::ensure!(
+        crate::transport::current_policy().can_request_online(),
+        "downloading the DBLP dump requires network access (remove --offline or pass --dump <file>)"
+    );
     let parent = dest.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
 

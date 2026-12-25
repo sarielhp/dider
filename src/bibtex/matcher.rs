@@ -230,7 +230,11 @@ impl Matcher {
         let mut out = s.trim().trim_matches('/').trim().to_string();
         // A DOI value never contains "http" after its prefix, and never
         // ends with "." (sentence punctuation after a DOI/URL).
-        if let Some(pos) = out.to_lowercase().find("http") {
+        if let Some(pos) = out
+            .as_bytes()
+            .windows(4)
+            .position(|w| w.eq_ignore_ascii_case(b"http"))
+        {
             out.truncate(pos);
         }
         while out.ends_with(['.', ',', ';', ':', '/']) {
@@ -309,7 +313,7 @@ impl Matcher {
 
     /// Folds accented letters (`Krivošija`, `Fréchet`) so that spellings
     /// with and without diacritics compare equal.
-    fn fold_text(s: &str) -> String {
+    pub(crate) fn fold_text(s: &str) -> String {
         s.chars().map(Self::fold_diacritic_to_ascii).collect()
     }
 

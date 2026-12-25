@@ -164,6 +164,9 @@ pub fn is_valid_archive_url(url: &str) -> bool {
 }
 
 pub async fn check_archive_url_live(client: &Client, url: &str) -> bool {
+    if !crate::transport::current_policy().can_request_online() {
+        return false;
+    }
     let Ok(vetted_url) = crate::resolvers::downloader::vet_remote_url(url).await else {
         return false;
     };
@@ -198,8 +201,8 @@ pub fn is_candidate_match(cand: &Candidate, entry: &BibEntry, min_sim: f64) -> b
     }
 
     let cited_author = entry.fields.get("author").map(|s| s.as_str());
-    let cand_author = cand.authors.first().map(|s| s.as_str());
-    if check_author_mismatch(cited_author, cand_author) && sim < 0.88 {
+    let cand_author = (!cand.authors.is_empty()).then(|| cand.authors.join(" and "));
+    if check_author_mismatch(cited_author, cand_author.as_deref()) && sim < 0.88 {
         return false;
     }
 
@@ -228,9 +231,9 @@ pub fn do_candidates_agree(c1: &Candidate, c2: &Candidate) -> bool {
         return false;
     }
 
-    let a1 = c1.authors.first().map(|s| s.as_str());
-    let a2 = c2.authors.first().map(|s| s.as_str());
-    if check_author_mismatch(a1, a2) && sim < 0.85 {
+    let a1 = (!c1.authors.is_empty()).then(|| c1.authors.join(" and "));
+    let a2 = (!c2.authors.is_empty()).then(|| c2.authors.join(" and "));
+    if check_author_mismatch(a1.as_deref(), a2.as_deref()) && sim < 0.85 {
         return false;
     }
 

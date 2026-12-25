@@ -107,3 +107,22 @@ async fn test_resolve_by_search_dblp_book_network() {
         assert!(!e.key.starts_with("UNVERIFIED-"));
     }
 }
+
+#[tokio::test]
+async fn test_offline_doi_containing_404_is_not_flagged_fabricated() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let _offline = crate::transport::TestGlobalPolicyGuard::set_offline(true);
+    let _no_cache = crate::transport::TestGlobalPolicyGuard::set_no_cache(true);
+    let client = Fetcher::build_resilient_client().unwrap();
+    let parsed = ParsedReference {
+        title: Some("Real Paper Whose DOI Contains 404".to_string()),
+        doi: Some("10.1145/3404835.3462845".to_string()),
+        raw: "Real Paper. 10.1145/3404835.3462845".to_string(),
+        ..Default::default()
+    };
+    let status = resolve_doi_identifier("10.1145/3404835.3462845", &parsed, &client).await;
+    assert!(
+        !matches!(status, CitationStatus::FabricatedDOI { .. }),
+        "offline DOI containing '404' must not be reported as fabricated: {status:?}"
+    );
+}

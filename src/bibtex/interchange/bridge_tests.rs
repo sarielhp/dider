@@ -378,3 +378,24 @@ fn imported_day_survives_to_bibtex() {
         entry.fields
     );
 }
+
+#[test]
+fn nested_crossref_inherits_booktitle_from_proceedings() {
+    let src = r#"
+@proceedings{proc, title = {Proceedings of STOC 2020}, year = 2020}
+@inproceedings{mid, author = {A, B}, title = {Mid Paper Title}, crossref = {proc}}
+@inproceedings{leaf, author = {C, D}, title = {Leaf Paper Title}, crossref = {mid}}
+"#;
+    let db = Engine::Nom.parse(src).unwrap();
+    let works = export(&db, false);
+    let leaf = works.iter().find(|w| w.id == "leaf").unwrap();
+    assert_eq!(leaf.get(CONTAINER), Some("Proceedings of STOC 2020"));
+}
+
+#[test]
+fn plain_url_unwraps_escaped_braces() {
+    assert_eq!(
+        plain_url(r"\url{https://example.org/a\{b\}/~c}"),
+        "https://example.org/a{b}/~c"
+    );
+}

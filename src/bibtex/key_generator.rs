@@ -508,11 +508,12 @@ impl KeyGenerator {
             "-full",
             "-extended",
         ];
-        let lower = key.to_lowercase();
         for tag in recognized {
-            if lower.ends_with(tag) {
-                let start = key.len() - tag.len();
-                return Some(&key[start..]);
+            if let Some(start) = key.len().checked_sub(tag.len())
+                && let Some(suffix) = key.get(start..)
+                && suffix.eq_ignore_ascii_case(tag)
+            {
+                return Some(suffix);
             }
         }
         None
@@ -657,10 +658,10 @@ fn capitalize(s: &str) -> String {
 /// A tie `~` separates name parts, but `\~` is the tilde accent (`E{\~g}ecio{\~g}lu`).
 fn unescaped_ties_to_spaces(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    let mut prev = '\0';
+    let mut escaped = false;
     for c in s.chars() {
-        out.push(if c == '~' && prev != '\\' { ' ' } else { c });
-        prev = c;
+        out.push(if c == '~' && !escaped { ' ' } else { c });
+        escaped = c == '\\' && !escaped;
     }
     out
 }

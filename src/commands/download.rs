@@ -10,6 +10,10 @@ pub async fn run(
     overwrite: bool,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
+        crate::transport::current_policy().can_request_online(),
+        "pdf fetch requires network access (remove --offline)"
+    );
+    anyhow::ensure!(
         !file_path.is_empty() && !target_dir.is_empty(),
         "usage: dider pdf fetch <file.bib> <target_dir> [options]"
     );
@@ -85,5 +89,24 @@ mod tests {
             err_msg.contains("failed to read bib file"),
             "Expected context in: {err_msg}"
         );
+    }
+
+    #[tokio::test]
+    async fn test_download_rejects_offline_policy() {
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+        let _policy = crate::transport::TestGlobalPolicyGuard::set_offline(true);
+        let temp_dir = tempfile::tempdir().unwrap();
+        let bib = temp_dir.path().join("refs.bib");
+        std::fs::write(&bib, "@article{a, title={A}}\n").unwrap();
+        let err = run(
+            &bib.to_string_lossy(),
+            &temp_dir.path().to_string_lossy(),
+            1,
+            10,
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("--offline"), "{err}");
     }
 }

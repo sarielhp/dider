@@ -1,7 +1,10 @@
 //! Pure state machine for `dider tui`.
 
 use crate::tui::clap_bridge::commands_from_clap;
-use crate::tui::model::{BuiltCommand, CommandSpec, FieldKind, FieldValue, build_command};
+use crate::tui::model::{
+    BuiltCommand, CommandSpec, FieldKind, FieldSpec, FieldValue, TuiLaunchConfig, build_command,
+    prepend_launch_flags, root_policy_fields_with,
+};
 use crate::tui::tasks::build_tasks;
 use crate::tui::workspace::LocalWorkspace;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -37,6 +40,7 @@ pub enum AppAction {
 /// Complete interactive state of the TUI.
 pub struct App {
     pub workspace: LocalWorkspace,
+    pub launch_config: TuiLaunchConfig,
     pub tab: Tab,
     pub focus: Focus,
     pub input_mode: InputMode,
@@ -54,14 +58,21 @@ pub struct App {
 
 impl App {
     pub fn new(workspace: LocalWorkspace) -> Self {
-        let tasks = build_tasks(&workspace);
-        let commands = commands_from_clap(&workspace);
+        Self::with_launch_config(workspace, TuiLaunchConfig::default())
+    }
+
+    pub fn with_launch_config(workspace: LocalWorkspace, launch_config: TuiLaunchConfig) -> Self {
+        let mut tasks = build_tasks(&workspace);
+        let mut commands = commands_from_clap(&workspace);
+        apply_launch_policy(&mut tasks, &launch_config);
+        apply_launch_policy(&mut commands, &launch_config);
         let initial_values = tasks
             .first()
             .map(CommandSpec::default_values)
             .unwrap_or_default();
         Self {
             workspace,
+            launch_config,
             tab: Tab::Tasks,
             focus: Focus::List,
             input_mode: InputMode::Normal,
@@ -83,6 +94,8 @@ impl App {
         self.workspace = LocalWorkspace::scan(dir);
         self.tasks = build_tasks(&self.workspace);
         self.commands = commands_from_clap(&self.workspace);
+        apply_launch_policy(&mut self.tasks, &self.launch_config);
+        apply_launch_policy(&mut self.commands, &self.launch_config);
         if let Some(title) = prev_title {
             let list = self.active_list();
             if let Some(pos) = list.iter().position(|s| s.title == title) {
@@ -125,17 +138,27 @@ impl App {
     }
 
     pub fn selected_spec(&self) -> Option<&CommandSpec> {
-        self.active_list().get(self.selected_idx())
+        let idx = self.selected_idx();
+        if !self.filtered_indices().contains(&idx) {
+            return None;
+        }
+        self.active_list().get(idx)
     }
 
     pub fn built_command(&self) -> Option<BuiltCommand> {
-        self.selected_spec()
-            .map(|spec| build_command(spec, &self.form_values))
+        self.selected_spec().map(|spec| {
+            let mut built = build_command(spec, &self.form_values);
+            prepend_launch_flags(&mut built.argv, &self.launch_config);
+            built
+        })
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> AppAction {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
             return AppAction::Quit;
+        }
+        if key.modifiers.contains(KeyModifiers::ALT) {
+            return AppAction::Continue;
         }
         if self.show_help {
             if matches!(key.code, KeyCode::Esc | KeyCode::Char('?' | 'q')) {
@@ -155,9 +178,18 @@ impl App {
             self.input_mode = InputMode::Normal;
             return AppAction::Continue;
         };
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            if key.code == KeyCode::Char('u')
+                && let FieldValue::Text(s) = &mut self.form_values[pos]
+            {
+                s.clear();
+            }
+            return AppAction::Continue;
+        }
         match key.code {
             KeyCode::Enter | KeyCode::Esc => {
                 self.input_mode = InputMode::Normal;
+                self.resolve_conflicts_for(pos);
             }
             KeyCode::Backspace => {
                 if let FieldValue::Text(s) = &mut self.form_values[pos] {
@@ -175,6 +207,13 @@ impl App {
     }
 
     fn handle_filtering_key(&mut self, key: KeyEvent) -> AppAction {
+        if key.modifiers.contains(KeyModifiers::CONTROL) {
+            if key.code == KeyCode::Char('u') {
+                self.filter_query.clear();
+                self.clamp_selection();
+            }
+            return AppAction::Continue;
+        }
         match key.code {
             KeyCode::Enter | KeyCode::Esc => {
                 self.input_mode = InputMode::Normal;
@@ -236,6 +275,10 @@ impl App {
         match code {
             KeyCode::Up | KeyCode::Char('k') => self.move_list(-1),
             KeyCode::Down | KeyCode::Char('j') => self.move_list(1),
+            KeyCode::Esc if !self.filter_query.is_empty() => {
+                self.filter_query.clear();
+                self.clamp_selection();
+            }
             KeyCode::Enter | KeyCode::Right | KeyCode::Char('l')
                 if self.selected_spec().is_some() =>
             {
@@ -297,21 +340,25 @@ impl App {
     }
 
     fn trigger_run(&mut self) -> AppAction {
-        let Some(spec) = self.selected_spec() else {
+        let Some(built) = self.built_command() else {
             return AppAction::Continue;
         };
-        let built = build_command(spec, &self.form_values);
-        let first_missing = spec
-            .fields
-            .iter()
-            .zip(self.form_values.iter())
-            .position(|(f, v)| f.required && v.is_empty());
+        let first_missing = self.selected_spec().and_then(|spec| {
+            spec.fields
+                .iter()
+                .zip(self.form_values.iter())
+                .position(|(f, v)| f.required && v.is_empty())
+        });
         if !built.missing.is_empty() {
             self.status_message = Some(format!("Missing required: {}", built.missing.join(", ")));
             if let Some(pos) = first_missing {
                 self.focus = Focus::Form;
                 self.field_idx = pos + 1;
             }
+            return AppAction::Continue;
+        }
+        if let Err(msg) = validate_with_clap(&built.argv) {
+            self.status_message = Some(msg);
             return AppAction::Continue;
         }
         AppAction::Run(built.argv)
@@ -366,22 +413,31 @@ impl App {
         let Some(pos) = self.current_field_pos() else {
             return;
         };
-        let Some(kind) = self
+        let Some((kind, required)) = self
             .selected_spec()
             .and_then(|s| s.fields.get(pos))
-            .map(|f| f.kind.clone())
+            .map(|f| (f.kind.clone(), f.required))
         else {
             return;
         };
         match kind {
             FieldKind::Bool => self.toggle_bool(pos),
-            FieldKind::Choice(opts) => self.cycle_from_list(pos, &opts, delta),
+            FieldKind::Choice(opts) => {
+                self.cycle_from_list(pos, &opts, delta);
+                self.resolve_conflicts_for(pos);
+            }
             FieldKind::FilePicker(filter) => {
-                let mut opts = vec![String::new()];
-                opts.extend(self.workspace.files_for_filter(filter));
-                if opts.len() > 1 {
-                    self.cycle_from_list(pos, &opts, delta);
+                let files = self.workspace.files_for_filter(filter);
+                if files.is_empty() {
+                    return;
                 }
+                let mut opts = if required {
+                    Vec::new()
+                } else {
+                    vec![String::new()]
+                };
+                opts.extend(files);
+                self.cycle_from_list(pos, &opts, delta);
             }
             FieldKind::Text => {}
         }
@@ -390,6 +446,51 @@ impl App {
     fn toggle_bool(&mut self, pos: usize) {
         if let Some(FieldValue::Bool(b)) = self.form_values.get_mut(pos) {
             *b = !*b;
+        }
+        self.resolve_conflicts_for(pos);
+    }
+
+    fn resolve_conflicts_for(&mut self, pos: usize) {
+        let Some(flag) = self
+            .selected_spec()
+            .and_then(|s| s.fields.get(pos))
+            .and_then(|f| f.flag.as_deref())
+            .map(ToString::to_string)
+        else {
+            return;
+        };
+        if self.form_values.get(pos).is_none_or(FieldValue::is_empty) {
+            return;
+        }
+        let clears: &[&str] = match flag.as_str() {
+            "-i" | "--in-place" => &["-o", "--output"],
+            "-o" | "--output" => &["-i", "--in-place"],
+            "--rekey" => &["--no-rekey"],
+            "--no-rekey" => &["--rekey"],
+            "--versions" => &["--single"],
+            "--single" => &["--versions"],
+            "--verified-only" => &["--allow-unverified"],
+            "--allow-unverified" => &["--verified-only"],
+            "--tex-only" => &["--key-style"],
+            "--key-style" => &["--tex-only"],
+            _ => &[],
+        };
+        let Some(spec) = self.selected_spec() else {
+            return;
+        };
+        let to_clear: Vec<usize> = spec
+            .fields
+            .iter()
+            .enumerate()
+            .filter(|(i, f)| *i != pos && f.flag.as_deref().is_some_and(|fl| clears.contains(&fl)))
+            .map(|(i, _)| i)
+            .collect();
+        for idx in to_clear {
+            match self.form_values.get_mut(idx) {
+                Some(FieldValue::Bool(b)) => *b = false,
+                Some(FieldValue::Text(s)) => s.clear(),
+                None => {}
+            }
         }
     }
 
@@ -400,6 +501,7 @@ impl App {
             .map(|f| f.kind.clone())
         {
             self.cycle_from_list(pos, &opts, delta);
+            self.resolve_conflicts_for(pos);
         }
     }
 
@@ -439,6 +541,32 @@ impl App {
             None => {}
         }
     }
+}
+
+fn apply_launch_policy(specs: &mut [CommandSpec], cfg: &TuiLaunchConfig) {
+    let policy_fields: Vec<FieldSpec> = root_policy_fields_with(cfg);
+    for spec in specs {
+        spec.fields.retain(|f| !f.is_root_policy);
+        spec.fields.extend(policy_fields.iter().cloned());
+    }
+}
+
+fn validate_with_clap(argv: &[String]) -> Result<(), String> {
+    use clap::Parser;
+    let mut full = Vec::with_capacity(argv.len() + 1);
+    full.push("dider".to_string());
+    full.extend(argv.iter().cloned());
+    crate::cli::Cli::try_parse_from(&full)
+        .map(|_| ())
+        .map_err(|e| {
+            e.to_string()
+                .lines()
+                .find(|l| l.starts_with("error:"))
+                .map_or_else(
+                    || e.to_string(),
+                    |l| l.trim_start_matches("error:").trim().to_string(),
+                )
+        })
 }
 
 fn matches_filter(spec: &CommandSpec, query: &str) -> bool {

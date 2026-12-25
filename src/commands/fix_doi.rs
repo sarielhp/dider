@@ -75,6 +75,10 @@ impl DoiRecords {
         if dois.is_empty() || cfg!(test) {
             return out;
         }
+        if !crate::transport::current_policy().can_request_online() {
+            out.unchecked = dois.into_iter().collect();
+            return out;
+        }
         let client = crate::transport::Transport::build_client(Duration::from_secs(12));
         let cache = DoiCache::new();
         let permits = Arc::new(tokio::sync::Semaphore::new(PARALLEL_LOOKUPS));

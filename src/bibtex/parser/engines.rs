@@ -187,11 +187,68 @@ impl BibParser for NomAdapter {
         if let Some(scan) = scan {
             scan.into_database()
         } else {
+            // nom-bibtex 0.6 panics on unclosed braces/quotes (e.g., `@comment{`,
+            // `@article{k, title={é`, `@article{k, title="é`). Reject unbalanced
+            // delimiters before calling into the fallback grammar.
+            check_delimiter_balance(&nom_input)?;
             let bib =
                 Bibtex::parse(&nom_input).map_err(|e| anyhow::anyhow!("NomBibtex Error: {}", e))?;
             Self::parse_engine_data(content, &bib)
         }
     }
+}
+
+fn check_delimiter_balance(content: &str) -> anyhow::Result<()> {
+    let mut brace_depth = 0usize;
+    let mut in_quote = false;
+    let mut quote_brace_depth = 0usize;
+    let mut line = 1usize;
+    let mut open_brace_line = 1usize;
+    let mut open_quote_line = 1usize;
+    let mut chars = content.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\n' {
+            line += 1;
+            continue;
+        }
+        if c == '\\' {
+            if chars.next() == Some('\n') {
+                line += 1;
+            }
+            continue;
+        }
+        if !in_quote && brace_depth == 0 && c == '%' {
+            while chars.next_if(|&n| n != '\n').is_some() {}
+            continue;
+        }
+        if c == '"' && (!in_quote || brace_depth == quote_brace_depth) {
+            in_quote = !in_quote;
+            if in_quote {
+                quote_brace_depth = brace_depth;
+                open_quote_line = line;
+            }
+            continue;
+        }
+        if c == '{' {
+            if brace_depth == 0 {
+                open_brace_line = line;
+            }
+            brace_depth += 1;
+        } else if c == '}' {
+            brace_depth = brace_depth.checked_sub(1).ok_or_else(|| {
+                anyhow::anyhow!("BibTeX syntax error: unmatched '}}' at line {line}")
+            })?;
+        }
+    }
+    anyhow::ensure!(
+        !in_quote,
+        "BibTeX syntax error: unclosed '\"' at line {open_quote_line}"
+    );
+    anyhow::ensure!(
+        brace_depth == 0,
+        "BibTeX syntax error: unclosed '{{' at line {open_brace_line}"
+    );
+    Ok(())
 }
 
 #[cfg(test)]

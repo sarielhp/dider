@@ -365,10 +365,10 @@ fn rollback(done: &[PendingWrite], err: anyhow::Error) -> anyhow::Error {
         })
         .collect();
     if failed.is_empty() {
-        err.context("fix-keys failed; every file was restored, nothing was changed")
+        err.context("rekey failed; every file was restored, nothing was changed")
     } else {
         err.context(format!(
-            "fix-keys failed and could not restore: {}",
+            "rekey failed and could not restore: {}",
             failed.join("; ")
         ))
     }

@@ -103,21 +103,120 @@ pub fn build_command(spec: &CommandSpec, values: &[FieldValue]) -> BuiltCommand 
     // 2. Subcommand path tokens.
     argv.extend(spec.path.iter().cloned());
 
-    // 3. Positional arguments in declaration order.
-    for (field, val) in spec.fields.iter().zip(values.iter()) {
-        if !field.is_root_policy && field.flag.is_none() {
-            push_field_arg(field, val, &mut argv, &mut missing);
-        }
-    }
+    // 3. Positionals and options. If any positional starts with '-' (other than
+    // lone '-'), emit options first and separate positionals with '--'.
+    let has_dash_pos = spec
+        .fields
+        .iter()
+        .zip(values.iter())
+        .any(|(f, v)| !f.is_root_policy && f.flag.is_none() && starts_with_dash(f, v));
 
-    // 4. Subcommand flags/options.
-    for (field, val) in spec.fields.iter().zip(values.iter()) {
-        if !field.is_root_policy && field.flag.is_some() {
-            push_field_arg(field, val, &mut argv, &mut missing);
-        }
+    if has_dash_pos {
+        push_option_args(spec, values, &mut argv, &mut missing);
+        argv.push("--".to_string());
+        push_positional_args(spec, values, &mut argv, &mut missing);
+    } else {
+        push_positional_args(spec, values, &mut argv, &mut missing);
+        push_option_args(spec, values, &mut argv, &mut missing);
     }
 
     BuiltCommand { argv, missing }
+}
+
+fn starts_with_dash(field: &FieldSpec, val: &FieldValue) -> bool {
+    let FieldValue::Text(s) = val else {
+        return false;
+    };
+    let t = s.trim();
+    if t.is_empty() {
+        return false;
+    }
+    if field.multi_word {
+        return split_shell_words(t)
+            .iter()
+            .any(|tok| tok.starts_with('-') && tok != "-");
+    }
+    t.starts_with('-') && t != "-"
+}
+
+/// Splits a multi-word input respecting single quotes, double quotes, and
+/// backslash escapes. Unclosed quotes gracefully retain the remaining text.
+pub(crate) fn split_shell_words(input: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut in_token = false;
+    let mut quote: Option<char> = None;
+    let mut chars = input.chars();
+    while let Some(c) = chars.next() {
+        if let Some(q) = quote {
+            if c == q {
+                quote = None;
+            } else if c == '\\' && q == '"' {
+                if let Some(next) = chars.next() {
+                    current.push(next);
+                } else {
+                    current.push('\\');
+                }
+            } else {
+                current.push(c);
+            }
+            continue;
+        }
+        match c {
+            '\'' | '"' => {
+                quote = Some(c);
+                in_token = true;
+            }
+            '\\' => {
+                in_token = true;
+                if let Some(next) = chars.next() {
+                    current.push(next);
+                } else {
+                    current.push('\\');
+                }
+            }
+            c if c.is_whitespace() => {
+                if in_token {
+                    words.push(std::mem::take(&mut current));
+                    in_token = false;
+                }
+            }
+            _ => {
+                in_token = true;
+                current.push(c);
+            }
+        }
+    }
+    if in_token {
+        words.push(current);
+    }
+    words
+}
+
+fn push_positional_args(
+    spec: &CommandSpec,
+    values: &[FieldValue],
+    argv: &mut Vec<String>,
+    missing: &mut Vec<String>,
+) {
+    for (field, val) in spec.fields.iter().zip(values.iter()) {
+        if !field.is_root_policy && field.flag.is_none() {
+            push_field_arg(field, val, argv, missing);
+        }
+    }
+}
+
+fn push_option_args(
+    spec: &CommandSpec,
+    values: &[FieldValue],
+    argv: &mut Vec<String>,
+    missing: &mut Vec<String>,
+) {
+    for (field, val) in spec.fields.iter().zip(values.iter()) {
+        if !field.is_root_policy && field.flag.is_some() {
+            push_field_arg(field, val, argv, missing);
+        }
+    }
 }
 
 fn push_field_arg(
@@ -142,13 +241,14 @@ fn push_field_arg(
                 return;
             }
             if field.multi_word {
+                let parts = split_shell_words(trimmed);
                 if let Some(flag) = &field.flag {
-                    for part in trimmed.split_whitespace() {
+                    for part in parts {
                         argv.push(flag.clone());
-                        argv.push(part.to_string());
+                        argv.push(part);
                     }
                 } else {
-                    argv.extend(trimmed.split_whitespace().map(ToString::to_string));
+                    argv.extend(parts);
                 }
             } else {
                 if let Some(flag) = &field.flag {
@@ -185,8 +285,29 @@ fn shell_quote(tok: &str) -> String {
     format!("'{}'", tok.replace('\'', "'\\''"))
 }
 
+/// Root policy flags forwarded when launching `dider tui`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TuiLaunchConfig {
+    pub offline: bool,
+    pub no_ai: bool,
+    pub cache: Option<crate::cli::CacheMode>,
+    pub nocfg: bool,
+    pub parser: Option<String>,
+}
+
 /// Standard root policy fields appended to every task and command form.
 pub fn root_policy_fields() -> Vec<FieldSpec> {
+    root_policy_fields_with(&TuiLaunchConfig::default())
+}
+
+/// Root policy fields seeded from launch-time CLI flags.
+pub fn root_policy_fields_with(cfg: &TuiLaunchConfig) -> Vec<FieldSpec> {
+    let cache_default = match cfg.cache {
+        Some(crate::cli::CacheMode::On) => "on",
+        Some(crate::cli::CacheMode::Off) => "off",
+        Some(crate::cli::CacheMode::Refresh) => "refresh",
+        None => "",
+    };
     vec![
         FieldSpec {
             id: "root_offline".to_string(),
@@ -197,7 +318,7 @@ pub fn root_policy_fields() -> Vec<FieldSpec> {
             multi_word: false,
             is_root_policy: true,
             kind: FieldKind::Bool,
-            default_value: FieldValue::Bool(false),
+            default_value: FieldValue::Bool(cfg.offline),
         },
         FieldSpec {
             id: "root_no_ai".to_string(),
@@ -208,7 +329,7 @@ pub fn root_policy_fields() -> Vec<FieldSpec> {
             multi_word: false,
             is_root_policy: true,
             kind: FieldKind::Bool,
-            default_value: FieldValue::Bool(false),
+            default_value: FieldValue::Bool(cfg.no_ai),
         },
         FieldSpec {
             id: "root_cache".to_string(),
@@ -224,7 +345,25 @@ pub fn root_policy_fields() -> Vec<FieldSpec> {
                 "off".to_string(),
                 "refresh".to_string(),
             ]),
-            default_value: FieldValue::Text(String::new()),
+            default_value: FieldValue::Text(cache_default.to_string()),
         },
     ]
+}
+
+/// Prepends non-form launch-time root flags (`--nocfg`, `--parser`).
+pub fn prepend_launch_flags(argv: &mut Vec<String>, cfg: &TuiLaunchConfig) {
+    let mut prefix = Vec::new();
+    if cfg.nocfg {
+        prefix.push("--nocfg".to_string());
+    }
+    if let Some(parser) = cfg.parser.as_deref()
+        && !parser.trim().is_empty()
+    {
+        prefix.push("--parser".to_string());
+        prefix.push(parser.trim().to_string());
+    }
+    if !prefix.is_empty() {
+        prefix.append(argv);
+        *argv = prefix;
+    }
 }

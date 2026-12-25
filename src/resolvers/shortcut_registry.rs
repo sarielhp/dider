@@ -67,8 +67,9 @@ impl ShortcutRegistry {
 
     pub fn normalize_venue_field(&self, val: &str) -> Option<String> {
         let trimmed = val.trim();
-        let inner = if (trimmed.starts_with('{') && trimmed.ends_with('}'))
-            || (trimmed.starts_with('"') && trimmed.ends_with('"'))
+        let inner = if trimmed.len() >= 2
+            && ((trimmed.starts_with('{') && trimmed.ends_with('}'))
+                || (trimmed.starts_with('"') && trimmed.ends_with('"')))
         {
             trimmed[1..trimmed.len() - 1].trim()
         } else {
@@ -338,5 +339,13 @@ mod tests {
             Some("SICOMP")
         );
         assert_eq!(registry.get_canonical_key("unknown"), None);
+    }
+
+    #[test]
+    fn test_normalize_venue_field_single_quote_does_not_panic() {
+        let registry = ShortcutRegistry::default();
+        assert_eq!(registry.normalize_venue_field("\""), None);
+        assert_eq!(registry.normalize_venue_field("\"\""), None);
+        assert_eq!(registry.normalize_venue_field("{}"), None);
     }
 }

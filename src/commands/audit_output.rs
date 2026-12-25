@@ -128,6 +128,7 @@ pub(super) fn partition_and_format_bibliography(
             continue;
         }
         items.sort_by_key(|a| a.entry.key.to_lowercase());
+        order_block_crossrefs(&mut items);
         sections.push(format_block(
             &format!("{title} ({})", items.len()),
             &items,
@@ -138,6 +139,36 @@ pub(super) fn partition_and_format_bibliography(
     }
 
     sections.join("\n\n") + "\n"
+}
+
+/// Orders items within one triage section so every referrer precedes its
+/// `crossref` target, preserving alphabetical order otherwise and leaving
+/// cycles unchanged.
+fn order_block_crossrefs(items: &mut Vec<&AuditedItem>) {
+    use std::collections::HashSet;
+    let mut pending: Vec<Option<&AuditedItem>> = items.iter().copied().map(Some).collect();
+    let mut ordered = Vec::with_capacity(pending.len());
+    loop {
+        let referred: HashSet<String> = pending
+            .iter()
+            .flatten()
+            .filter_map(|a| {
+                a.entry
+                    .fields
+                    .get("crossref")
+                    .map(|t| t.trim().to_lowercase())
+            })
+            .collect();
+        let next = pending
+            .iter()
+            .position(|slot| slot.is_some_and(|a| !referred.contains(&a.entry.key.to_lowercase())));
+        let Some(pos) = next else { break };
+        if let Some(item) = pending[pos].take() {
+            ordered.push(item);
+        }
+    }
+    ordered.extend(pending.into_iter().flatten());
+    *items = ordered;
 }
 
 fn format_block_header(title: &str) -> String {

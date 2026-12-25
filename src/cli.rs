@@ -178,12 +178,20 @@ pub async fn run_cli_with_args(raw_args: &[String]) -> anyhow::Result<()> {
     apply_global_policy(&cli);
     apply_parser_engine(cli.parser.as_deref());
 
+    let tui_cfg = crate::tui::model::TuiLaunchConfig {
+        offline: cli.offline,
+        no_ai: cli.no_ai,
+        cache: cli.cache,
+        nocfg: cli.nocfg,
+        parser: cli.parser.clone(),
+    };
+
     if let Some(cmd) = cli.command {
-        dispatch_command(cmd).await
+        dispatch_command(cmd, tui_cfg).await
     } else {
         use std::io::IsTerminal;
         if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
-            crate::tui::run()
+            crate::tui::run(tui_cfg)
         } else {
             use clap::CommandFactory;
             Cli::command().print_help()?;
@@ -248,14 +256,17 @@ fn apply_parser_engine(parser_opt: Option<&str>) {
     }
 }
 
-async fn dispatch_command(cmd: Commands) -> anyhow::Result<()> {
+async fn dispatch_command(
+    cmd: Commands,
+    tui_cfg: crate::tui::model::TuiLaunchConfig,
+) -> anyhow::Result<()> {
     match cmd {
         Commands::Bib { action } => commands::bib::run(action).await,
         Commands::Clean { action } => commands::clean::run(action).await,
         Commands::Pdf { action } => commands::pdf_cli::run(action).await,
         Commands::Latex { action } => commands::latex::run(action).await,
         Commands::Config { action } => commands::config::run(action).await,
-        Commands::Tui => crate::tui::run(),
+        Commands::Tui => crate::tui::run(tui_cfg),
         Commands::Undo(args) => commands::undo::run(&args.file),
     }
 }

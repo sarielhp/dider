@@ -19,6 +19,9 @@ impl WebSearchResolver {
     }
 
     pub(crate) async fn resolve_with_url(client: &Client, url: &str) -> Option<Candidate> {
+        if !crate::transport::current_policy().can_request_online() {
+            return None;
+        }
         let res = client.get(url).send().await.ok()?;
 
         if !res.status().is_success() {

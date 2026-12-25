@@ -254,8 +254,44 @@ pub fn remove_duplicates_checked<'a>(
             }
         }
     }
+    rewrite_removed_references(&mut survivors, &report.removed);
     db.entries = survivors;
     report
+}
+
+/// Rewrites `crossref`/`xref`/`related` fields pointing at merged-away
+/// duplicate keys so no surviving entry is left with a dangling reference.
+fn rewrite_removed_references(survivors: &mut [BibEntry], removed: &[RemovedDuplicate]) {
+    if removed.is_empty() {
+        return;
+    }
+    let mut mappings: HashMap<String, String> = HashMap::new();
+    for dup in removed {
+        if dup.removed != dup.kept {
+            mappings.insert(dup.removed.clone(), dup.kept.clone());
+        }
+    }
+    if mappings.is_empty() {
+        return;
+    }
+    // Resolve chains when an earlier survivor is later replaced (e.g. swap
+    // with a manually verified copy).
+    let keys: Vec<String> = mappings.keys().cloned().collect();
+    let max_hops = mappings.len();
+    for k in keys {
+        let mut target = mappings[&k].clone();
+        let mut hops = 0;
+        while let Some(next) = mappings.get(&target)
+            && hops < max_hops
+        {
+            target = next.clone();
+            hops += 1;
+        }
+        mappings.insert(k, target);
+    }
+    for entry in survivors {
+        entry.rewrite_references(&mappings);
+    }
 }
 
 /// The DOIs of entries that share a normalized title and type, or a DOI,

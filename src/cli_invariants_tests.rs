@@ -204,7 +204,7 @@ async fn test_undo_command_parses_and_dispatches() {
 
     let cli = parse_cli(&["dider", "undo", &bib_arg]).expect("undo parses");
     assert!(
-        dispatch_command(cli.command.expect("command"))
+        dispatch_command(cli.command.expect("command"), Default::default())
             .await
             .is_err()
     );
@@ -212,7 +212,9 @@ async fn test_undo_command_parses_and_dispatches() {
 
     std::fs::write(dir.path().join("refs.bib.bak"), "original\n").unwrap();
     let cli = parse_cli(&["dider", "undo", &bib_arg]).unwrap();
-    dispatch_command(cli.command.unwrap()).await.unwrap();
+    dispatch_command(cli.command.unwrap(), Default::default())
+        .await
+        .unwrap();
     assert_eq!(std::fs::read_to_string(&bib).unwrap(), "original\n");
 
     assert!(parse_cli(&["dider", "undo"]).is_err());

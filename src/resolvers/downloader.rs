@@ -258,6 +258,9 @@ impl Downloader {
     }
 
     async fn resolve_unpaywall_pdf(client: &Client, doi: &str) -> Option<String> {
+        if !crate::transport::current_policy().can_request_online() {
+            return None;
+        }
         let mut u = reqwest::Url::parse("https://api.unpaywall.org/v2/").ok()?;
         u.path_segments_mut().ok()?.extend(doi.split('/'));
         u.query_pairs_mut()
@@ -351,6 +354,10 @@ impl Downloader {
         vet_remote_url(&pdf_url)
             .await
             .with_context(|| format!("refusing unsafe PDF URL: {pdf_url}"))?;
+
+        if !crate::transport::current_policy().can_request_online() {
+            anyhow::bail!("offline: cannot download PDF from {pdf_url}");
+        }
 
         let res = client
             .get(&pdf_url)

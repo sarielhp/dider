@@ -110,6 +110,30 @@ fn load_or_init_target_db(target_resolved: &Path) -> anyhow::Result<crate::model
     }
 }
 
+fn insert_crossref_chain(
+    root_entry: &BibEntry,
+    main_map: &crate::models::KeyMap<'_>,
+    target_db: &mut BibDatabase,
+    target_str: &str,
+) {
+    let mut visited = std::collections::HashSet::new();
+    let mut next_parent = root_entry.fields.get("crossref").cloned();
+    while let Some(parent_key) = next_parent {
+        if !visited.insert(parent_key.clone()) || target_db.get(&parent_key).is_some() {
+            break;
+        }
+        let Some(&parent_entry) = main_map.get(parent_key.as_str()) else {
+            break;
+        };
+        next_parent = parent_entry.fields.get("crossref").cloned();
+        target_db.insert(parent_entry.clone());
+        println!(
+            "Added crossref dependency [{}] to {}.",
+            parent_key, target_str
+        );
+    }
+}
+
 async fn insert_matched_entries(
     keys: &[String],
     target_str: &str,
@@ -142,19 +166,10 @@ async fn insert_matched_entries(
                 )
                 .await;
             }
-            if let Some(parent_key) = new_entry.fields.get("crossref")
-                && target_db.get(parent_key).is_none()
-                && let Some(&parent_entry) = main_map.get(parent_key.as_str())
-            {
-                target_db.insert(parent_entry.clone());
-                println!(
-                    "Added crossref dependency [{}] to {}.",
-                    parent_key, target_str
-                );
-            }
-            target_db.insert(new_entry);
+            target_db.insert(new_entry.clone());
             println!("Added [{}] to {}.", key, target_str);
             added_count += 1;
+            insert_crossref_chain(&new_entry, &main_map, target_db, target_str);
         } else {
             eprintln!(
                 "Warning: Citation key '{}' not found in main_bib ({}).",
@@ -186,6 +201,7 @@ fn sync_macros_and_persist(
     // Nothing added and nothing resolved means nothing to write: do not
     // create an empty target or churn a backup.
     if added_count > 0 || !resolved_macros.is_empty() {
+        crate::cleanup::order_crossrefs(target_db);
         let formatted = formatter::format_bibliography(target_db);
         crate::fs_utils::backup_before_rewrite(target_resolved, formatted.as_bytes())?;
         crate::fs_utils::replace_atomically(target_resolved, formatted.as_bytes())?;
@@ -681,5 +697,74 @@ mod tests {
             !temp_dir.path().join("new.bib.lock").exists(),
             "lock file must be released on error"
         );
+    }
+
+    #[tokio::test]
+    async fn test_add_keys_places_crossref_parent_after_child() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let main_bib = temp_dir.path().join("main.bib");
+        let target_bib = temp_dir.path().join("paper.bib");
+        std::fs::write(
+            &main_bib,
+            "@inproceedings{child,\n  author = {A. Author},\n  title = {Child Paper},\n  crossref = {proc20}\n}\n\
+             @proceedings{proc20,\n  editor = {E. Editor},\n  title = {Proc. 2020},\n  year = {2020}\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            temp_dir.path().join("config.toml"),
+            format!("main_bib = \"{}\"\n", main_bib.display()),
+        )
+        .unwrap();
+        let _mutex = crate::config::TEST_ENV_MUTEX.lock().await;
+        let _guard = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", temp_dir.path());
+
+        add_keys_from_main_bib(
+            &["child".to_string()],
+            Some(target_bib.to_str().unwrap()),
+            true,
+        )
+        .await
+        .unwrap();
+        let content = std::fs::read_to_string(&target_bib).unwrap();
+        let child_pos = content.find("@inproceedings{child,").unwrap();
+        let parent_pos = content.find("@proceedings{proc20,").unwrap();
+        assert!(
+            child_pos < parent_pos,
+            "crossref target must follow child:\n{content}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_add_keys_pulls_transitive_crossref_chain() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let main_bib = temp_dir.path().join("main.bib");
+        let target_bib = temp_dir.path().join("paper.bib");
+        std::fs::write(
+            &main_bib,
+            "@inproceedings{leaf,\n  author = {A. Author},\n  title = {Leaf},\n  crossref = {mid}\n}\n\
+             @inproceedings{mid,\n  author = {B. Author},\n  title = {Mid},\n  crossref = {proc}\n}\n\
+             @proceedings{proc,\n  editor = {E. Editor},\n  title = {Proc. 2020},\n  year = {2020}\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            temp_dir.path().join("config.toml"),
+            format!("main_bib = \"{}\"\n", main_bib.display()),
+        )
+        .unwrap();
+        let _mutex = crate::config::TEST_ENV_MUTEX.lock().await;
+        let _guard = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", temp_dir.path());
+
+        add_keys_from_main_bib(
+            &["leaf".to_string()],
+            Some(target_bib.to_str().unwrap()),
+            true,
+        )
+        .await
+        .unwrap();
+        let content = std::fs::read_to_string(&target_bib).unwrap();
+        let leaf_pos = content.find("@inproceedings{leaf,").unwrap();
+        let mid_pos = content.find("@inproceedings{mid,").unwrap();
+        let proc_pos = content.find("@proceedings{proc,").unwrap();
+        assert!(leaf_pos < mid_pos && mid_pos < proc_pos, "{content}");
     }
 }

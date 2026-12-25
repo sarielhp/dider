@@ -59,8 +59,10 @@ fn searchable_text(entry: &crate::models::BibEntry) -> String {
 /// whitespace, so `G{\"o}del`, `Gödel`, and `godel` compare equal.
 pub(crate) fn fold_for_search(text: &str) -> String {
     // Bare letter commands (`{\o}`, `{\ss}`, `{\L}`) survive `strip_latex`;
-    // dropping the backslash leaves their ASCII spelling, except `\aa`.
-    let plain = Matcher::strip_latex(text)
+    // dropping the backslash leaves their ASCII spelling, except `\aa{}`/`\aa`
+    // (`COMMAND_RE` in `strip_latex` would erase `\aa{}` to empty string).
+    let pre = text.replace(r"\aa{}", "a").replace(r"\AA{}", "a");
+    let plain = Matcher::strip_latex(&pre)
         .replace(r"\aa", "a")
         .replace(r"\AA", "a");
     let mut out = String::with_capacity(plain.len());
@@ -239,6 +241,9 @@ mod tests {
         assert_eq!(fold_for_search("Go\u{308}del"), "godel");
         assert_eq!(fold_for_search(r"Stra{\ss}e"), "strasse");
         assert_eq!(fold_for_search("Straße"), "strasse");
+        assert_eq!(fold_for_search(r"\aa{}rhus"), "arhus");
+        assert_eq!(fold_for_search(r"{\aa}rhus"), "arhus");
+        assert_eq!(fold_for_search(r"\AA{}rhus"), "arhus");
         assert_eq!(fold_for_search("  Many\n   Spaces "), "many spaces");
         assert!(keys(&sample(), &["   "]).is_empty());
     }

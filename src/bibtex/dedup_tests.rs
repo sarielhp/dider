@@ -817,3 +817,41 @@ fn pages_dash_variants_compare_equal() {
     assert_eq!(normalize_pages("xi-xx"), normalize_pages("xi--xx"));
     assert_eq!(normalize_pages("e123"), "e123");
 }
+
+#[test]
+fn crossref_follows_merged_duplicate_survivor() {
+    let mut db = db_of(vec![
+        entry(
+            "proc_a",
+            "proceedings",
+            &[("title", "Proc. 2020"), ("year", "2020")],
+        ),
+        entry(
+            "proc_b",
+            "proceedings",
+            &[
+                ("title", "Proc. 2020"),
+                ("year", "2020"),
+                ("dider_verified", "true"),
+            ],
+        ),
+        entry(
+            "paper",
+            "inproceedings",
+            &[
+                ("title", "Paper"),
+                ("author", "Smith, A."),
+                ("crossref", "proc_a"),
+            ],
+        ),
+    ]);
+    let report = remove_duplicates(&mut db);
+    assert_eq!(report.removed.len(), 1);
+    assert_eq!(report.removed[0].removed, "proc_a");
+    assert_eq!(report.removed[0].kept, "proc_b");
+    let paper = db.get("paper").unwrap();
+    assert_eq!(
+        paper.fields.get("crossref").map(String::as_str),
+        Some("proc_b")
+    );
+}

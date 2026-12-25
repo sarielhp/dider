@@ -317,3 +317,38 @@ fn test_apply_doi_status_drops_unchecked_and_strips_dead() {
         ]
     );
 }
+
+#[test]
+fn test_authors_disagree_checks_all_candidate_authors() {
+    let mut entry = BibEntry::new("jones2020", "article");
+    entry
+        .fields
+        .insert("title".to_string(), "Shared Paper Title".to_string());
+    entry
+        .fields
+        .insert("author".to_string(), "Bob Jones".to_string());
+    entry.fields.insert("year".to_string(), "2020".to_string());
+    entry
+        .fields
+        .insert("journal".to_string(), "J. Test".to_string());
+
+    let mut multi_author_cand = Candidate {
+        source: "crossref".to_string(),
+        title: Some("Shared Paper Title".to_string()),
+        authors: vec!["Alice Smith".to_string(), "Bob Jones".to_string()],
+        year: Some("2020".to_string()),
+        journal: Some("J. Test".to_string()),
+        doi: Some("10.1000/shared".to_string()),
+        ..Default::default()
+    };
+    assert_eq!(
+        record_alternatives(&mut entry, &[(multi_author_cand.clone(), 0.92)], 0.82),
+        vec!["doi_alt"]
+    );
+
+    multi_author_cand.authors = vec!["Carol Clark".to_string(), "Dan Davis".to_string()];
+    let mut entry2 = BibEntry::new("jones2020", "article");
+    entry2.fields = entry.fields.clone();
+    entry2.fields.remove("doi_alt");
+    assert!(record_alternatives(&mut entry2, &[(multi_author_cand, 0.92)], 0.82).is_empty());
+}

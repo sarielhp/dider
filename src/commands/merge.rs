@@ -56,7 +56,7 @@ pub async fn run(
     let mut merged_bib = Merger::merge_with_options(&source_bib, target_bib, options);
 
     let config = Config::load();
-    if !no_enrich && config.auto_enrich {
+    if !no_enrich && config.auto_enrich && initial_len < merged_bib.entries.len() {
         for entry in &mut merged_bib.entries[initial_len..] {
             let _ = crate::enricher::Enricher::auto_enrich_single_entry(
                 entry,
@@ -67,6 +67,7 @@ pub async fn run(
         }
     }
 
+    crate::cleanup::order_crossrefs(&mut merged_bib);
     let formatted = formatter::format_bibliography(&merged_bib);
 
     crate::fs_utils::backup_before_rewrite(&target_path, formatted.as_bytes())?;
@@ -533,6 +534,42 @@ mod tests {
                 "% ----",
                 "% TODO"
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn test_merge_orders_crossref_parent_after_child() {
+        let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+        let temp_dir = tempfile::tempdir().unwrap();
+        let target_file = temp_dir.path().join("target.bib");
+        let source_file = temp_dir.path().join("source.bib");
+        std::fs::write(
+            &target_file,
+            "@proceedings{p2, title = {Proc. 2021}, year = {2021}}\n\
+             @article{k1, author = {A}, title = {Alpha}, year = {2020}}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            &source_file,
+            "@inproceedings{k2, author = {B}, title = {Beta}, crossref = {p2}}\n",
+        )
+        .unwrap();
+        run(
+            &source_file.to_string_lossy(),
+            Some(target_file.to_string_lossy().to_string()),
+            None,
+            true,
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+        let content = std::fs::read_to_string(&target_file).unwrap();
+        let child_pos = content.find("@inproceedings{k2,").unwrap();
+        let parent_pos = content.find("@proceedings{p2,").unwrap();
+        assert!(
+            child_pos < parent_pos,
+            "crossref parent must follow child:\n{content}"
         );
     }
 }

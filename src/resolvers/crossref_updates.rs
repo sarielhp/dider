@@ -400,7 +400,8 @@ fn apply_update_token(notice: &mut UpdateNotice, token: &str) {
 /// Builds the Crossref works URL; the DOI is percent-encoded per path segment.
 pub(crate) fn works_url(clean_doi: &str) -> anyhow::Result<String> {
     anyhow::ensure!(
-        crate::matcher::DOI_OK.is_match(clean_doi),
+        crate::matcher::DOI_OK.is_match(clean_doi)
+            && !clean_doi.split('/').any(|s| s == "." || s == ".."),
         "refusing malformed DOI: {clean_doi:?}"
     );
     let mut u = reqwest::Url::parse("https://api.crossref.org/works/")?;

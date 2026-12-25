@@ -495,6 +495,12 @@ pub(super) struct ScanData {
     quoted_heads: Vec<(usize, usize)>,
     /// Offsets of commented-out `@` signs (see `Scanner::commented_ats`).
     commented_ats: Vec<usize>,
+    /// Byte offsets masked to spaces in the validation-only copy passed to
+    /// `biblatex`: unescaped `"` inside `{...}` within quoted values (biblatex
+    /// does not track brace depth inside `"..."`), and unescaped `$` inside
+    /// braced or quoted values (biblatex treats `$` inside `\url{...}` or
+    /// prose as an unclosed math delimiter, unlike BibTeX 0.99e and nom).
+    biblatex_masked_bytes: Vec<usize>,
 }
 
 pub(super) fn scan_source(content: &str) -> Option<ScanData> {
@@ -548,10 +554,33 @@ pub(super) fn scan_source(content: &str) -> Option<ScanData> {
     Some(data)
 }
 
+fn odd_preceding_backslashes(bytes: &[u8], offset: usize) -> bool {
+    let mut count = 0usize;
+    let mut i = offset;
+    while i > 0 && bytes[i - 1] == b'\\' {
+        count += 1;
+        i -= 1;
+    }
+    count % 2 == 1
+}
+
 impl ScanData {
     fn note_references(&mut self, pieces: &[Piece]) {
-        for p in pieces.iter().filter(|p| p.is_name()) {
-            self.references.insert(p.text.to_string());
+        for p in pieces {
+            if p.is_name() {
+                self.references.insert(p.text.to_string());
+            } else if matches!(p.kind, PieceKind::Braced | PieceKind::Quoted)
+                && (p.text.contains('$') || (p.kind == PieceKind::Quoted && p.text.contains('"')))
+            {
+                let bytes = p.text.as_bytes();
+                for (offset, &b) in bytes.iter().enumerate() {
+                    let mask_dquote = p.kind == PieceKind::Quoted && b == b'"';
+                    let mask_dollar = b == b'$';
+                    if (mask_dquote || mask_dollar) && !odd_preceding_backslashes(bytes, offset) {
+                        self.biblatex_masked_bytes.push(p.start + 1 + offset);
+                    }
+                }
+            }
         }
     }
 
@@ -617,17 +646,34 @@ impl ScanData {
                 let _ = write!(placeholders, "\n@string{{{name} = {{}}}}");
             }
         }
-        if self.preamble_spans.is_empty() && placeholders.is_empty() {
+        if self.preamble_spans.is_empty()
+            && placeholders.is_empty()
+            && self.biblatex_masked_bytes.is_empty()
+        {
             return std::borrow::Cow::Borrowed(content);
         }
-        let mut text = String::with_capacity(content.len() + placeholders.len());
+        let mut masked_cow = std::borrow::Cow::Borrowed(content);
+        if !self.biblatex_masked_bytes.is_empty() {
+            let mut bytes = content.as_bytes().to_vec();
+            for &at in &self.biblatex_masked_bytes {
+                bytes[at] = b' ';
+            }
+            masked_cow = std::borrow::Cow::Owned(
+                String::from_utf8(bytes).unwrap_or_else(|_| content.to_string()),
+            );
+        }
+        let src = masked_cow.as_ref();
+        if self.preamble_spans.is_empty() && placeholders.is_empty() {
+            return masked_cow;
+        }
+        let mut text = String::with_capacity(src.len() + placeholders.len());
         let mut pos = 0;
         for &(start, end) in &self.preamble_spans {
-            text.push_str(&content[pos..start]);
+            text.push_str(&src[pos..start]);
             text.push_str("@preamble{\"validated\"}");
             pos = end;
         }
-        text.push_str(&content[pos..]);
+        text.push_str(&src[pos..]);
         text.push_str(&placeholders);
         text.push('\n');
         std::borrow::Cow::Owned(text)

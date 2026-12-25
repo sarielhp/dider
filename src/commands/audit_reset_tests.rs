@@ -269,3 +269,50 @@ fn design_question_crossref_parent_after_child_in_output() {
         "desired: crossref child before its target\n{out}"
     );
 }
+
+#[test]
+fn test_same_bucket_crossref_parent_follows_child() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
+    let mut parent = BibEntry::new("a_proc", "proceedings");
+    parent
+        .fields
+        .insert("title".to_string(), "Proc Foo".to_string());
+    let mut child = BibEntry::new("z_child", "inproceedings");
+    child
+        .fields
+        .insert("title".to_string(), "Child".to_string());
+    child
+        .fields
+        .insert("crossref".to_string(), "a_proc".to_string());
+    let items = vec![
+        AuditedItem {
+            entry: parent,
+            status: AuditStatus::Verified {
+                source: "doi".to_string(),
+                resolved_title: "Proc Foo".to_string(),
+                fixed_doi: None,
+            },
+            banner: None,
+            updates: UpdateCheck::default(),
+        },
+        AuditedItem {
+            entry: child,
+            status: AuditStatus::Verified {
+                source: "doi".to_string(),
+                resolved_title: "Child".to_string(),
+                fixed_doi: None,
+            },
+            banner: None,
+            updates: UpdateCheck::default(),
+        },
+    ];
+    let mut db = BibDatabase::new();
+    let out =
+        partition_and_format_bibliography(&items, &ShortcutRegistry::default(), true, &mut db);
+    let child_pos = out.find("z_child").expect("child present");
+    let parent_pos = out.find("a_proc").expect("parent present");
+    assert!(
+        child_pos < parent_pos,
+        "expected crossref child before parent in same section:\n{out}"
+    );
+}

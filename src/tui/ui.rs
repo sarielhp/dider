@@ -11,6 +11,16 @@ use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragra
 /// Draws the full TUI frame.
 pub fn draw(frame: &mut Frame, app: &App) {
     let area = frame.area();
+    if area.width < 40 || area.height < 12 {
+        let msg = Paragraph::new(
+            "Terminal too small (need >= 40x12).\nResize window or press q to quit.",
+        )
+        .wrap(Wrap { trim: false })
+        .style(Style::default().fg(Color::Yellow))
+        .block(Block::default().borders(Borders::ALL).title(" dider tui "));
+        frame.render_widget(msg, area);
+        return;
+    }
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -53,25 +63,28 @@ fn render_header(frame: &mut Frame, app: &App, area: Rect) {
         Span::styled(" [2] All Commands ", tab2_style),
         Span::raw("   "),
     ];
+    let badge = app.workspace.summary_badge();
     if app.input_mode == InputMode::Filtering || !app.filter_query.is_empty() {
+        let cursor = if app.input_mode == InputMode::Filtering {
+            "▏"
+        } else {
+            ""
+        };
+        let inner_w = area.width.saturating_sub(2) as usize;
+        let tabs_w = 48usize;
+        let chrome_w = 3 + cursor.chars().count();
+        let budget = inner_w.saturating_sub(tabs_w + badge.chars().count() + chrome_w);
+        let shown = if budget >= 4 {
+            tail_window(&app.filter_query, budget)
+        } else {
+            tail_window(&app.filter_query, 8)
+        };
         spans.push(Span::styled(
-            format!(
-                "/{}{}",
-                app.filter_query,
-                if app.input_mode == InputMode::Filtering {
-                    "▏"
-                } else {
-                    ""
-                }
-            ),
+            format!("/{shown}{cursor}  "),
             Style::default().fg(Color::Yellow),
         ));
-    } else {
-        spans.push(Span::styled(
-            app.workspace.summary_badge(),
-            Style::default().fg(Color::DarkGray),
-        ));
     }
+    spans.push(Span::styled(badge, Style::default().fg(Color::DarkGray)));
 
     let header = Paragraph::new(Line::from(spans)).block(
         Block::default()
@@ -189,10 +202,11 @@ fn render_form_pane(frame: &mut Frame, app: &App, area: Rect) {
             .add_modifier(Modifier::BOLD),
     ))));
 
+    let max_val_width = area.width.saturating_sub(35).max(8) as usize;
     for (i, field) in spec.fields.iter().enumerate() {
         let val = &app.form_values[i];
         let editing = app.input_mode == InputMode::EditingText && app.field_idx == i + 1;
-        items.push(render_field_row(field, val, editing));
+        items.push(render_field_row(field, val, editing, max_val_width));
     }
 
     let widget = List::new(items)
@@ -214,7 +228,12 @@ fn render_form_pane(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_stateful_widget(widget, area, &mut state);
 }
 
-fn render_field_row(field: &FieldSpec, val: &FieldValue, editing: bool) -> ListItem<'static> {
+fn render_field_row(
+    field: &FieldSpec,
+    val: &FieldValue,
+    editing: bool,
+    max_val_width: usize,
+) -> ListItem<'static> {
     let req_mark = if field.required && val.is_empty() {
         Span::styled(
             "* ",
@@ -245,9 +264,11 @@ fn render_field_row(field: &FieldSpec, val: &FieldValue, editing: bool) -> ListI
         (FieldKind::FilePicker(_), FieldValue::Text(s)) => {
             let suffix = if editing { "▏" } else { "" };
             let shown = if s.is_empty() && !editing {
-                "(none — Space/Enter)"
+                "(none — Space/Enter)".to_string()
+            } else if editing {
+                tail_window(s, max_val_width.saturating_sub(5))
             } else {
-                s.as_str()
+                s.clone()
             };
             let style = if editing {
                 Style::default().fg(Color::Yellow)
@@ -261,9 +282,11 @@ fn render_field_row(field: &FieldSpec, val: &FieldValue, editing: bool) -> ListI
         (FieldKind::Text, FieldValue::Text(s)) => {
             let suffix = if editing { "▏" } else { "" };
             let shown = if s.is_empty() && !editing {
-                "(Enter to type)"
+                "(Enter to type)".to_string()
+            } else if editing {
+                tail_window(s, max_val_width.saturating_sub(1))
             } else {
-                s.as_str()
+                s.clone()
             };
             let style = if editing {
                 Style::default().fg(Color::Yellow)
@@ -282,6 +305,19 @@ fn render_field_row(field: &FieldSpec, val: &FieldValue, editing: bool) -> ListI
         Span::raw(" "),
         value_span,
     ]))
+}
+
+fn tail_window(s: &str, max_chars: usize) -> String {
+    let limit = max_chars.max(4);
+    let count = s.chars().count();
+    if count <= limit {
+        return s.to_string();
+    }
+    let skip = count - (limit - 1);
+    let mut out = String::with_capacity(s.len());
+    out.push('…');
+    out.extend(s.chars().skip(skip));
+    out
 }
 
 fn render_detail_pane(frame: &mut Frame, app: &App, area: Rect) {
@@ -332,7 +368,7 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
         InputMode::EditingText => " Editing: type text  Backspace:delete  Enter/Esc:done",
         InputMode::Filtering => " Filter: type query  Backspace:delete  Enter:apply  Esc:clear",
         InputMode::Normal => {
-            " Tab/1/2:tab  /:filter  ↑↓:nav  Enter:select/edit  Space/←→:toggle/cycle  r:run  E:examples  ?:help  q:quit"
+            " Tab:tab  /:filter  ↑↓:nav  Enter:edit  Space:toggle  r:run  E:ex  ?:help  q:quit"
         }
     };
     let footer = Paragraph::new(vec![
@@ -344,7 +380,7 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn render_help_overlay(frame: &mut Frame, area: Rect) {
-    let popup = centered_rect(64, 58, area);
+    let popup = centered_rect(78, 68, area);
     frame.render_widget(Clear, popup);
     let lines = vec![
         Line::from(Span::styled(

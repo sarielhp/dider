@@ -90,6 +90,16 @@ impl<'a> ExportContext<'a> {
         }
         let parent = self.db.get(entry.fields.get("crossref")?.trim())?;
         if name == "booktitle" {
+            let parent_is_child = matches!(
+                parent.entry_type.to_ascii_lowercase().as_str(),
+                "inproceedings" | "incollection" | "inbook" | "article"
+            );
+            if parent_is_child {
+                return self
+                    .own_value(parent, "booktitle")
+                    .or_else(|| self.inherited_at(parent, name, depth + 1))
+                    .or_else(|| self.own_value(parent, "title"));
+            }
             return self
                 .own_value(parent, "booktitle")
                 .or_else(|| self.own_value(parent, "title"))
@@ -167,17 +177,21 @@ fn strip_delimiters(s: &str) -> Option<&str> {
 
 fn one_group(s: &str) -> bool {
     let mut depth = 0usize;
+    let mut escaped = false;
     for (i, c) in s.char_indices() {
-        match c {
-            '{' => depth += 1,
-            '}' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
-                    return i + 1 == s.len();
+        if !escaped {
+            match c {
+                '{' => depth += 1,
+                '}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return i + 1 == s.len();
+                    }
                 }
+                _ => {}
             }
-            _ => {}
         }
+        escaped = c == '\\' && !escaped;
     }
     false
 }
@@ -260,6 +274,10 @@ fn plain_url(value: &str) -> String {
     } else {
         v
     };
+    unescape_url_escapes(v)
+}
+
+pub(super) fn unescape_url_escapes(v: &str) -> String {
     let mut out = String::with_capacity(v.len());
     let mut chars = v.chars();
     while let Some(c) = chars.next() {

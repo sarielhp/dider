@@ -178,8 +178,8 @@ impl SemanticScholarResolver {
             return false;
         }
 
-        let cand_author = cand.authors.first().map(|s| s.as_str());
-        if check_author_mismatch(cited_author, cand_author) && sim < 0.88 {
+        let cand_author = (!cand.authors.is_empty()).then(|| cand.authors.join(" and "));
+        if check_author_mismatch(cited_author, cand_author.as_deref()) && sim < 0.88 {
             return false;
         }
 
