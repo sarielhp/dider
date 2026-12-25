@@ -22,6 +22,7 @@ pub(super) struct AuditOutcome {
 /// Where the audited bibliography went.
 pub(super) enum Destination {
     DryRun,
+    AlreadyAudited,
     Output {
         path: String,
         backup: Option<PathBuf>,
@@ -132,10 +133,17 @@ pub(super) fn emit_report(
     destination: &Destination,
 ) -> anyhow::Result<()> {
     if args.json {
+        if let Some(note) = cached_audit_note(&outcome.items) {
+            eprintln!("{note}");
+        }
         return crate::ui::print_json(&build_json_report(args, outcome, destination));
     }
     let (backup, message) = match destination {
         Destination::DryRun => (None, "[Dry run: no files modified]".to_string()),
+        Destination::AlreadyAudited => (
+            None,
+            "Already audited (no changes; pass --reset to re-audit).".to_string(),
+        ),
         Destination::Output { path, backup } => (
             backup.as_deref(),
             format!("Audited bibliography written to {path}."),
@@ -147,6 +155,23 @@ pub(super) fn emit_report(
     };
     print_citation_integrity_report(&outcome.items, backup, &message);
     Ok(())
+}
+
+fn cached_audit_note(audited: &[AuditedItem]) -> Option<String> {
+    let cached = audited.iter().filter(|a| a.cached_audit).count();
+    if cached == 0 {
+        return None;
+    }
+    if cached == audited.len() {
+        Some(format!(
+            "All {cached} entry(ies) were already audited (pass --reset to re-audit from scratch)."
+        ))
+    } else {
+        Some(format!(
+            "Reused prior audit for {cached} of {} entry(ies) (pass --reset to re-audit all).",
+            audited.len()
+        ))
+    }
 }
 
 /// The `dider audit --json` document. Field names are part of the CLI
@@ -235,6 +260,7 @@ pub(super) fn build_json_report<'a>(
 ) -> AuditJson<'a> {
     let (mode, written_to, backup) = match destination {
         Destination::DryRun => ("dry_run", None, None),
+        Destination::AlreadyAudited => ("in_place", None, None),
         Destination::Output { path, backup } => (
             "output",
             Some(path.clone()),
@@ -281,6 +307,9 @@ fn print_citation_integrity_report(
     print_flagged_anomalies(audited);
     print_publisher_notices(audited);
     print_audit_verdict(&AuditSummary::from_items(audited));
+    if let Some(note) = cached_audit_note(audited) {
+        println!("{note}");
+    }
     if let Some(bak) = bak_path {
         println!("Created safety backup copy at {}.", bak.display());
     }

@@ -214,7 +214,7 @@ pub(crate) fn load_main_bib() -> anyhow::Result<(PathBuf, BibDatabase)> {
 
 pub(crate) fn load_or_init_target_bib(
     target_path: &Path,
-    source_db: &BibDatabase,
+    _source_db: &BibDatabase,
 ) -> anyhow::Result<BibDatabase> {
     if target_path.exists() {
         crate::parser::load_bib_file(target_path)
@@ -225,11 +225,9 @@ pub(crate) fn load_or_init_target_bib(
         {
             std::fs::create_dir_all(parent)?;
         }
-        // Macros are added later, restricted to those the extracted entries
-        // actually reference (see `sync_macros_and_preambles`).
-        let mut db = BibDatabase::new();
-        db.preambles = source_db.preambles.clone();
-        Ok(db)
+        // Macros and preambles are added later, restricted to those the
+        // extracted entries actually reference (see `sync_macros_and_preambles`).
+        Ok(BibDatabase::new())
     }
 }
 

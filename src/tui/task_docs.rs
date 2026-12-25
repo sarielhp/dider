@@ -16,6 +16,7 @@ const COMMAND_GUIDES: &[(&[&str], &str)] = &[
         &["clean", "audit"],
         "Audits every entry in a .bib file for authenticity, mismatched metadata, and publisher notices:\n\
          - Normalizes syntax/entities and collapses exact duplicates before querying.\n\
+         - Reuses prior dider_audit stamps (VERIFIED, UNVERIFIED, unfixed HALLUCINATION) without re-querying unless --reset (-r) is provided; transient unreachable failures and replaced identifiers are always re-checked.\n\
          - Checks declared DOIs and arXiv eprints against registries (including secondary eprints on DOI-verified and MANUAL entries). Flags missing/fabricated DOIs, mismatched titles, and disjoint authors.\n\
          - Checks Crossref / Retraction Watch for retractions, withdrawals, and corrections.\n\
          - Groups output into Verified, Historical (<1950), Unverified, and Hallucinations with %% dider-audit banners. Demotes bad DOIs/eprints to *_wrong without touching valid DOIs.\n\n\

@@ -650,6 +650,41 @@ async fn test_output_target_bib_destination() {
     assert!(content.contains("@article{key1"));
 }
 
+#[test]
+fn test_sync_required_preambles_filters_unused_and_keeps_transitive_and_global() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
+    let source = crate::parser::parse_bib(concat!(
+        "@string{PMAC = \"GlobalText\"}\n",
+        "@string{V = \"\\mymacro{Venue}\"}\n",
+        "@string{UNUSED_M = \"\\unusedm{Nope}\"}\n",
+        "@preamble{\"\\providecommand{\\usedentry}[1]{#1}\"}\n",
+        "@preamble{\"\\providecommand{\\helper}[1]{#1}\"}\n",
+        "@preamble{\"\\providecommand{\\mymacro}[1]{\\helper{#1}}\"}\n",
+        "@preamble{\"\\providecommand{\\unusedcmd}[1]{}\"}\n",
+        "@preamble{\"\\providecommand{\\unusedm}[1]{}\"}\n",
+        "@preamble{\"\\hyphenation{op-tical net-works}\"}\n",
+        "@preamble{\"pre \" # PMAC # \"\"}\n",
+        "@article{k, author={A}, title={\\usedentry{T}}, journal=V, year={2020}}\n",
+    ))
+    .unwrap();
+    let mut target = BibDatabase::new();
+    sync_keys_to_db(&["k".into()], &source, &mut target);
+    let joined = target.preambles.join("\n");
+    assert!(joined.contains("\\usedentry"), "{joined}");
+    assert!(joined.contains("\\mymacro"), "{joined}");
+    assert!(joined.contains("\\helper"), "{joined}");
+    assert!(joined.contains("\\hyphenation"), "{joined}");
+    assert!(joined.contains("PMAC"), "{joined}");
+    assert!(!joined.contains("\\unusedcmd"), "{joined}");
+    assert!(!joined.contains("\\unusedm"), "{joined}");
+    assert!(
+        target.macros.iter().any(|(n, _)| n == "PMAC"),
+        "macro referenced by kept global preamble must be pulled: {:?}",
+        target.macros
+    );
+    assert!(!target.macros.iter().any(|(n, _)| n == "UNUSED_M"));
+}
+
 #[path = "extract_pipeline_tests.rs"]
 mod pipeline_tests;
 

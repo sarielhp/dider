@@ -289,6 +289,13 @@ fn local_paper_check_tasks(ws: &LocalWorkspace) -> Vec<CommandSpec> {
                 bib_pos(ws, "Path to .bib file to audit"),
                 in_place_opt("Write in place (-i)"),
                 out_opt("Write the triaged/audited bibliography to another file (clears -i)."),
+                field_bool(
+                    "reset",
+                    "Reset & re-audit (-r)",
+                    "Strip prior dider_audit stamps and re-audit all entries from scratch.",
+                    "-r",
+                    false,
+                ),
                 strip_junk_opt(),
                 no_backup_opt(),
                 json_opt(),

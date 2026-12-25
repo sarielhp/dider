@@ -455,3 +455,147 @@ async fn test_prune_rolls_back_when_backup_cannot_be_written() {
     assert_eq!(std::fs::read_to_string(&target).unwrap(), THREE_ENTRY_BIB);
     assert!(bak_dir.join("keep").exists());
 }
+
+#[tokio::test]
+async fn test_extract_uses_declared_bib_under_nocfg_without_source() {
+    let _guard = TEST_MUTEX.lock().await;
+    let _nocfg = crate::config::TestNocfgGuard::set(true);
+    let temp_dir = tempfile::tempdir().unwrap();
+    let tex = temp_dir.path().join("paper.tex");
+    std::fs::write(&tex, "\\cite{declared_ref}\n\\bibliography{refs}\n").unwrap();
+    std::fs::write(
+        temp_dir.path().join("refs.bib"),
+        "@article{declared_ref, author = {A}, title = {Declared}, journal = {J}, year = {2021}}\n",
+    )
+    .unwrap();
+    let out = temp_dir.path().join("sub.bib");
+    let opts = ExtractOptions {
+        no_compile: true,
+        no_enrich: true,
+        offline: true,
+        no_ai: true,
+        ..ExtractOptions::default()
+    };
+    run_extract(tex.to_str().unwrap(), &[], None, opts)
+        .await
+        .unwrap();
+    let default_out = std::fs::read_to_string(temp_dir.path().join("paper.bib")).unwrap();
+    assert!(
+        default_out.contains("@article{declared_ref,"),
+        "{default_out}"
+    );
+
+    run_extract(
+        tex.to_str().unwrap(),
+        &[],
+        Some(out.to_str().unwrap()),
+        opts,
+    )
+    .await
+    .unwrap();
+    let custom_out = std::fs::read_to_string(&out).unwrap();
+    assert!(
+        custom_out.contains("@article{declared_ref,"),
+        "{custom_out}"
+    );
+}
+
+#[tokio::test]
+async fn test_extract_uses_declared_bib_from_bibinputs() {
+    let _guard = TEST_MUTEX.lock().await;
+    let _nocfg = crate::config::TestNocfgGuard::set(true);
+    let temp_dir = tempfile::tempdir().unwrap();
+    let ext_dir = temp_dir.path().join("bibdir");
+    std::fs::create_dir_all(&ext_dir).unwrap();
+    std::fs::write(
+        ext_dir.join("ext.bib"),
+        "@article{ext_key, author = {E}, title = {External}, journal = {J}, year = {2022}}\n",
+    )
+    .unwrap();
+    let _bibinputs = crate::config::TestEnvGuard::set("BIBINPUTS", &ext_dir);
+    let tex = temp_dir.path().join("paper.tex");
+    std::fs::write(&tex, "\\cite{ext_key}\n\\bibliography{ext}\n").unwrap();
+    let opts = ExtractOptions {
+        no_compile: true,
+        no_enrich: true,
+        offline: true,
+        no_ai: true,
+        ..ExtractOptions::default()
+    };
+    run_extract(tex.to_str().unwrap(), &[], None, opts)
+        .await
+        .unwrap();
+    let written = std::fs::read_to_string(temp_dir.path().join("paper.bib")).unwrap();
+    assert!(written.contains("@article{ext_key,"), "{written}");
+}
+
+#[tokio::test]
+async fn test_extract_excludes_target_from_declared_and_falls_back_to_main_bib() {
+    let _guard = TEST_MUTEX.lock().await;
+    let _nocfg = crate::config::TestNocfgGuard::set(false);
+    let temp_dir = tempfile::tempdir().unwrap();
+    let (_main_bib, _cfg, _env_guard) = setup_test_config_and_bib(temp_dir.path(), THREE_ENTRY_BIB);
+    let tex = temp_dir.path().join("paper.tex");
+    std::fs::write(&tex, "\\cite{a}\n\\bibliography{paper}\n").unwrap();
+    let opts = ExtractOptions {
+        no_compile: true,
+        no_enrich: true,
+        offline: true,
+        no_ai: true,
+        ..ExtractOptions::default()
+    };
+    // Before paper.bib exists.
+    run_extract(tex.to_str().unwrap(), &[], None, opts)
+        .await
+        .unwrap();
+    let first = std::fs::read_to_string(temp_dir.path().join("paper.bib")).unwrap();
+    assert!(first.contains("@article{a,"), "{first}");
+
+    // When paper.bib already exists as target with different content, exclude self
+    // and still pull `a` from main_bib.
+    std::fs::write(
+        temp_dir.path().join("paper.bib"),
+        "@misc{existing, title = {Keep}}\n",
+    )
+    .unwrap();
+    run_extract(tex.to_str().unwrap(), &[], None, opts)
+        .await
+        .unwrap();
+    let second = std::fs::read_to_string(temp_dir.path().join("paper.bib")).unwrap();
+    assert!(second.contains("@misc{existing,"), "{second}");
+    assert!(second.contains("@article{a,"), "{second}");
+}
+
+#[tokio::test]
+async fn test_extract_explicit_source_overrides_declared_bib() {
+    let _guard = TEST_MUTEX.lock().await;
+    let _nocfg = crate::config::TestNocfgGuard::set(true);
+    let temp_dir = tempfile::tempdir().unwrap();
+    let tex = temp_dir.path().join("paper.tex");
+    std::fs::write(&tex, "\\cite{k}\n\\bibliography{refs}\n").unwrap();
+    std::fs::write(
+        temp_dir.path().join("refs.bib"),
+        "@misc{k, title = {FromDeclared}}\n",
+    )
+    .unwrap();
+    let explicit = temp_dir.path().join("override.bib");
+    std::fs::write(&explicit, "@misc{k, title = {FromExplicit}}\n").unwrap();
+    let opts = ExtractOptions {
+        no_compile: true,
+        no_enrich: true,
+        offline: true,
+        no_ai: true,
+        ..ExtractOptions::default()
+    };
+    run_extract(
+        tex.to_str().unwrap(),
+        &[explicit.to_string_lossy().into_owned()],
+        None,
+        opts,
+    )
+    .await
+    .unwrap();
+    let written = std::fs::read_to_string(temp_dir.path().join("paper.bib")).unwrap();
+    assert!(written.contains("FromExplicit"), "{written}");
+    assert!(!written.contains("FromDeclared"), "{written}");
+}

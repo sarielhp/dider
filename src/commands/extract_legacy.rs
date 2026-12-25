@@ -4,7 +4,7 @@
 
 use super::pipeline::auto_enrich_missing_entries;
 use super::sources::{is_target_main_bib, load_main_bib};
-use super::sync::{collect_cited_entries, effective_cited_keys};
+use super::sync::{collect_cited_entries, effective_cited_keys, sync_macros_and_preambles};
 use super::{ExtractOptions, LEGACY_DEFAULT_OUTPUT, LatexExtractOptions, run_extract};
 use crate::config::Config;
 use crate::formatter;
@@ -106,6 +106,7 @@ pub(crate) async fn run_legacy(
     // so the extracted file stays self-contained.
     let shortcuts = crate::shortcut_registry::ShortcutRegistry::load(None);
     extracted_bib.resolve_macros_from_shortcuts(&shortcuts, Some(&main_bib));
+    sync_macros_and_preambles(&main_bib, &mut extracted_bib);
 
     let formatted = formatter::format_bibliography(&extracted_bib);
     crate::fs_utils::backup_before_rewrite(&out_path, formatted.as_bytes())?;

@@ -80,6 +80,8 @@ impl<'a> Linter<'a> {
         self.check_duplicates();
         self.check_cleanup();
         self.check_undefined_macros();
+        self.errors
+            .extend(check_leeni_alt_entries_and_macros(self.bib));
         for entry in self.bib.iter() {
             self.check_required_fields(entry);
             self.check_venue_shortcuts(entry);
@@ -467,6 +469,41 @@ impl<'a> Linter<'a> {
     fn add_warning(&mut self, entry: &BibEntry, msg: &str) {
         self.warnings.push(format!("[{}] {}", entry.key, msg));
     }
+}
+
+/// If `name` is an unresolved `leeni --bib-fix` conflict stub (`<base>_leeni_alt_<N>`),
+/// returns `<base>`.
+pub(crate) fn leeni_alt_base(name: &str) -> Option<&str> {
+    let (base, suffix) = name.rsplit_once("_leeni_alt_")?;
+    (!base.is_empty() && !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()))
+        .then_some(base)
+}
+
+pub(crate) fn leeni_alt_entry_error(key: &str, base: &str) -> String {
+    format!(
+        "[{key}] unresolved leeni --bib-fix alternative for '{base}'; keep one version under '{base}' and delete the rest"
+    )
+}
+
+pub(crate) fn leeni_alt_macro_error(name: &str, base: &str) -> String {
+    format!(
+        "@string '{name}' is an unresolved leeni --bib-fix alternative for '{base}'; keep one definition under '{base}' and delete the rest"
+    )
+}
+
+pub(crate) fn check_leeni_alt_entries_and_macros(bib: &BibDatabase) -> Vec<String> {
+    let mut errors = Vec::new();
+    for entry in &bib.entries {
+        if let Some(base) = leeni_alt_base(&entry.key) {
+            errors.push(leeni_alt_entry_error(&entry.key, base));
+        }
+    }
+    for (name, _) in &bib.macros {
+        if let Some(base) = leeni_alt_base(name) {
+            errors.push(leeni_alt_macro_error(name, base));
+        }
+    }
+    errors
 }
 
 #[cfg(test)]

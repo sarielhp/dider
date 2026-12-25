@@ -1152,3 +1152,31 @@ fn design_question_single_word_braced_string_value_is_literal() {
     );
     assert!(r.errors.is_empty(), "{:?}", r.errors);
 }
+
+#[test]
+fn test_leeni_alt_entries_and_macros_are_lint_errors() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
+    let r = lint_text(concat!(
+        "@string{SOCG_leeni_alt_2 = {SoCG alt}}\n",
+        "@article{Knuth84, author={A}, title={T}, journal={JOT}, year={1984}}\n",
+        "@article{Knuth84_leeni_alt_2, author={A}, title={T2}, journal={JOT}, year={1984}}\n",
+        "@article{key_leeni_alt_foo, author={B}, title={T3}, journal={JOT}, year={2020}}\n",
+    ));
+    assert!(
+        has(
+            &r.errors,
+            "[Knuth84_leeni_alt_2] unresolved leeni --bib-fix alternative for 'Knuth84'"
+        ),
+        "{:?}",
+        r.errors
+    );
+    assert!(
+        has(
+            &r.errors,
+            "@string 'SOCG_leeni_alt_2' is an unresolved leeni --bib-fix alternative for 'SOCG'"
+        ),
+        "{:?}",
+        r.errors
+    );
+    assert!(!has(&r.errors, "key_leeni_alt_foo"), "{:?}", r.errors);
+}

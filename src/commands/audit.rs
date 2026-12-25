@@ -97,6 +97,9 @@ pub struct AuditedItem {
     /// Publisher update notices (retraction, correction, ...); orthogonal to
     /// `status`, filled after enrichment.
     pub updates: UpdateCheck,
+    /// True when the verdict was reused from an existing `dider_audit` stamp
+    /// without re-querying registries.
+    pub cached_audit: bool,
 }
 
 pub async fn run(args: AuditArgs) -> anyhow::Result<()> {
@@ -121,6 +124,7 @@ pub async fn run(args: AuditArgs) -> anyhow::Result<()> {
 
     let content = std::fs::read_to_string(&target_path)
         .with_context(|| format!("failed to read '{}'", target_path.display()))?;
+    let original_content = content.clone();
 
     let effective_content = if args.reset {
         clean_content_for_reset(&content, !args.strip_junk_fields)?
@@ -129,7 +133,7 @@ pub async fn run(args: AuditArgs) -> anyhow::Result<()> {
     };
 
     let outcome = run_audit_pipeline(&args, &effective_content).await?;
-    write_or_print_results(&args, &target_path, &outcome)
+    write_or_print_results(&args, &target_path, &original_content, &outcome)
 }
 
 /// Whether an `-o` output path resolves to the same file as the audited
@@ -188,8 +192,14 @@ async fn run_audit_pipeline(args: &AuditArgs, content: &str) -> anyhow::Result<A
 fn write_or_print_results(
     args: &AuditArgs,
     target_path: &Path,
+    original_content: &str,
     outcome: &AuditOutcome,
 ) -> anyhow::Result<()> {
+    let all_cached = !args.reset
+        && !outcome.items.is_empty()
+        && outcome.items.iter().all(|i| i.cached_audit)
+        && outcome.dedup.removed.is_empty()
+        && outcome.content == original_content;
     let destination = if let Some(out_path) = &args.output {
         let out_target = crate::fs_utils::prepare_output_target(Path::new(out_path))?;
         let backup = crate::fs_utils::rewrite_with_backup(
@@ -201,6 +211,8 @@ fn write_or_print_results(
             path: out_path.clone(),
             backup,
         }
+    } else if args.in_place && all_cached {
+        Destination::AlreadyAudited
     } else if args.in_place {
         let backup = crate::fs_utils::rewrite_with_backup(
             target_path,
@@ -233,7 +245,6 @@ use report::{AuditOutcome, Destination};
 
 #[path = "audit_output.rs"]
 mod output;
-#[cfg(test)]
 use output::format_hallucination_banner;
 use output::partition_and_format_bibliography;
 

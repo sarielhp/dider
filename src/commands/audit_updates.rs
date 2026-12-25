@@ -87,7 +87,7 @@ pub(crate) fn crossref_requested(sources: Option<&str>) -> bool {
 }
 
 fn checkable_doi(item: &AuditedItem) -> Option<String> {
-    if !matches!(item.status, AuditStatus::Verified { .. }) {
+    if item.cached_audit || !matches!(item.status, AuditStatus::Verified { .. }) {
         return None;
     }
     let doi = Matcher::clean_doi(item.entry.fields.get("doi")?);

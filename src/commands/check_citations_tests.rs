@@ -741,3 +741,43 @@ fn test_identical_copies_of_an_entry_are_not_conflicts() {
     b.fields.insert("year".into(), "2020".into());
     assert!(!super::same_entry(&a, &b));
 }
+
+#[test]
+fn test_suggest_similar_key_variants_and_json_compat() {
+    let bib = crate::parser::parse_bib(concat!(
+        "@misc{smith20, title={S}}\n",
+        "@misc{Knuth1984, title={K}}\n",
+        "@misc{har-peled20, title={H}}\n",
+        "@misc{abd, title={Short}}\n",
+    ))
+    .unwrap();
+    assert_eq!(
+        suggest_similar_key("Smith20", &bib),
+        Some(KeySuggestion::CaseOnly(vec!["smith20".to_string()]))
+    );
+    assert_eq!(
+        suggest_similar_key("Knuht1984", &bib),
+        Some(KeySuggestion::Close(vec!["Knuth1984".to_string()]))
+    );
+    assert_eq!(
+        suggest_similar_key("har_peled20", &bib),
+        Some(KeySuggestion::Close(vec!["har-peled20".to_string()]))
+    );
+    assert_eq!(suggest_similar_key("abc", &bib), None);
+
+    let dir = tempfile::tempdir().unwrap();
+    let tex = dir.path().join("doc.tex");
+    let bib_path = dir.path().join("refs.bib");
+    std::fs::write(&tex, "\\cite{Smith20,Knuht1984}\n").unwrap();
+    std::fs::write(
+        &bib_path,
+        "@misc{smith20, title={S}}\n@misc{Knuth1984, title={K}}\n",
+    )
+    .unwrap();
+    let check = check_citations(&tex, std::slice::from_ref(&bib_path)).unwrap();
+    assert_eq!(check.suggestions.len(), 2);
+    let json = serde_json::to_value(&check).unwrap();
+    let obj = json.as_object().unwrap();
+    assert_eq!(obj.len(), 5, "JSON keys must stay unchanged: {obj:?}");
+    assert!(!obj.contains_key("suggestions"));
+}

@@ -33,6 +33,7 @@ fn verified_item(key: &str, doi: &str) -> AuditedItem {
         },
         banner: None,
         updates: UpdateCheck::default(),
+        cached_audit: false,
     }
 }
 

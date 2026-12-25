@@ -101,10 +101,125 @@ fn retain_user_comments(comments: &mut Vec<String>) {
 }
 
 pub(crate) fn reset_entry_dider_fields(entry: &mut BibEntry) {
-    if let Some(wrong_doi) = entry.fields.remove("doi_wrong")
-        && !entry.fields.contains_key("doi")
-    {
-        entry.fields.insert("doi".to_string(), wrong_doi);
+    for (wrong, orig) in [
+        ("doi_wrong", "doi"),
+        ("eprint_wrong", "eprint"),
+        ("arxiv_wrong", "arxiv"),
+    ] {
+        if let Some(val) = entry.fields.remove(wrong)
+            && !entry.fields.contains_key(orig)
+        {
+            entry.fields.insert(orig.to_string(), val);
+        }
     }
     entry.fields.retain(|k, _| !k.starts_with("dider_"));
+}
+
+/// Reuses a prior `dider_audit` stamp so re-running `clean audit` (or
+/// `latex preflight`) skips already-audited entries unless `--reset` is given.
+/// Returns `None` for `MANUAL` entries (handled by the manual guardrail),
+/// transient unreachable failures, replaced identifiers, or unparseable stamps.
+pub(super) fn reuse_prior_audit(entry: &BibEntry) -> Option<super::AuditedItem> {
+    let raw = entry.fields.get("dider_audit")?.trim();
+    let cited_title = entry.fields.get("title").cloned().unwrap_or_default();
+    if raw.eq_ignore_ascii_case("VERIFIED") {
+        return Some(cached_item(
+            entry,
+            super::AuditStatus::Verified {
+                source: "cached_audit".to_string(),
+                resolved_title: cited_title,
+                fixed_doi: None,
+            },
+            None,
+        ));
+    }
+    if let Some(rest) = strip_prefix_ci(raw, "UNVERIFIED:") {
+        let reason = rest.trim();
+        if reason.is_empty()
+            || reason == super::DOI_UNREACHABLE_REASON
+            || reason == super::ARXIV_UNREACHABLE_REASON
+        {
+            return None;
+        }
+        return Some(cached_item(
+            entry,
+            super::AuditStatus::Unverified {
+                reason: reason.to_string(),
+            },
+            None,
+        ));
+    }
+    let rest = strip_prefix_ci(raw, "HALLUCINATION:")?;
+    if !has_unfixed_wrong_id(entry) {
+        return None;
+    }
+    let reason = parse_hallucination_stamp(rest.trim(), entry, &cited_title)?;
+    let banner = Some(super::format_hallucination_banner(&reason, entry));
+    Some(cached_item(
+        entry,
+        super::AuditStatus::Hallucination(reason),
+        banner,
+    ))
+}
+
+fn cached_item(
+    entry: &BibEntry,
+    status: super::AuditStatus,
+    banner: Option<String>,
+) -> super::AuditedItem {
+    super::AuditedItem {
+        entry: entry.clone(),
+        status,
+        banner,
+        updates: super::UpdateCheck::default(),
+        cached_audit: true,
+    }
+}
+
+fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    let head = s.get(..prefix.len())?;
+    head.eq_ignore_ascii_case(prefix)
+        .then(|| &s[prefix.len()..])
+}
+
+fn has_unfixed_wrong_id(entry: &BibEntry) -> bool {
+    let wrong_doi = entry.fields.contains_key("doi_wrong") && !entry.fields.contains_key("doi");
+    let wrong_eprint =
+        entry.fields.contains_key("eprint_wrong") && !entry.fields.contains_key("eprint");
+    let wrong_arxiv =
+        entry.fields.contains_key("arxiv_wrong") && !entry.fields.contains_key("arxiv");
+    wrong_doi || wrong_eprint || wrong_arxiv
+}
+
+fn parse_hallucination_stamp(
+    rest: &str,
+    entry: &BibEntry,
+    cited_title: &str,
+) -> Option<super::HallucinationReason> {
+    if let Some(inner) = strip_prefix_ci(rest, "FABRICATED_DOI (")?.strip_suffix(')') {
+        let status_code = if inner.eq_ignore_ascii_case("malformed DOI syntax") {
+            None
+        } else {
+            let code = strip_prefix_ci(inner, "HTTP ")?
+                .strip_suffix(" on doi.org")?
+                .parse::<u16>()
+                .ok()?;
+            Some(code)
+        };
+        let doi = entry
+            .fields
+            .get("doi_wrong")
+            .or_else(|| entry.fields.get("doi"))
+            .cloned()
+            .unwrap_or_default();
+        return Some(super::HallucinationReason::FabricatedDOI { doi, status_code });
+    }
+    let inner = strip_prefix_ci(rest, "SEMANTIC_MISMATCH (")?.strip_suffix("')")?;
+    let (identifier, resolved_title) = inner.split_once(" resolves to '")?;
+    Some(super::HallucinationReason::SemanticMismatch {
+        identifier: identifier.to_string(),
+        cited_title: cited_title.to_string(),
+        resolved_title: resolved_title.to_string(),
+        resolved_venue: None,
+    })
 }

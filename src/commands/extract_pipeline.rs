@@ -14,14 +14,29 @@ use std::collections::HashSet;
 use std::path::Path;
 
 pub(crate) fn resolve_sources_db(
+    tex_path: &Path,
+    target_path: &Path,
     is_embedded_bib: bool,
     sources: &[String],
     is_global: bool,
 ) -> anyhow::Result<BibDatabase> {
+    if !sources.is_empty() {
+        return load_sources(sources);
+    }
+    if let Ok((declared, _unresolved)) =
+        crate::commands::check_citations::declared_bibliographies(tex_path)
+    {
+        let external: Vec<String> = declared
+            .into_iter()
+            .filter(|p| !super::sources::same_path(p, target_path))
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+        if !external.is_empty() {
+            return load_sources(&external);
+        }
+    }
     if is_embedded_bib {
-        if !sources.is_empty() {
-            load_sources(sources)
-        } else if is_global {
+        if is_global {
             let (_path, db) = load_main_bib()?;
             Ok(db)
         } else if let Ok((_path, db)) = load_main_bib() {
@@ -30,7 +45,7 @@ pub(crate) fn resolve_sources_db(
             Ok(BibDatabase::new())
         }
     } else {
-        load_sources(sources)
+        load_main_bib().map(|(_path, db)| db)
     }
 }
 

@@ -181,3 +181,66 @@ async fn design_question_audit_exits_nonzero_on_hallucination() {
         "desired: hallucinations produce a non-zero exit status"
     );
 }
+
+#[tokio::test]
+async fn test_already_audited_in_place_skips_rewrite_and_reset_reaudits() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let cfg_dir = tempfile::tempdir().unwrap();
+    let _env = crate::config::TestEnvGuard::set("DIDER_CONFIG_DIR", cfg_dir.path());
+    let temp = tempfile::tempdir().unwrap();
+    let bib = temp.path().join("paper.bib");
+
+    // Seed an already-audited file whose DOI is invalid; without --reset it is
+    // reused cleanly (no rewrite, no .bak), and with --reset it is stripped and
+    // re-audited as a hallucination.
+    let mut entry = BibEntry::new("stale2024", "article");
+    entry
+        .fields
+        .insert("author".to_string(), "Jane Doe".to_string());
+    entry
+        .fields
+        .insert("title".to_string(), "Stale Audited Entry".to_string());
+    entry.fields.insert("year".to_string(), "2024".to_string());
+    entry
+        .fields
+        .insert("doi".to_string(), "not-a-doi".to_string());
+    entry
+        .fields
+        .insert("dider_audit".to_string(), "VERIFIED".to_string());
+    entry
+        .fields
+        .insert("dider_en".to_string(), "2025-01-01".to_string());
+    let item = AuditedItem {
+        entry,
+        status: AuditStatus::Verified {
+            source: "doi".to_string(),
+            resolved_title: "Stale Audited Entry".to_string(),
+            fixed_doi: None,
+        },
+        banner: None,
+        updates: UpdateCheck::default(),
+        cached_audit: true,
+    };
+    let mut db = BibDatabase::new();
+    let initial =
+        partition_and_format_bibliography(&[item], &ShortcutRegistry::default(), false, &mut db);
+    std::fs::write(&bib, &initial).unwrap();
+
+    let mut args = audit_args(&bib, None);
+    args.providers = Some(String::new());
+    run(args.clone()).await.unwrap();
+    assert_eq!(std::fs::read_to_string(&bib).unwrap(), initial);
+    assert!(
+        !bib.with_extension("bib.bak").exists(),
+        "already-audited -i run must not create .bak"
+    );
+
+    args.reset = true;
+    assert!(
+        run(args).await.is_err(),
+        "--reset must strip dider_audit and catch the invalid DOI"
+    );
+    let after = std::fs::read_to_string(&bib).unwrap();
+    assert!(after.contains("HALLUCINATION: FABRICATED DOI"), "{after}");
+    assert!(after.contains("doi_wrong"), "{after}");
+}

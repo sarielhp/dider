@@ -92,7 +92,13 @@ pub async fn run_extract(
         None
     };
 
-    let sources_db = resolve_sources_db(is_embedded_bib, sources, opts.is_global)?;
+    let sources_db = resolve_sources_db(
+        tex_path,
+        &target_path,
+        is_embedded_bib,
+        sources,
+        opts.is_global,
+    )?;
 
     let pipeline_res = if is_embedded_bib {
         execute_embedded_bib_pipeline(tex_path, &target_path, &sources_db, opts).await
@@ -180,7 +186,10 @@ pub use sources::{is_target_main_bib, load_sources};
 #[path = "extract_sync.rs"]
 mod sync;
 pub(crate) use sync::merge_all_headers;
-pub(crate) use sync::{collect_cited_entries, dependency_keys, effective_cited_keys};
+pub(crate) use sync::{
+    collect_cited_entries, dependency_keys, effective_cited_keys, sync_macros_and_preambles,
+    sync_required_preambles,
+};
 #[cfg(test)]
 use sync::{sync_keys_to_db, write_target_db};
 

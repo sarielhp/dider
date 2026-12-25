@@ -52,6 +52,7 @@ fn test_audit_format_block_reuses_shortcuts_and_macros() {
         },
         banner: None,
         updates: UpdateCheck::default(),
+        cached_audit: false,
     };
     let formatted = output::format_block("TEST BLOCK", &[&item], &macros, &shortcuts, true);
 
@@ -132,6 +133,7 @@ fn audited(key: &str, status: AuditStatus) -> AuditedItem {
         status,
         banner: None,
         updates: Default::default(),
+        cached_audit: false,
     }
 }
 

@@ -21,7 +21,8 @@ pub(crate) async fn enrich_verified_entries(
     let mut verified_db = BibDatabase::new();
 
     for (idx, item) in audited_items.iter().enumerate() {
-        if let AuditStatus::Verified { source, .. } = &item.status
+        if !item.cached_audit
+            && let AuditStatus::Verified { source, .. } = &item.status
             && !source.starts_with("manual")
         {
             verified_indices.push(idx);
@@ -90,6 +91,9 @@ pub(crate) fn restore_verified_doi(verified: &BibEntry, enriched: &mut BibEntry)
 fn stamp_audit_metadata(audited_items: &mut [AuditedItem]) {
     let date_stamp = crate::enricher::current_date_stamp();
     for item in audited_items.iter_mut() {
+        if item.cached_audit {
+            continue;
+        }
         match &item.status {
             AuditStatus::Verified { source, .. } => {
                 let audit_val = if source.starts_with("manual") {

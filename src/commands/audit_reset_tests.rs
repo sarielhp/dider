@@ -97,12 +97,14 @@ fn partition_twice_fixture() -> (Vec<AuditedItem>, ShortcutRegistry) {
             },
             banner: None,
             updates: UpdateCheck::default(),
+            cached_audit: false,
         },
         AuditedItem {
             entry: fake,
             status: AuditStatus::Hallucination(reason),
             banner: Some(banner),
             updates: UpdateCheck::default(),
+            cached_audit: false,
         },
     ];
     (items, ShortcutRegistry::default())
@@ -248,6 +250,7 @@ fn design_question_crossref_parent_after_child_in_output() {
             },
             banner: None,
             updates: UpdateCheck::default(),
+            cached_audit: false,
         },
         AuditedItem {
             entry: child,
@@ -257,6 +260,7 @@ fn design_question_crossref_parent_after_child_in_output() {
             }),
             banner: None,
             updates: UpdateCheck::default(),
+            cached_audit: false,
         },
     ];
     let mut db = BibDatabase::new();
@@ -294,6 +298,7 @@ fn test_same_bucket_crossref_parent_follows_child() {
             },
             banner: None,
             updates: UpdateCheck::default(),
+            cached_audit: false,
         },
         AuditedItem {
             entry: child,
@@ -304,6 +309,7 @@ fn test_same_bucket_crossref_parent_follows_child() {
             },
             banner: None,
             updates: UpdateCheck::default(),
+            cached_audit: false,
         },
     ];
     let mut db = BibDatabase::new();
@@ -315,4 +321,172 @@ fn test_same_bucket_crossref_parent_follows_child() {
         child_pos < parent_pos,
         "expected crossref child before parent in same section:\n{out}"
     );
+}
+
+#[test]
+fn test_reset_restores_eprint_wrong_and_arxiv_wrong() {
+    let mut entry = BibEntry::new("k", "article");
+    entry
+        .fields
+        .insert("eprint_wrong".to_string(), "2401.01234".to_string());
+    entry
+        .fields
+        .insert("arxiv_wrong".to_string(), "math/0601001".to_string());
+    entry
+        .fields
+        .insert("dider_audit".to_string(), "HALLUCINATION: old".to_string());
+    reset::reset_entry_dider_fields(&mut entry);
+    assert_eq!(
+        entry.fields.get("eprint").map(String::as_str),
+        Some("2401.01234")
+    );
+    assert_eq!(
+        entry.fields.get("arxiv").map(String::as_str),
+        Some("math/0601001")
+    );
+    assert!(!entry.fields.contains_key("eprint_wrong"));
+    assert!(!entry.fields.contains_key("arxiv_wrong"));
+    assert!(!entry.fields.contains_key("dider_audit"));
+}
+
+#[tokio::test]
+async fn test_already_audited_verified_reused_without_network_and_carries_update() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let mut entry = BibEntry::new("cached2025", "article");
+    entry
+        .fields
+        .insert("title".to_string(), "Already Audited Paper".to_string());
+    entry
+        .fields
+        .insert("author".to_string(), "Jane Doe".to_string());
+    entry
+        .fields
+        .insert("doi".to_string(), "10.1000/not-in-cache".to_string());
+    entry
+        .fields
+        .insert("dider_audit".to_string(), "VERIFIED".to_string());
+    entry
+        .fields
+        .insert("dider_en".to_string(), "2025-01-01".to_string());
+    entry.fields.insert(
+        "dider_update".to_string(),
+        "RETRACTION doi:10.1000/ret via:crossref; for:10.1000/not-in-cache".to_string(),
+    );
+    let mut items = verify_all_entries(
+        &[entry],
+        Arc::new(super::unreachable_client()),
+        Arc::new(vec!["crossref".to_string()]),
+        1,
+        &DoiCache::new(),
+    )
+    .await
+    .unwrap();
+    assert!(items[0].cached_audit);
+    assert!(matches!(
+        &items[0].status,
+        AuditStatus::Verified { source, .. } if source == "cached_audit"
+    ));
+    let args = super::audit_args(std::path::Path::new("x.bib"), None);
+    enrich_and_stamp_entries(&mut items, &args, Arc::new(super::unreachable_client()))
+        .await
+        .unwrap();
+    assert_eq!(
+        items[0].entry.fields.get("dider_en").map(String::as_str),
+        Some("2025-01-01"),
+        "cached audit date must not be overwritten"
+    );
+    assert!(items[0].updates.has_serious(), "dider_update carried over");
+}
+
+#[tokio::test]
+async fn test_transient_unreachable_and_replaced_doi_are_reaudited() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let mut transient = BibEntry::new("netdown", "article");
+    transient
+        .fields
+        .insert("title".to_string(), "Offline Paper".to_string());
+    transient
+        .fields
+        .insert("author".to_string(), "Jane Doe".to_string());
+    transient
+        .fields
+        .insert("doi".to_string(), "10.1000/offline".to_string());
+    transient.fields.insert(
+        "dider_audit".to_string(),
+        format!("UNVERIFIED: {DOI_UNREACHABLE_REASON}"),
+    );
+    let cache =
+        super::cache_with_resolved_doi("10.1000/offline", "Offline Paper", "Jane Doe").await;
+    let res = audit_single_entry(transient, &super::unreachable_client(), &[], &cache).await;
+    assert!(
+        !res.cached_audit,
+        "transient unreachable must be re-checked"
+    );
+    assert!(matches!(
+        &res.status,
+        AuditStatus::Verified { source, .. } if source == "doi"
+    ));
+
+    let mut fixed = BibEntry::new("repaired", "article");
+    fixed
+        .fields
+        .insert("title".to_string(), "Fixed Paper".to_string());
+    fixed
+        .fields
+        .insert("author".to_string(), "Jane Doe".to_string());
+    fixed
+        .fields
+        .insert("doi".to_string(), "10.1000/fixed".to_string());
+    fixed
+        .fields
+        .insert("doi_wrong".to_string(), "10.1000/old-bad".to_string());
+    fixed.fields.insert(
+        "dider_audit".to_string(),
+        "HALLUCINATION: FABRICATED_DOI (HTTP 404 on doi.org)".to_string(),
+    );
+    let cache = super::cache_with_resolved_doi("10.1000/fixed", "Fixed Paper", "Jane Doe").await;
+    let res = audit_single_entry(fixed, &super::unreachable_client(), &[], &cache).await;
+    assert!(!res.cached_audit, "replaced DOI must be re-audited");
+    assert!(matches!(
+        &res.status,
+        AuditStatus::Verified { source, .. } if source == "doi"
+    ));
+}
+
+#[tokio::test]
+async fn test_incremental_audit_reuses_audited_and_checks_new() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let mut old_entry = BibEntry::new("old2024", "article");
+    old_entry
+        .fields
+        .insert("title".to_string(), "Already Checked".to_string());
+    old_entry
+        .fields
+        .insert("author".to_string(), "Alice".to_string());
+    old_entry
+        .fields
+        .insert("dider_audit".to_string(), "VERIFIED".to_string());
+    let mut new_entry = BibEntry::new("new2025", "article");
+    new_entry
+        .fields
+        .insert("title".to_string(), "Brand New Paper".to_string());
+    new_entry
+        .fields
+        .insert("author".to_string(), "Bob".to_string());
+    new_entry
+        .fields
+        .insert("doi".to_string(), "10.1000/new".to_string());
+    let cache = super::cache_with_resolved_doi("10.1000/new", "Brand New Paper", "Bob").await;
+    let items = verify_all_entries(
+        &[old_entry, new_entry],
+        Arc::new(super::unreachable_client()),
+        Arc::new(Vec::new()),
+        1,
+        &cache,
+    )
+    .await
+    .unwrap();
+    assert!(items[0].cached_audit);
+    assert!(!items[1].cached_audit);
+    assert!(matches!(items[1].status, AuditStatus::Verified { .. }));
 }

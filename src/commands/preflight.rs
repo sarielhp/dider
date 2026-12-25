@@ -58,6 +58,7 @@ pub struct PreflightArgs {
 pub(crate) struct Citations {
     pub cited: Vec<String>,
     pub missing: Vec<String>,
+    pub missing_hints: Vec<(String, check_citations::KeySuggestion)>,
     /// Entries neither cited nor needed as a crossref/xdata parent; `None`
     /// when the bibliography is the shared `main_bib`, where unused entries
     /// are expected.
@@ -134,7 +135,8 @@ pub async fn run(args: PreflightArgs) -> anyhow::Result<()> {
         || "extracted bibliography".to_string(),
         |p| p.display().to_string(),
     );
-    let lint = lint_extracted(&extracted, &lint_name)?;
+    let mut lint = lint_extracted(&extracted, &lint_name)?;
+    append_source_leeni_alt_errors(&source, &extracted, explicit_bib, &mut lint);
     let destination = write_output(output.as_deref(), &extracted)?;
     let policy = crate::transport::current_policy();
     let audit = match audit_skip_reason(args.no_audit, &policy, extracted.entries.len()) {
@@ -170,6 +172,7 @@ pub async fn run(args: PreflightArgs) -> anyhow::Result<()> {
 /// bibliography (`explicit_bib`).
 pub(crate) fn check(cited: Vec<String>, source: &BibDatabase, explicit_bib: bool) -> Citations {
     let missing = check_citations::missing_keys(&cited, source);
+    let missing_hints = check_citations::collect_suggestions(&missing, source);
     let unused = explicit_bib.then(|| {
         let needed: HashSet<String> = extract::dependency_keys(&cited, source, &BibDatabase::new())
             .into_iter()
@@ -186,21 +189,74 @@ pub(crate) fn check(cited: Vec<String>, source: &BibDatabase, explicit_bib: bool
     Citations {
         cited,
         missing,
+        missing_hints,
         unused,
     }
 }
 
 /// The `latex extract` minimal bibliography: cited entries, their parents,
-/// the source preambles, and only the transitively referenced `@string`s
-/// (every redefinition kept). No enrichment: preflight is read-only.
+/// the required source preambles, and only the transitively referenced
+/// `@string`s (every redefinition kept). No enrichment: preflight is read-only.
 pub(crate) fn extract_minimal(cited: &[String], source: &BibDatabase) -> BibDatabase {
     let (mut db, _missing) = extract::collect_cited_entries(cited, source);
-    db.macros = db.required_macros(&source.macros);
+    extract::sync_macros_and_preambles(source, &mut db);
     // As in `latex extract`: definitions behind shortcut-canonicalized
     // venue macros belong in the minimal file too.
     let shortcuts = crate::shortcut_registry::ShortcutRegistry::load(None);
     db.resolve_macros_from_shortcuts(&shortcuts, Some(source));
+    let before = db.preambles.len();
+    extract::sync_required_preambles(source, &mut db);
+    if db.preambles.len() > before {
+        extract::sync_macros_and_preambles(source, &mut db);
+        db.resolve_macros_from_shortcuts(&shortcuts, Some(source));
+    }
     db
+}
+
+/// Unresolved `leeni --bib-fix` conflict stubs in `source` are not cited, so
+/// `lint_extracted` never sees them; surface them here so preflight fails.
+fn append_source_leeni_alt_errors(
+    source: &BibDatabase,
+    extracted: &BibDatabase,
+    explicit_bib: bool,
+    lint: &mut LintResult,
+) {
+    let ext_keys: HashSet<String> = extracted
+        .entries
+        .iter()
+        .map(|e| e.key.to_ascii_lowercase())
+        .collect();
+    let ext_macros: HashSet<String> = extracted
+        .macros
+        .iter()
+        .map(|(n, _)| n.to_ascii_lowercase())
+        .collect();
+    for entry in &source.entries {
+        if let Some(base) = crate::linter::leeni_alt_base(&entry.key)
+            && (explicit_bib || ext_keys.contains(&base.to_ascii_lowercase()))
+        {
+            push_unique_error(
+                &mut lint.errors,
+                crate::linter::leeni_alt_entry_error(&entry.key, base),
+            );
+        }
+    }
+    for (name, _) in &source.macros {
+        if let Some(base) = crate::linter::leeni_alt_base(name)
+            && (explicit_bib || ext_macros.contains(&base.to_ascii_lowercase()))
+        {
+            push_unique_error(
+                &mut lint.errors,
+                crate::linter::leeni_alt_macro_error(name, base),
+            );
+        }
+    }
+}
+
+fn push_unique_error(errors: &mut Vec<String>, msg: String) {
+    if !errors.contains(&msg) {
+        errors.push(msg);
+    }
 }
 
 /// The `bibfile lint` rules applied to the extracted bibliography exactly
@@ -354,6 +410,12 @@ fn audit_notes(items: &[AuditedItem]) -> Vec<String> {
     let mut notes = Vec::new();
     if crate::config::is_nocfg() {
         notes.push("--nocfg: AI verification and local DBLP not used".to_string());
+    }
+    let cached = items.iter().filter(|i| i.cached_audit).count();
+    if cached > 0 {
+        notes.push(format!(
+            "{cached} already-audited entry(ies) reused (run 'dider clean audit --reset' to re-audit)"
+        ));
     }
     let unreachable = items
         .iter()
@@ -514,6 +576,24 @@ impl Report {
         );
         if !c.missing.is_empty() {
             let _ = writeln!(out, "  [ERROR] missing: {}", c.missing.join(", "));
+            for (key, suggestion) in &c.missing_hints {
+                match suggestion {
+                    check_citations::KeySuggestion::CaseOnly(cands) => {
+                        let _ = writeln!(
+                            out,
+                            "    hint: {key} differs only in case from: {}",
+                            cands.join(", ")
+                        );
+                    }
+                    check_citations::KeySuggestion::Close(cands) => {
+                        let _ = writeln!(
+                            out,
+                            "    hint: {key} -> did you mean: {}?",
+                            cands.join(", ")
+                        );
+                    }
+                }
+            }
         }
         match &c.unused {
             Some(unused) if !unused.is_empty() => {

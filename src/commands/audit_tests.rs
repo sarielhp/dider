@@ -159,6 +159,7 @@ async fn test_enrich_verified_entries_leaves_stamped_entry_byte_identical() {
         },
         banner: None,
         updates: UpdateCheck::default(),
+        cached_audit: false,
     }];
     let args = AuditArgs {
         file: "x.bib".to_string(),

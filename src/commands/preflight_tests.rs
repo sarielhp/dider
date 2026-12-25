@@ -7,6 +7,7 @@ use crate::models::BibEntry;
 /// uncited entry.
 const PAPER_BIB: &str = r#"% my notes on the paper bibliography
 @preamble{"\providecommand{\noopsort}[1]{}"}
+@preamble{"\providecommand{\unusedcmd}[1]{}"}
 @string{JBASE = "Journal of"}
 @string{JCG = JBASE # " Computational Geometry"}
 @string{JCG = JBASE # " Comp. Geometry"}
@@ -19,6 +20,7 @@ const PAPER_BIB: &str = r#"% my notes on the paper bibliography
   year = {2020},
   volume = {1},
   pages = {1--10},
+  note = {\noopsort{a}},
 }
 
 @inproceedings{beta,
@@ -115,6 +117,7 @@ async fn test_preflight_passes_writes_minimal_bib_and_keeps_inputs() {
     assert!(written.contains("Comp. Geometry"), "{written}");
     assert!(!written.contains("UNUSEDMAC"), "{written}");
     assert!(written.contains("\\noopsort"), "{written}");
+    assert!(!written.contains("\\unusedcmd"), "{written}");
     assert_eq!(
         crate::formatter::format_bibliography(&db),
         written,
@@ -595,6 +598,7 @@ fn verified_item(entry: BibEntry, fixed_doi: Option<&str>) -> AuditedItem {
         },
         banner: None,
         updates: Default::default(),
+        cached_audit: false,
     }
 }
 
@@ -1279,4 +1283,65 @@ async fn test_design_question_cited_key_duplicated_across_bibs_fails_preflight()
     let paper = Paper { dir, tex, bib };
 
     assert!(run(args_without_bib(&paper, None)).await.is_err());
+}
+
+#[tokio::test]
+async fn test_preflight_reports_hints_for_missing_keys() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let paper = write_paper(Some("ALPHA,betta"));
+    let source = crate::parser::parse_bib(&std::fs::read_to_string(&paper.bib).unwrap()).unwrap();
+    let cited = vec![
+        "alpha".to_string(),
+        "ALPHA".to_string(),
+        "betta".to_string(),
+    ];
+    let citations = check(cited, &source, true);
+    let report = Report {
+        tex: paper.tex.display().to_string(),
+        tex_files: 1,
+        bib: paper.bib.display().to_string(),
+        citations,
+        extracted: BibDatabase::new(),
+        destination: "not written".to_string(),
+        lint: LintResult::default(),
+        audit: AuditOutcome::Skipped("skipped".to_string()),
+    };
+    let rendered = report.render();
+    assert!(
+        rendered.contains("[ERROR] missing: ALPHA, betta"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("hint: ALPHA differs only in case from: alpha"),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains("hint: betta -> did you mean: beta?"),
+        "{rendered}"
+    );
+    assert!(rendered.contains("Result: FAIL"), "{rendered}");
+}
+
+#[tokio::test]
+async fn test_preflight_fails_on_leeni_alt_entry_in_source_bib() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let paper = write_paper(None);
+    let mut bib_text = std::fs::read_to_string(&paper.bib).unwrap();
+    bib_text.push_str(
+        "\n@article{alpha_leeni_alt_2, author = {Ann Author}, title = {Alt}, journal = {J}, year = {2020}}\n",
+    );
+    std::fs::write(&paper.bib, bib_text).unwrap();
+    let err = run(args(&paper, None)).await.unwrap_err().to_string();
+    assert!(err.contains("lint error"), "{err}");
+    let source = crate::parser::parse_bib(&std::fs::read_to_string(&paper.bib).unwrap()).unwrap();
+    let extracted = extract_minimal(&["alpha".to_string()], &source);
+    let mut lint = lint_extracted(&extracted, "extracted").unwrap();
+    append_source_leeni_alt_errors(&source, &extracted, true, &mut lint);
+    assert!(
+        lint.errors
+            .iter()
+            .any(|e| e.contains("alpha_leeni_alt_2") && e.contains("leeni --bib-fix")),
+        "{:?}",
+        lint.errors
+    );
 }

@@ -23,6 +23,13 @@ static BIBLIOGRAPHY_CMD_RE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"\\(?:bibliography|addbibresource)\s*(?:\[[^\]]*\])?\s*\{([^}]+)\}").unwrap()
 });
 
+/// How a missing citation key resembles keys defined in the bibliography.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum KeySuggestion {
+    CaseOnly(Vec<String>),
+    Close(Vec<String>),
+}
+
 /// Outcome of `dider latex check`: which cited keys the bibliography lacks.
 /// The text report and the `--json` document are both rendered from it.
 #[derive(Debug, PartialEq, Eq, serde::Serialize)]
@@ -35,6 +42,9 @@ pub(crate) struct CitationCheck {
     pub missing: Vec<String>,
     /// True exactly when `missing` is empty (exit status 0).
     pub ok: bool,
+    /// Human-readable typo/case hints for missing keys (excluded from JSON).
+    #[serde(skip)]
+    pub suggestions: Vec<(String, KeySuggestion)>,
 }
 
 pub fn run(file: &str, bib_arg: Option<String>, json: bool) -> anyhow::Result<()> {
@@ -88,6 +98,7 @@ pub(crate) fn check_citations(
 
     let total_citations = keys.len();
     let missing = missing_keys(&keys, &bib);
+    let suggestions = collect_suggestions(&missing, &bib);
 
     Ok(CitationCheck {
         tex_file: tex_path.display().to_string(),
@@ -99,6 +110,7 @@ pub(crate) fn check_citations(
         total_citations,
         ok: missing.is_empty(),
         missing,
+        suggestions,
     })
 }
 
@@ -111,8 +123,21 @@ fn print_check_report(check: &CitationCheck) {
         return;
     }
     println!("Found {} missing citations:", check.missing.len());
+    let hints: HashMap<&str, &KeySuggestion> = check
+        .suggestions
+        .iter()
+        .map(|(k, s)| (k.as_str(), s))
+        .collect();
     for m in &check.missing {
-        println!("  - {}", m);
+        match hints.get(m.as_str()).copied() {
+            Some(KeySuggestion::CaseOnly(cands)) => {
+                println!("  - {m} (differs only in case from: {})", cands.join(", "));
+            }
+            Some(KeySuggestion::Close(cands)) => {
+                println!("  - {m} (did you mean: {}?)", cands.join(", "));
+            }
+            None => println!("  - {m}"),
+        }
     }
 }
 
@@ -199,7 +224,9 @@ struct BibInputDir {
 /// `kpsewhich` on `PATH`. Unresolved names are kept (formatted with the
 /// file declaring them), unlike [`LatexParser::extract_bib_files`], so
 /// the caller can warn about or report them instead of dropping them.
-fn declared_bibliographies(tex_path: &Path) -> anyhow::Result<(Vec<PathBuf>, Vec<String>)> {
+pub(crate) fn declared_bibliographies(
+    tex_path: &Path,
+) -> anyhow::Result<(Vec<PathBuf>, Vec<String>)> {
     let main_bib = configured_main_bib_path();
     declared_bibliographies_with(
         tex_path,
@@ -669,6 +696,102 @@ pub(crate) fn missing_keys(keys: &[String], bib: &BibDatabase) -> Vec<String> {
         .filter(|k| !existing.contains(k.as_str()))
         .cloned()
         .collect()
+}
+
+pub(crate) fn collect_suggestions(
+    missing: &[String],
+    bib: &BibDatabase,
+) -> Vec<(String, KeySuggestion)> {
+    missing
+        .iter()
+        .filter_map(|key| suggest_similar_key(key, bib).map(|s| (key.clone(), s)))
+        .collect()
+}
+
+fn normalize_key(key: &str) -> String {
+    key.chars()
+        .map(|c| match c {
+            ':' | '_' | '-' | '.' | '/' => '_',
+            other => other,
+        })
+        .collect::<String>()
+        .to_lowercase()
+}
+
+fn sep_signature(key: &str) -> String {
+    key.chars()
+        .filter(|c| matches!(c, ':' | '_' | '-' | '.' | '/'))
+        .collect()
+}
+
+fn allowed_key_edits(norm_len: usize) -> usize {
+    if norm_len <= 3 {
+        0
+    } else if norm_len <= 7 {
+        1
+    } else {
+        2
+    }
+}
+
+pub(crate) fn suggest_similar_key(missing: &str, bib: &BibDatabase) -> Option<KeySuggestion> {
+    let mut candidates: Vec<&str> = bib.entries.iter().map(|e| e.key.as_str()).collect();
+    candidates.sort_unstable();
+    candidates.dedup();
+
+    let case_matches: Vec<String> = candidates
+        .iter()
+        .filter(|&&c| c.eq_ignore_ascii_case(missing) && c != missing)
+        .take(3)
+        .map(|&c| c.to_string())
+        .collect();
+    if !case_matches.is_empty() {
+        return Some(KeySuggestion::CaseOnly(case_matches));
+    }
+
+    let norm_m = normalize_key(missing);
+    let len_m = norm_m.chars().count();
+    let allowed = allowed_key_edits(len_m);
+    let sep_m = sep_signature(missing);
+    let mut best_score = usize::MAX;
+    let mut best: Vec<String> = Vec::new();
+    for cand in candidates {
+        let Some(score) = close_key_score(missing, cand, &norm_m, len_m, allowed, &sep_m) else {
+            continue;
+        };
+        if score < best_score {
+            best_score = score;
+            best.clear();
+            best.push(cand.to_string());
+        } else if score == best_score && best.len() < 3 {
+            best.push(cand.to_string());
+        }
+    }
+    (!best.is_empty()).then_some(KeySuggestion::Close(best))
+}
+
+fn close_key_score(
+    missing: &str,
+    cand: &str,
+    norm_m: &str,
+    len_m: usize,
+    allowed: usize,
+    sep_m: &str,
+) -> Option<usize> {
+    if cand == missing {
+        return None;
+    }
+    let norm_c = normalize_key(cand);
+    if len_m.abs_diff(norm_c.chars().count()) > allowed {
+        return None;
+    }
+    let edits = strsim::osa_distance(norm_m, &norm_c);
+    if edits > allowed {
+        return None;
+    }
+    let sep_penalty = usize::from(sep_m != sep_signature(cand));
+    let case_penalty = usize::from(norm_m == norm_c);
+    Some(edits * 10 + sep_penalty + case_penalty)
 }
 
 #[cfg(test)]

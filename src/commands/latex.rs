@@ -34,7 +34,7 @@ pub enum LatexAction {
             long = "source",
             action = clap::ArgAction::Append,
             help = "Source .bib file(s) to draw entries from",
-            long_help = "Source .bib file(s) to draw entries from (defaults to configured main_bib)"
+            long_help = "Source .bib file(s) to draw entries from (defaults to the paper's declared \\bibliography/\\addbibresource files when distinct from the output target, else configured main_bib)"
         )]
         source: Vec<String>,
         #[arg(

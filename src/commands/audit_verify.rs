@@ -93,7 +93,7 @@ async fn batch_verify_unverified_items(
     let mut unverified_entries = Vec::new();
 
     for (idx, item) in audited_items.iter().enumerate() {
-        if matches!(item.status, AuditStatus::Unverified { .. }) {
+        if !item.cached_audit && matches!(item.status, AuditStatus::Unverified { .. }) {
             unverified_indices.push(idx);
             unverified_entries.push(item.entry.clone());
         }
@@ -148,6 +148,10 @@ pub(crate) async fn audit_single_entry(
             url_doi.as_deref(),
         )
         .await;
+    }
+
+    if let Some(reused) = super::reset::reuse_prior_audit(&entry) {
+        return reused;
     }
 
     // A `doi_wrong`-only entry is the output of an earlier audit that already
@@ -220,6 +224,7 @@ pub(crate) async fn audit_single_entry(
         status,
         banner,
         updates: UpdateCheck::default(),
+        cached_audit: false,
     }
 }
 
@@ -257,6 +262,7 @@ async fn audit_manually_verified_entry(
                     status,
                     banner,
                     updates: UpdateCheck::default(),
+                    cached_audit: false,
                 };
             }
         }
@@ -276,6 +282,7 @@ async fn audit_manually_verified_entry(
             status,
             banner,
             updates: UpdateCheck::default(),
+            cached_audit: false,
         };
     }
 
@@ -290,6 +297,7 @@ async fn audit_manually_verified_entry(
         status,
         banner: None,
         updates: UpdateCheck::default(),
+        cached_audit: false,
     }
 }
 
