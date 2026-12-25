@@ -67,6 +67,8 @@ pub struct App {
     pub field_idx: usize,
     pub doc_scroll: u16,
     pub show_docs: bool,
+    pub report_scroll: u16,
+    pub show_report: bool,
     pub show_help: bool,
     pub status_message: Option<String>,
 }
@@ -112,6 +114,8 @@ impl App {
             field_idx: 0,
             doc_scroll: 0,
             show_docs: false,
+            report_scroll: 0,
+            show_report: false,
             show_help: false,
             status_message: None,
         }
@@ -263,7 +267,22 @@ impl App {
             return AppAction::Continue;
         }
         if self.show_docs {
-            return self.handle_docs_overlay_key(key.code);
+            return scroll_overlay(
+                key.code,
+                'd',
+                false,
+                &mut self.show_docs,
+                &mut self.doc_scroll,
+            );
+        }
+        if self.show_report {
+            return scroll_overlay(
+                key.code,
+                'R',
+                true,
+                &mut self.show_report,
+                &mut self.report_scroll,
+            );
         }
         match self.input_mode {
             InputMode::EditingText => self.handle_editing_key(key),
@@ -272,28 +291,8 @@ impl App {
         }
     }
 
-    fn handle_docs_overlay_key(&mut self, code: KeyCode) -> AppAction {
-        match code {
-            KeyCode::Esc | KeyCode::Char('d' | 'q') => {
-                self.show_docs = false;
-                self.doc_scroll = 0;
-            }
-            KeyCode::Down | KeyCode::Char('j') => {
-                self.doc_scroll = self.doc_scroll.saturating_add(1);
-            }
-            KeyCode::Up | KeyCode::Char('k') => {
-                self.doc_scroll = self.doc_scroll.saturating_sub(1);
-            }
-            KeyCode::PageDown | KeyCode::Char(' ') => {
-                self.doc_scroll = self.doc_scroll.saturating_add(6);
-            }
-            KeyCode::PageUp => {
-                self.doc_scroll = self.doc_scroll.saturating_sub(6);
-            }
-            KeyCode::Home | KeyCode::Char('g') => self.doc_scroll = 0,
-            _ => {}
-        }
-        AppAction::Continue
+    pub fn selected_command_path(&self) -> Option<Vec<String>> {
+        self.selected_spec().map(|s| s.path.clone())
     }
 
     fn handle_editing_key(&mut self, key: KeyEvent) -> AppAction {
@@ -381,6 +380,10 @@ impl App {
             KeyCode::Char('d') => {
                 self.show_docs = true;
                 self.doc_scroll = 0;
+            }
+            KeyCode::Char('R') => {
+                self.show_report = true;
+                self.report_scroll = 0;
             }
             KeyCode::Char('E') => {
                 if let Some(spec) = self.selected_spec() {
@@ -740,6 +743,37 @@ impl App {
             None => {}
         }
     }
+}
+
+fn scroll_overlay(
+    code: KeyCode,
+    close_key: char,
+    allow_enter: bool,
+    open: &mut bool,
+    scroll: &mut u16,
+) -> AppAction {
+    match code {
+        KeyCode::Esc | KeyCode::Char('q') => {
+            *open = false;
+            *scroll = 0;
+        }
+        KeyCode::Char(c) if c == close_key => {
+            *open = false;
+            *scroll = 0;
+        }
+        KeyCode::Enter if allow_enter => {
+            *open = false;
+            *scroll = 0;
+        }
+        KeyCode::Down | KeyCode::Char('j') => *scroll = scroll.saturating_add(1),
+        KeyCode::Up | KeyCode::Char('k') => *scroll = scroll.saturating_sub(1),
+        KeyCode::PageDown | KeyCode::Char(' ') => *scroll = scroll.saturating_add(6),
+        KeyCode::PageUp => *scroll = scroll.saturating_sub(6),
+        KeyCode::Home | KeyCode::Char('g') => *scroll = 0,
+        KeyCode::End | KeyCode::Char('G') => *scroll = u16::MAX / 2,
+        _ => {}
+    }
+    AppAction::Continue
 }
 
 fn apply_launch_policy(specs: &mut [CommandSpec], cfg: &TuiLaunchConfig) {

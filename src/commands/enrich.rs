@@ -276,16 +276,27 @@ async fn handle_versions(
     let bib = crate::parser::parse_bib_with_hint(&content, Some(&path_str))
         .map_err(|e| anyhow::anyhow!("Failed to parse bib file: {:#}", e))?;
 
-    // Progress goes to stderr so stdout carries only BibTeX.
-    eprintln!(
-        "Scanning {} entries for companion publication versions...",
-        bib.entries.len()
-    );
+    let total = bib.entries.len();
+    let spinner = (total > 0)
+        .then(|| {
+            crate::Spinner::new_interactive(format!("Checking companion versions (0/{total})..."))
+        })
+        .flatten();
+    if spinner.is_none() {
+        // Progress goes to stderr so stdout carries only BibTeX.
+        eprintln!("Scanning {total} entries for companion publication versions...");
+    }
     let mut new_entries = Vec::new();
     let config = Config::load();
     let client = crate::fetcher::Fetcher::build_resilient_client()?;
 
-    for entry in &bib.entries {
+    for (idx, entry) in bib.entries.iter().enumerate() {
+        if let Some(sp) = spinner.as_ref() {
+            sp.set_message(format!(
+                "Checking companion versions ({}/{total})...",
+                idx + 1
+            ));
+        }
         let companions = find_entry_companions(entry, &bib, &new_entries, &client).await;
         for mut comp in companions {
             if !no_enrich
@@ -301,6 +312,9 @@ async fn handle_versions(
             }
             new_entries.push(comp);
         }
+    }
+    if let Some(mut sp) = spinner {
+        sp.finish_and_clear();
     }
 
     save_or_print_versions(&new_entries, &resolved_path, &file, &destination, no_backup)

@@ -65,6 +65,14 @@ pub fn run(file: &str, bib_arg: Option<String>, json: bool) -> anyhow::Result<()
 
     let (bib_paths, _) = resolve_bib_files(tex_path, bib_arg)?;
     let check = check_citations(tex_path, &bib_paths)?;
+    let hint_lines = format_suggestion_lines(&check);
+    crate::report_cache::save_latex_check_report(
+        tex_path,
+        &bib_paths,
+        check.total_citations,
+        &check.missing,
+        hint_lines,
+    );
 
     if json {
         crate::ui::print_json(&check)?;
@@ -114,6 +122,27 @@ pub(crate) fn check_citations(
     })
 }
 
+fn format_suggestion_lines(check: &CitationCheck) -> Vec<String> {
+    let hints: HashMap<&str, &KeySuggestion> = check
+        .suggestions
+        .iter()
+        .map(|(k, s)| (k.as_str(), s))
+        .collect();
+    check
+        .missing
+        .iter()
+        .map(|m| match hints.get(m.as_str()).copied() {
+            Some(KeySuggestion::CaseOnly(cands)) => {
+                format!("  - {m} (differs only in case from: {})", cands.join(", "))
+            }
+            Some(KeySuggestion::Close(cands)) => {
+                format!("  - {m} (did you mean: {}?)", cands.join(", "))
+            }
+            None => format!("  - {m}"),
+        })
+        .collect()
+}
+
 fn print_check_report(check: &CitationCheck) {
     if check.ok {
         println!(
@@ -123,21 +152,8 @@ fn print_check_report(check: &CitationCheck) {
         return;
     }
     println!("Found {} missing citations:", check.missing.len());
-    let hints: HashMap<&str, &KeySuggestion> = check
-        .suggestions
-        .iter()
-        .map(|(k, s)| (k.as_str(), s))
-        .collect();
-    for m in &check.missing {
-        match hints.get(m.as_str()).copied() {
-            Some(KeySuggestion::CaseOnly(cands)) => {
-                println!("  - {m} (differs only in case from: {})", cands.join(", "));
-            }
-            Some(KeySuggestion::Close(cands)) => {
-                println!("  - {m} (did you mean: {}?)", cands.join(", "));
-            }
-            None => println!("  - {m}"),
-        }
+    for line in format_suggestion_lines(check) {
+        println!("{line}");
     }
 }
 

@@ -66,6 +66,11 @@ impl Spinner {
         }
     }
 
+    /// Creates a spinner only on interactive terminals (silent for pipes, `--json`, and tests).
+    pub fn new_interactive(message: impl Into<String>) -> Option<Self> {
+        is_terminal_enabled().then(|| Self::new(message))
+    }
+
     pub fn handle(&self) -> ProgressHandle {
         ProgressHandle {
             state: Arc::clone(&self.state),

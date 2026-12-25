@@ -136,16 +136,30 @@ pub(crate) async fn check_publisher_updates(
             (idx, works.lookup(&client, &doi).await)
         });
     }
+    let to_check = join_set.len();
+    let spinner = (to_check > 0)
+        .then(|| {
+            crate::Spinner::new_interactive(format!("Checking publisher updates (0/{to_check})..."))
+        })
+        .flatten();
+    let mut done = 0usize;
     while let Some(joined) = join_set.join_next().await {
         let Ok((idx, lookup)) = joined else {
             continue;
         };
+        done += 1;
+        if let Some(sp) = spinner.as_ref() {
+            sp.set_message(format!("Checking publisher updates ({done}/{to_check})..."));
+        }
         let updates = &mut items[idx].updates;
         *updates = match lookup {
             WorkLookup::Found(message) => UpdateCheck::Checked(parse_update_notices(&message)),
             WorkLookup::NotFound => UpdateCheck::Checked(Vec::new()),
             WorkLookup::Unavailable => UpdateCheck::Unavailable(updates.notices().to_vec()),
         };
+    }
+    if let Some(mut sp) = spinner {
+        sp.success(format!("Checked publisher updates for {to_check} DOI(s)"));
     }
 }
 

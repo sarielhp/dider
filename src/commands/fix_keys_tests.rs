@@ -472,3 +472,29 @@ fn test_fix_keys_dry_run_creates_no_lock_or_backup_files() {
         );
     }
 }
+
+#[test]
+fn test_fix_keys_saves_report_and_detects_staleness() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let cache_dir = dir.path().join("reports");
+    let _cache_env = crate::config::TestEnvGuard::set("DIDER_REPORT_CACHE_DIR", &cache_dir);
+    let (main, refs, _intro) = paper(dir.path(), &format!("{KNUTH}\n{LAMPORT}"));
+
+    run_real(&main, &opts()).unwrap();
+    let loaded = crate::report_cache::load_report("latex_rekey", &main).unwrap();
+    assert!(loaded.is_fresh());
+    assert_eq!(
+        loaded.report.status,
+        crate::report_cache::ReportStatus::Passed
+    );
+    assert!(loaded.report.headline.starts_with("PASSED"));
+
+    // Modify refs.bib -> cached rekey report becomes stale.
+    let mut updated = read(&refs);
+    updated.push_str("\n@misc{extra, title={Extra}}\n");
+    fs::write(&refs, updated).unwrap();
+    let stale = crate::report_cache::load_report("latex_rekey", &main).unwrap();
+    assert!(!stale.is_fresh());
+    assert_eq!(stale.stale_files, vec!["refs.bib"]);
+}

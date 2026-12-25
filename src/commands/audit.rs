@@ -228,6 +228,7 @@ fn write_or_print_results(
         Destination::DryRun
     };
     report::emit_report(args, outcome, &destination)?;
+    report::save_audit_report(args, target_path, outcome, &destination);
     let hallucinations = outcome
         .items
         .iter()

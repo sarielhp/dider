@@ -2,7 +2,7 @@
 
 use crate::tui::app::{App, Focus, InputMode, Tab, TreeRow};
 use crate::tui::model::{FieldKind, FieldSpec, FieldValue, format_shell_preview};
-use crate::tui::task_docs;
+use crate::tui::{report_view, task_docs};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -42,6 +42,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
 
     if app.show_docs {
         render_docs_overlay(frame, app, area);
+    }
+    if app.show_report {
+        report_view::render_report_overlay(frame, app, area);
     }
     if app.show_help {
         render_help_overlay(frame, area);
@@ -94,6 +97,10 @@ fn render_header(frame: &mut Frame, app: &App, area: Rect) {
         ));
     }
     spans.push(Span::styled(badge, Style::default().fg(Color::DarkGray)));
+    if let Some(report_badge) = report_view::header_status_span(&app.workspace) {
+        spans.push(Span::raw("  "));
+        spans.push(report_badge);
+    }
 
     let header = Paragraph::new(Line::from(spans)).block(
         Block::default()
@@ -139,10 +146,14 @@ fn render_list_pane(frame: &mut Frame, app: &App, area: Rect) {
                 ))));
             }
             TreeRow::Item(idx) => {
-                items.push(ListItem::new(Line::from(format!(
-                    "   {}",
-                    list[*idx].title
-                ))));
+                let spec = &list[*idx];
+                let loaded = app.workspace.exact_report_for_command(&spec.path);
+                let spans = vec![
+                    Span::raw("  "),
+                    report_view::menu_status_prefix(loaded),
+                    Span::raw(spec.title.clone()),
+                ];
+                items.push(ListItem::new(Line::from(spans)));
             }
         }
     }
@@ -208,6 +219,17 @@ fn render_form_pane(frame: &mut Frame, app: &App, area: Rect) {
         return;
     };
 
+    let form_area = if let Some(loaded) = app.workspace.exact_report_for_command(&spec.path) {
+        let chunks = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(3), Constraint::Min(5)])
+            .split(area);
+        report_view::render_status_strip(frame, loaded, chunks[0]);
+        chunks[1]
+    } else {
+        area
+    };
+
     let mut items = Vec::with_capacity(spec.fields.len() + 1);
     items.push(ListItem::new(Line::from(Span::styled(
         " [ ▶ Run Command ]  (Enter or r)",
@@ -216,7 +238,7 @@ fn render_form_pane(frame: &mut Frame, app: &App, area: Rect) {
             .add_modifier(Modifier::BOLD),
     ))));
 
-    let max_val_width = area.width.saturating_sub(35).max(8) as usize;
+    let max_val_width = form_area.width.saturating_sub(35).max(8) as usize;
     for (i, field) in spec.fields.iter().enumerate() {
         let val = &app.form_values[i];
         let editing = app.input_mode == InputMode::EditingText && app.field_idx == i + 1;
@@ -240,7 +262,7 @@ fn render_form_pane(frame: &mut Frame, app: &App, area: Rect) {
 
     let mut state = ListState::default();
     state.select(Some(app.field_idx));
-    frame.render_stateful_widget(widget, area, &mut state);
+    frame.render_stateful_widget(widget, form_area, &mut state);
 }
 
 fn render_field_row(
@@ -551,6 +573,13 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
                     .fg(Color::Cyan)
                     .add_modifier(Modifier::BOLD),
             ),
+            Span::raw("  "),
+            Span::styled(
+                "R:Report",
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
             Span::styled(
                 "  r:run  E:ex  ?:help  q:quit",
                 Style::default().fg(Color::DarkGray),
@@ -579,6 +608,8 @@ fn render_help_overlay(frame: &mut Frame, area: Rect) {
         Line::from("  Enter / → / l     Expand group / open Options / edit field"),
         Line::from("  ← / h             Jump to parent group / collapse group"),
         Line::from("  d                 Full-screen docs for command & options"),
+        Line::from("  R                 Full-screen cached command report"),
+        Line::from("  ✓ / ✗ / ?         Menu status: passed / failed / files changed"),
         Line::from("  Esc               Return to list pane"),
         Line::from("  Space / ← / →     Toggle bool / cycle choice or local file"),
         Line::from("  e                 Edit text or custom file path"),

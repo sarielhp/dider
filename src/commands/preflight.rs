@@ -159,13 +159,73 @@ pub async fn run(args: PreflightArgs) -> anyhow::Result<()> {
         lint,
         audit,
     };
-    print!("{}", report.render());
+    let rendered = report.render();
+    print!("{rendered}");
+    save_preflight_report(
+        Path::new(&report.tex),
+        &documents,
+        &bib_paths,
+        &report,
+        &rendered,
+    );
     let failures = report.failures();
     if failures.is_empty() {
         Ok(())
     } else {
         anyhow::bail!("preflight failed: {}", failures.join(", "))
     }
+}
+
+fn save_preflight_report(
+    tex_path: &Path,
+    documents: &[PathBuf],
+    bib_paths: &[PathBuf],
+    report: &Report,
+    rendered: &str,
+) {
+    use crate::report_cache::{CachedReport, ReportStatus, fingerprint_file, save_report};
+
+    let files: Vec<_> = documents
+        .iter()
+        .chain(bib_paths.iter())
+        .filter_map(|p| fingerprint_file(p))
+        .collect();
+    let failures = report.failures();
+    let unverified = report.unverified_count();
+    let (status, headline) = if failures.is_empty() && unverified == 0 {
+        let detail = match &report.audit {
+            AuditOutcome::Skipped(_) => format!(
+                "PASSED · {} cited (audit skipped)",
+                report.citations.cited.len()
+            ),
+            AuditOutcome::Done { items, .. } => {
+                format!(
+                    "PASSED · {} cited, {} verified",
+                    report.citations.cited.len(),
+                    items.len()
+                )
+            }
+        };
+        (ReportStatus::Passed, detail)
+    } else {
+        let mut reasons = failures;
+        if unverified > 0 {
+            reasons.push(format!("{unverified} unverified"));
+        }
+        (
+            ReportStatus::Failed,
+            format!("FAIL · {}", reasons.join(", ")),
+        )
+    };
+    save_report(&CachedReport::new(
+        "latex_preflight",
+        tex_path,
+        status,
+        headline,
+        format!("dider latex preflight {}", report.tex),
+        files,
+        rendered.lines().map(ToString::to_string).collect(),
+    ));
 }
 
 /// The `latex check` citation check, plus unused entries of a paper's own
@@ -539,6 +599,15 @@ impl Report {
         keys.extend(self.wrong_dois().iter().map(|w| w.key.as_str()));
         keys.extend(self.serious_notices());
         keys
+    }
+
+    fn unverified_count(&self) -> usize {
+        let flagged = self.flagged_keys();
+        self.audited_items()
+            .iter()
+            .filter(|i| matches!(i.status, AuditStatus::Unverified { .. }))
+            .filter(|i| !flagged.contains(i.entry.key.as_str()))
+            .count()
     }
 
     fn render_notices(&self, out: &mut String) {

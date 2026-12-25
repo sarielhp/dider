@@ -88,6 +88,49 @@ impl AuditSummary {
             ),
         }
     }
+
+    pub(super) fn passed(&self) -> bool {
+        self.hallucinations == 0 && self.modern_unverified == 0 && self.serious_notices == 0
+    }
+
+    pub(super) fn fail_reasons(&self) -> Vec<String> {
+        let mut reasons = Vec::new();
+        if self.hallucinations > 0 {
+            let noun = if self.hallucinations == 1 {
+                "hallucination"
+            } else {
+                "hallucinations"
+            };
+            reasons.push(format!("{} {noun}", self.hallucinations));
+        }
+        if self.modern_unverified > 0 {
+            reasons.push(format!("{} unverified", self.modern_unverified));
+        }
+        if self.serious_notices > 0 {
+            let noun = if self.serious_notices == 1 {
+                "serious notice"
+            } else {
+                "serious notices"
+            };
+            reasons.push(format!("{} {noun}", self.serious_notices));
+        }
+        reasons
+    }
+
+    pub(super) fn pass_fail_headline(&self) -> String {
+        if self.passed() {
+            if self.historical_unverified > 0 {
+                format!(
+                    "PASSED · {}/{} verified ({} historical)",
+                    self.verified, self.total, self.historical_unverified
+                )
+            } else {
+                format!("PASSED · {}/{} verified", self.verified, self.total)
+            }
+        } else {
+            format!("FAIL · {}", self.fail_reasons().join(", "))
+        }
+    }
 }
 
 fn risk_label(
@@ -474,5 +517,170 @@ fn print_audit_verdict(summary: &AuditSummary) {
         summary.risk.color(risk_color).bold(),
         unverified_pct
     );
-    println!("Verdict: {}\n", summary.verdict.bold());
+    println!("Verdict: {}", summary.verdict.bold());
+    if summary.passed() {
+        println!(
+            "Audit Result: {}",
+            summary.pass_fail_headline().green().bold()
+        );
+    } else {
+        println!(
+            "Audit Result: {}",
+            summary.pass_fail_headline().red().bold()
+        );
+    }
+    println!();
+}
+
+/// Saves a content-hashed audit summary under `$XDG_CACHE_HOME/dider/reports/`.
+pub(super) fn save_audit_report(
+    args: &AuditArgs,
+    target_path: &std::path::Path,
+    outcome: &AuditOutcome,
+    destination: &Destination,
+) {
+    use crate::report_cache::{CachedReport, ReportStatus, fingerprint_file, save_report};
+
+    let summary = AuditSummary::from_items(&outcome.items);
+    let status = if summary.passed() {
+        ReportStatus::Passed
+    } else {
+        ReportStatus::Failed
+    };
+    let headline = summary.pass_fail_headline();
+    let command = if args.in_place {
+        format!("dider clean audit {} -i", args.file)
+    } else if let Some(out) = &args.output {
+        format!("dider clean audit {} -o {out}", args.file)
+    } else {
+        format!("dider clean audit {}", args.file)
+    };
+    let lines = build_cached_summary_lines(&outcome.items, &summary, &outcome.dedup, destination);
+
+    if let Some(fp) = fingerprint_file(target_path) {
+        save_report(&CachedReport::new(
+            "clean_audit",
+            target_path,
+            status,
+            headline.clone(),
+            command.clone(),
+            vec![fp],
+            lines.clone(),
+        ));
+    }
+    if let Destination::Output { path, .. } = destination {
+        let out_path = std::path::Path::new(path);
+        let distinct = out_path.canonicalize().ok() != target_path.canonicalize().ok();
+        if distinct && let Some(fp) = fingerprint_file(out_path) {
+            save_report(&CachedReport::new(
+                "clean_audit",
+                out_path,
+                status,
+                headline,
+                command,
+                vec![fp],
+                lines,
+            ));
+        }
+    }
+}
+
+fn build_cached_summary_lines(
+    audited: &[AuditedItem],
+    summary: &AuditSummary,
+    dedup: &crate::dedup::DedupReport,
+    destination: &Destination,
+) -> Vec<String> {
+    let mut lines = vec![
+        format!("Integrity Score: {:.1}%", summary.integrity_score),
+        format!("Hallucination Risk: {}", summary.risk),
+        format!("Verdict: {}", summary.verdict),
+        format!(
+            "Counts: {} total, {} verified, {} historical (<1950), {} modern unverified, {} hallucination(s), {} serious notice(s)",
+            summary.total,
+            summary.verified,
+            summary.historical_unverified,
+            summary.modern_unverified,
+            summary.hallucinations,
+            summary.serious_notices
+        ),
+    ];
+    let cached = audited.iter().filter(|a| a.cached_audit).count();
+    if cached > 0 {
+        lines.push(format!("Reused prior audit stamps: {cached}"));
+    }
+    if !dedup.removed.is_empty() {
+        lines.push(format!("Duplicates collapsed: {}", dedup.removed.len()));
+    }
+    lines.push(match destination {
+        Destination::DryRun => "Destination: dry run (no files modified)".to_string(),
+        Destination::AlreadyAudited => {
+            "Destination: already audited (no changes written)".to_string()
+        }
+        Destination::Output { path, .. } => format!("Destination: written to {path}"),
+        Destination::InPlace { .. } => "Destination: saved in place".to_string(),
+    });
+    append_cached_detail_lines(audited, &mut lines);
+    lines
+}
+
+fn append_cached_detail_lines(audited: &[AuditedItem], lines: &mut Vec<String>) {
+    let hallucinations: Vec<&AuditedItem> = audited
+        .iter()
+        .filter(|a| matches!(a.status, AuditStatus::Hallucination(_)))
+        .collect();
+    if !hallucinations.is_empty() {
+        lines.push(String::new());
+        lines.push("Hallucinations:".to_string());
+        for a in hallucinations {
+            let reason = match &a.status {
+                AuditStatus::Hallucination(HallucinationReason::FabricatedDOI {
+                    doi,
+                    status_code,
+                }) => {
+                    format!(
+                        "fabricated DOI {doi} ({})",
+                        super::describe_doi_failure(*status_code)
+                    )
+                }
+                AuditStatus::Hallucination(HallucinationReason::SemanticMismatch {
+                    identifier,
+                    resolved_title,
+                    ..
+                }) => format!("{identifier} resolves to \"{resolved_title}\""),
+                _ => String::new(),
+            };
+            lines.push(format!("  [{}] {reason}", a.entry.key));
+        }
+    }
+    let noticed: Vec<&AuditedItem> = audited.iter().filter(|a| a.updates.has_serious()).collect();
+    if !noticed.is_empty() {
+        lines.push(String::new());
+        lines.push("Serious Publisher Notices:".to_string());
+        for a in noticed {
+            let text: Vec<String> = a
+                .updates
+                .notices()
+                .iter()
+                .filter(|n| n.is_serious())
+                .map(|n| n.describe())
+                .collect();
+            lines.push(format!("  [{}] {}", a.entry.key, text.join("; ")));
+        }
+    }
+    let unverified: Vec<&AuditedItem> = audited
+        .iter()
+        .filter(
+            |a| matches!(&a.status, AuditStatus::Unverified { reason } if !reason.starts_with("HISTORICAL")),
+        )
+        .collect();
+    if !unverified.is_empty() {
+        lines.push(String::new());
+        lines.push("Unverified Entries:".to_string());
+        for a in unverified {
+            if let AuditStatus::Unverified { reason } = &a.status {
+                lines.push(format!("  [{}] {reason}", a.entry.key));
+            }
+        }
+    }
 }

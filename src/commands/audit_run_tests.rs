@@ -244,3 +244,42 @@ async fn test_already_audited_in_place_skips_rewrite_and_reset_reaudits() {
     assert!(after.contains("HALLUCINATION: FABRICATED DOI"), "{after}");
     assert!(after.contains("doi_wrong"), "{after}");
 }
+
+#[tokio::test]
+async fn test_audit_saves_cached_report_and_detects_staleness() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let cache_dir = dir.path().join("reports");
+    let _cache_env = crate::config::TestEnvGuard::set("DIDER_REPORT_CACHE_DIR", &cache_dir);
+
+    let bib = dir.path().join("refs.bib");
+    std::fs::write(
+        &bib,
+        "@article{a, author={A}, title={T}, journal={J}, year={2020}, dider_audit={MANUAL}}\n",
+    )
+    .unwrap();
+    let mut args = audit_args(&bib, None);
+    args.providers = Some("none".to_string());
+    run(args).await.unwrap();
+
+    let loaded = crate::report_cache::load_report("clean_audit", &bib).unwrap();
+    assert!(loaded.is_fresh());
+    assert_eq!(
+        loaded.report.status,
+        crate::report_cache::ReportStatus::Passed
+    );
+    assert!(
+        loaded.report.headline.starts_with("PASSED"),
+        "{}",
+        loaded.report.headline
+    );
+
+    std::fs::write(
+        &bib,
+        "@article{a, author={A}, title={Changed}, journal={J}, year={2020}, dider_audit={MANUAL}}\n",
+    )
+    .unwrap();
+    let stale = crate::report_cache::load_report("clean_audit", &bib).unwrap();
+    assert!(!stale.is_fresh());
+    assert_eq!(stale.stale_files, vec!["refs.bib"]);
+}

@@ -3,6 +3,7 @@
 pub mod app;
 pub mod clap_bridge;
 pub mod model;
+pub mod report_view;
 pub mod task_docs;
 pub mod tasks;
 pub mod ui;
@@ -54,7 +55,12 @@ pub fn run(launch_config: TuiLaunchConfig) -> anyhow::Result<()> {
             AppAction::Quit => break,
             AppAction::Continue => {}
             AppAction::Run(argv) => {
-                if !run_external_dider(&argv)? {
+                let cmd_path = app.selected_command_path();
+                let outcome = run_external_dider(&argv)?;
+                if let Some(path) = cmd_path {
+                    record_tui_command_report(&path, &argv, &cwd, &outcome);
+                }
+                if !outcome.continue_tui {
                     break;
                 }
                 app.refresh_workspace(&cwd);
@@ -62,7 +68,7 @@ pub fn run(launch_config: TuiLaunchConfig) -> anyhow::Result<()> {
             AppAction::ShowExamples(path) => {
                 let mut argv = path;
                 argv.push("-E".to_string());
-                if !run_external_dider(&argv)? {
+                if !run_external_dider(&argv)?.continue_tui {
                     break;
                 }
             }
@@ -92,7 +98,21 @@ fn run_ui_session(app: &mut App) -> anyhow::Result<AppAction> {
     }
 }
 
-fn run_external_dider(argv: &[String]) -> anyhow::Result<bool> {
+struct RunOutcome {
+    continue_tui: bool,
+    succeeded: bool,
+    exit_code: Option<i32>,
+}
+
+const RICH_REPORT_KINDS: &[&str] = &[
+    "clean_audit",
+    "latex_preflight",
+    "latex_rekey",
+    "latex_check",
+    "clean_lint",
+];
+
+fn run_external_dider(argv: &[String]) -> anyhow::Result<RunOutcome> {
     let exe = std::env::current_exe()?;
     println!(
         "\n{} {}\n",
@@ -118,10 +138,93 @@ fn run_external_dider(argv: &[String]) -> anyhow::Result<bool> {
     io::stdout().flush()?;
     let mut line = String::new();
     let read = io::stdin().read_line(&mut line)?;
-    if read == 0 {
-        return Ok(false);
+    let continue_tui = read > 0 && !line.trim().eq_ignore_ascii_case("q");
+    Ok(RunOutcome {
+        continue_tui,
+        succeeded: status.success(),
+        exit_code: status.code(),
+    })
+}
+
+fn record_tui_command_report(
+    cmd_path: &[String],
+    argv: &[String],
+    cwd: &std::path::Path,
+    outcome: &RunOutcome,
+) {
+    use crate::report_cache::{
+        CachedReport, ReportStatus, fingerprint_file, load_report, save_report,
+    };
+
+    let kind = cmd_path.join("_");
+    let ws = LocalWorkspace::scan(cwd);
+    let target = report_target_for_kind(&kind, cwd, &ws);
+    if RICH_REPORT_KINDS.contains(&kind.as_str())
+        && load_report(&kind, &target).is_some_and(|r| r.is_fresh())
+    {
+        return;
     }
-    Ok(!line.trim().eq_ignore_ascii_case("q"))
+
+    let mut files = Vec::new();
+    let include_tex = kind.starts_with("latex_") || !ws.tex_files.is_empty();
+    for bib in &ws.bib_files {
+        if let Some(fp) = fingerprint_file(&cwd.join(bib)) {
+            files.push(fp);
+        }
+    }
+    if include_tex {
+        for tex in &ws.tex_files {
+            if let Some(fp) = fingerprint_file(&cwd.join(tex)) {
+                files.push(fp);
+            }
+        }
+    }
+    let exit_label = outcome
+        .exit_code
+        .map_or_else(|| "signal".to_string(), |c| format!("exit {c}"));
+    let (status, headline) = if outcome.succeeded {
+        (ReportStatus::Passed, "PASSED · exit 0".to_string())
+    } else {
+        (ReportStatus::Failed, format!("FAIL · {exit_label}"))
+    };
+    let preview = format_shell_preview(argv);
+    let mut summary_lines = vec![
+        format!("Status: {headline}"),
+        format!("Command: {preview}"),
+        format!("Hashed files: {}", files.len()),
+    ];
+    for fp in &files {
+        if let Some(name) = std::path::Path::new(&fp.path).file_name() {
+            summary_lines.push(format!("  - {}", name.to_string_lossy()));
+        }
+    }
+    save_report(&CachedReport::new(
+        &kind,
+        &target,
+        status,
+        headline,
+        preview,
+        files,
+        summary_lines,
+    ));
+}
+
+fn report_target_for_kind(
+    kind: &str,
+    cwd: &std::path::Path,
+    ws: &LocalWorkspace,
+) -> std::path::PathBuf {
+    if kind.starts_with("clean_")
+        && let Some(bib) = ws.bib_files.first()
+    {
+        return cwd.join(bib);
+    }
+    if kind.starts_with("latex_")
+        && let Some(tex) = ws.tex_files.first()
+    {
+        return cwd.join(tex);
+    }
+    cwd.to_path_buf()
 }
 
 #[cfg(test)]

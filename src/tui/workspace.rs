@@ -1,9 +1,10 @@
 //! Local directory scanner for context-aware TUI defaults.
 
 use crate::config::Config;
+use crate::report_cache::{self, LoadedReport};
 use crate::tui::model::FileFilter;
 use regex::Regex;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -22,6 +23,7 @@ pub struct LocalWorkspace {
     pub main_bib: Option<String>,
     pub primary_tex_has_declared_bib: bool,
     pub declared_bibs: Vec<String>,
+    pub command_reports: HashMap<String, LoadedReport>,
 }
 
 impl LocalWorkspace {
@@ -73,6 +75,7 @@ impl LocalWorkspace {
 
         let raw_main = Config::load().main_bib.trim().to_string();
         let main_bib = (!raw_main.is_empty()).then_some(raw_main);
+        let command_reports = load_workspace_reports(dir, bib_files.first(), tex_files.first());
 
         Self {
             cwd_label,
@@ -83,7 +86,29 @@ impl LocalWorkspace {
             main_bib,
             primary_tex_has_declared_bib,
             declared_bibs,
+            command_reports,
         }
+    }
+
+    /// Most relevant cached report for the header badge (fresh over stale, then newer).
+    pub fn latest_report(&self) -> Option<&LoadedReport> {
+        self.command_reports.values().max_by(|a, b| {
+            a.is_fresh()
+                .cmp(&b.is_fresh())
+                .then_with(|| a.report.timestamp.cmp(&b.report.timestamp))
+                .then_with(|| a.report.kind.cmp(&b.report.kind))
+        })
+    }
+
+    /// Cached report matching `path`, falling back to [`Self::latest_report`].
+    pub fn report_for_command(&self, path: &[String]) -> Option<&LoadedReport> {
+        self.exact_report_for_command(path)
+            .or_else(|| self.latest_report())
+    }
+
+    /// Exact cached report for `path` without falling back.
+    pub fn exact_report_for_command(&self, path: &[String]) -> Option<&LoadedReport> {
+        self.command_reports.get(&path.join("_"))
     }
 
     /// Short status badge summarizing detected local files.
@@ -158,6 +183,64 @@ impl LocalWorkspace {
             FileFilter::Any => None,
         }
     }
+}
+
+const BIB_REPORT_KINDS: &[&str] = &[
+    "clean_audit",
+    "clean_lint",
+    "clean_fix",
+    "clean_format",
+    "clean_enrich",
+    "clean_versions",
+];
+const TEX_REPORT_KINDS: &[&str] = &[
+    "latex_rekey",
+    "latex_preflight",
+    "latex_check",
+    "latex_extract",
+];
+const DIR_REPORT_KINDS: &[&str] = &[
+    "bib_add",
+    "bib_pull",
+    "bib_import",
+    "bib_export",
+    "bib_find",
+    "bib_stats",
+    "bib_merge",
+    "pdf_cite",
+    "pdf_refs",
+    "pdf_fetch",
+    "undo",
+];
+
+fn load_workspace_reports(
+    dir: &Path,
+    primary_bib: Option<&String>,
+    primary_tex: Option<&String>,
+) -> HashMap<String, LoadedReport> {
+    let mut reports = HashMap::new();
+    if let Some(bib) = primary_bib {
+        let target = dir.join(bib);
+        for &kind in BIB_REPORT_KINDS {
+            if let Some(loaded) = report_cache::load_report(kind, &target) {
+                reports.insert(kind.to_string(), loaded);
+            }
+        }
+    }
+    if let Some(tex) = primary_tex {
+        let target = dir.join(tex);
+        for &kind in TEX_REPORT_KINDS {
+            if let Some(loaded) = report_cache::load_report(kind, &target) {
+                reports.insert(kind.to_string(), loaded);
+            }
+        }
+    }
+    for &kind in DIR_REPORT_KINDS {
+        if let Some(loaded) = report_cache::load_report(kind, dir) {
+            reports.insert(kind.to_string(), loaded);
+        }
+    }
+    reports
 }
 
 fn classify_file(

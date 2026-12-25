@@ -1345,3 +1345,29 @@ async fn test_preflight_fails_on_leeni_alt_entry_in_source_bib() {
         lint.errors
     );
 }
+
+#[tokio::test]
+async fn test_preflight_saves_cached_report_covering_inputs() {
+    let _lock = TEST_ENV_MUTEX.lock().await;
+    let paper = write_paper(None);
+    let cache_dir = paper.dir.path().join("reports");
+    let _cache_env = crate::config::TestEnvGuard::set("DIDER_REPORT_CACHE_DIR", &cache_dir);
+
+    run(args(&paper, None)).await.unwrap();
+    let loaded = crate::report_cache::load_report("latex_preflight", &paper.tex).unwrap();
+    assert!(loaded.is_fresh());
+    assert_eq!(
+        loaded.report.status,
+        crate::report_cache::ReportStatus::Passed
+    );
+    assert_eq!(loaded.report.files.len(), 3); // paper.tex + sec/intro.tex + refs.bib
+
+    std::fs::write(
+        paper.dir.path().join("sec/intro.tex"),
+        "Edited \\citep{beta}.\n",
+    )
+    .unwrap();
+    let stale = crate::report_cache::load_report("latex_preflight", &paper.tex).unwrap();
+    assert!(!stale.is_fresh());
+    assert_eq!(stale.stale_files, vec!["intro.tex"]);
+}

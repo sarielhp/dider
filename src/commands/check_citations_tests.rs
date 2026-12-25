@@ -781,3 +781,29 @@ fn test_suggest_similar_key_variants_and_json_compat() {
     assert_eq!(obj.len(), 5, "JSON keys must stay unchanged: {obj:?}");
     assert!(!obj.contains_key("suggestions"));
 }
+
+#[test]
+fn test_latex_check_saves_cached_report_and_detects_staleness() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
+    let dir = tempfile::tempdir().unwrap();
+    let cache_dir = dir.path().join("reports");
+    let _cache_env = crate::config::TestEnvGuard::set("DIDER_REPORT_CACHE_DIR", &cache_dir);
+    let tex = dir.path().join("doc.tex");
+    let bib = dir.path().join("refs.bib");
+    std::fs::write(&tex, "\\cite{known,missing}\n\\bibliography{refs}\n").unwrap();
+    std::fs::write(&bib, "@misc{known, title={K}}\n").unwrap();
+
+    assert!(run(tex.to_str().unwrap(), None, false).is_err());
+    let loaded = crate::report_cache::load_report("latex_check", &tex).unwrap();
+    assert!(loaded.is_fresh());
+    assert_eq!(
+        loaded.report.status,
+        crate::report_cache::ReportStatus::Failed
+    );
+    assert!(loaded.report.headline.contains("1 missing"));
+
+    std::fs::write(&bib, "@misc{known, title={K}}\n@misc{missing, title={M}}\n").unwrap();
+    let stale = crate::report_cache::load_report("latex_check", &tex).unwrap();
+    assert!(!stale.is_fresh());
+    assert_eq!(stale.stale_files, vec!["refs.bib"]);
+}

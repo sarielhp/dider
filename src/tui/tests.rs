@@ -26,6 +26,7 @@ fn sample_workspace() -> LocalWorkspace {
         main_bib: Some("/tmp/main.bib".to_string()),
         primary_tex_has_declared_bib: false,
         declared_bibs: Vec::new(),
+        command_reports: std::collections::HashMap::new(),
     }
 }
 

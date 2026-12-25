@@ -64,13 +64,41 @@ pub(crate) async fn verify_all_entries(
         });
     }
 
+    let spinner = (!entries.is_empty())
+        .then(|| crate::Spinner::new_interactive(format!("Auditing {total} entry(ies)...")))
+        .flatten();
+    let (mut done, mut ok, mut unv, mut bad) = (0usize, 0usize, 0usize, 0usize);
     while let Some(res) = join_set.join_next().await {
         let (idx, audited) = res.map_err(|e| anyhow::anyhow!("Audit worker task failed: {e}"))?;
+        match &audited.status {
+            AuditStatus::Verified { .. } => ok += 1,
+            AuditStatus::Unverified { .. } => unv += 1,
+            AuditStatus::Hallucination(_) => bad += 1,
+        }
+        done += 1;
+        if let Some(sp) = spinner.as_ref() {
+            sp.set_message(format!(
+                "Auditing ({done}/{total}: {ok} ok, {unv} unv, {bad} flagged)..."
+            ));
+        }
         results[idx] = Some(audited);
     }
-
     let mut audited_items: Vec<AuditedItem> = results.into_iter().flatten().collect();
-    batch_verify_unverified_items(&mut audited_items, &client, &sources).await;
+    batch_verify_unverified_items(&mut audited_items, &client, &sources, spinner.as_ref()).await;
+    if let Some(mut sp) = spinner {
+        let v = audited_items
+            .iter()
+            .filter(|i| matches!(i.status, AuditStatus::Verified { .. }))
+            .count();
+        let h = audited_items
+            .iter()
+            .filter(|i| matches!(i.status, AuditStatus::Hallucination(_)))
+            .count();
+        sp.success(format!(
+            "Audited {total} entry(ies) ({v} verified, {} unverified, {h} flagged)",
+            total.saturating_sub(v + h)
+        ));
+    }
     Ok(audited_items)
 }
 
@@ -78,6 +106,7 @@ async fn batch_verify_unverified_items(
     audited_items: &mut [AuditedItem],
     client: &reqwest::Client,
     sources: &[String],
+    spinner: Option<&crate::Spinner>,
 ) {
     let ai_enabled = sources
         .iter()
@@ -101,6 +130,12 @@ async fn batch_verify_unverified_items(
 
     if unverified_entries.is_empty() {
         return;
+    }
+    if let Some(sp) = spinner {
+        sp.set_message(format!(
+            "AI-verifying {} unverified entry(ies)...",
+            unverified_entries.len()
+        ));
     }
 
     let candidates =

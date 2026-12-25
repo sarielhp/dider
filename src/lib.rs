@@ -7,6 +7,7 @@ pub mod examples;
 pub mod fs_utils;
 pub mod pdf;
 pub mod progress;
+pub mod report_cache;
 pub mod resolvers;
 pub mod transport;
 pub mod tui;

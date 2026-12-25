@@ -38,6 +38,7 @@ pub fn run(args: &LintArgs) -> anyhow::Result<()> {
                 warnings: Vec::new(),
                 infos: Vec::new(),
             };
+            save_lint_report(path, &results);
             crate::ui::print_json(&LintJson {
                 file: file_path,
                 ok: false,
@@ -45,12 +46,64 @@ pub fn run(args: &LintArgs) -> anyhow::Result<()> {
             })?;
             return Err(e);
         }
-        Err(e) => return Err(e),
+        Err(e) => {
+            let results = crate::linter::LintResult {
+                errors: vec![e.to_string()],
+                warnings: Vec::new(),
+                infos: Vec::new(),
+            };
+            save_lint_report(path, &results);
+            return Err(e);
+        }
     };
+    save_lint_report(path, &results);
     if args.json {
         return report_lint_json(file_path, &results);
     }
     report_lint_results(file_path, &results)
+}
+
+fn save_lint_report(path: &Path, results: &crate::linter::LintResult) {
+    use crate::report_cache::{CachedReport, ReportStatus, fingerprint_file, save_report};
+
+    let files = fingerprint_file(path).into_iter().collect();
+    let (status, headline) = if results.errors.is_empty() {
+        (
+            ReportStatus::Passed,
+            format!("PASSED · 0 errors, {} warning(s)", results.warnings.len()),
+        )
+    } else {
+        (
+            ReportStatus::Failed,
+            format!(
+                "FAIL · {} error(s), {} warning(s)",
+                results.errors.len(),
+                results.warnings.len()
+            ),
+        )
+    };
+    let mut lines = Vec::new();
+    for e in &results.errors {
+        lines.push(format!("[ERROR] {e}"));
+    }
+    for w in &results.warnings {
+        lines.push(format!("[WARN]  {w}"));
+    }
+    for info in &results.infos {
+        lines.push(format!("[INFO]  {info}"));
+    }
+    if lines.is_empty() {
+        lines.push("No issues found.".to_string());
+    }
+    save_report(&CachedReport::new(
+        "clean_lint",
+        path,
+        status,
+        headline,
+        format!("dider clean lint {}", path.display()),
+        files,
+        lines,
+    ));
 }
 
 /// Lints BibTeX source text (`name` labels parse diagnostics); shared by
@@ -218,5 +271,31 @@ mod tests {
             let err = run(&lint_args(path, json)).unwrap_err().to_string();
             assert!(err.contains("lint error(s) found"), "json={json}: {err}");
         }
+    }
+
+    #[test]
+    fn test_lint_saves_cached_report_and_detects_staleness() {
+        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
+        let dir = tempfile::tempdir().unwrap();
+        let cache_dir = dir.path().join("reports");
+        let _cache_env = crate::config::TestEnvGuard::set("DIDER_REPORT_CACHE_DIR", &cache_dir);
+        let bib = dir.path().join("refs.bib");
+        std::fs::write(
+            &bib,
+            "@article{a, author={A}, title={T}, journal={JOT}, year={2020}}\n",
+        )
+        .unwrap();
+        run(&lint_args(bib.to_str().unwrap(), false)).unwrap();
+        let loaded = crate::report_cache::load_report("clean_lint", &bib).unwrap();
+        assert!(loaded.is_fresh());
+        assert_eq!(
+            loaded.report.status,
+            crate::report_cache::ReportStatus::Passed
+        );
+
+        std::fs::write(&bib, "@misc{x, title={T}, title={U}}\n").unwrap();
+        let stale = crate::report_cache::load_report("clean_lint", &bib).unwrap();
+        assert!(!stale.is_fresh());
+        assert_eq!(stale.stale_files, vec!["refs.bib"]);
     }
 }

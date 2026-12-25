@@ -67,7 +67,14 @@ pub fn run(file_path: &str, opts: FixKeysOptions) -> anyhow::Result<()> {
         protected_bib,
         swap: &mut swap,
     };
-    run_with(file_path, &opts, &mut env)
+    let result = run_with(file_path, &opts, &mut env);
+    if let Err(err) = &result
+        && !opts.dry_run
+        && !file_path.is_empty()
+    {
+        save_rekey_failure_report(Path::new(file_path), &opts, err);
+    }
+    result
 }
 
 /// The globally configured main bibliography (empty under `--nocfg`).
@@ -107,18 +114,25 @@ pub(crate) fn run_with(
     } else {
         lock_all(&bib_paths, &docs)?
     };
+    let spinner = crate::Spinner::new_interactive("Re-keying bibliography and LaTeX citations...");
     let plans = plan_bibs(&bib_paths, &style)?;
     check_key_collisions(&plans)?;
     let fixes = build_cite_mapping(&plans)?;
     let writes = collect_writes(&plans, &docs, &fixes)?;
 
-    report_renames(&plans);
     if opts.dry_run {
+        drop(spinner);
+        report_renames(&plans);
         report_dry_run(&writes);
         return Ok(());
     }
     if writes.is_empty() {
+        if let Some(mut sp) = spinner {
+            sp.finish_and_clear();
+        }
+        report_renames(&plans);
         println!("No changes: bibliography keys and \\cite commands are already up to date.");
+        save_rekey_success_report(&tex_path, &bib_paths, &docs, &writes, &plans, &style);
         return Ok(());
     }
     commit_writes(&writes, env.swap)?;
@@ -131,8 +145,116 @@ pub(crate) fn run_with(
             })?;
         }
     }
+    if let Some(mut sp) = spinner {
+        let renamed: usize = plans.iter().map(|p| p.renames().count()).sum();
+        sp.success(format!(
+            "Re-keyed {renamed} entry(ies) across {} file(s)",
+            writes.len()
+        ));
+    }
+    report_renames(&plans);
     report_written(&writes, &plans);
+    save_rekey_success_report(&tex_path, &bib_paths, &docs, &writes, &plans, &style);
     Ok(())
+}
+
+fn save_rekey_success_report(
+    tex_path: &Path,
+    bib_paths: &[PathBuf],
+    docs: &[PathBuf],
+    writes: &[PendingWrite],
+    plans: &[BibPlan],
+    style: &str,
+) {
+    use crate::report_cache::{CachedReport, ReportStatus, fingerprint_file, save_report};
+
+    let mut files = Vec::new();
+    let mut seen = HashSet::new();
+    for p in bib_paths.iter().chain(docs.iter()) {
+        if let Some(fp) = fingerprint_file(p)
+            && seen.insert(fp.path.clone())
+        {
+            files.push(fp);
+        }
+    }
+    let renames: Vec<(String, String)> = plans
+        .iter()
+        .flat_map(|p| p.renames().map(|(o, n)| (o.to_string(), n.to_string())))
+        .collect();
+    let headline = if writes.is_empty() {
+        "PASSED · all keys already up to date".to_string()
+    } else {
+        format!(
+            "PASSED · {} key(s) renamed across {} file(s)",
+            renames.len(),
+            writes.len()
+        )
+    };
+    let mut lines = vec![format!("Key style: {style}")];
+    if writes.is_empty() {
+        lines.push("No files changed; bibliography and \\cite keys match style.".to_string());
+    } else {
+        lines.push(format!("Updated {} file(s):", writes.len()));
+        for w in writes {
+            lines.push(format!("  {}", format_display_path(&w.path)));
+        }
+    }
+    if !renames.is_empty() {
+        lines.push(String::new());
+        lines.push("Renamed keys:".to_string());
+        for (old, new) in renames.iter().take(50) {
+            lines.push(format!("  {old} -> {new}"));
+        }
+        if renames.len() > 50 {
+            lines.push(format!("  ... ({} more)", renames.len() - 50));
+        }
+    }
+    save_report(&CachedReport::new(
+        "latex_rekey",
+        tex_path,
+        ReportStatus::Passed,
+        headline,
+        format!("dider latex rekey {}", format_display_path(tex_path)),
+        files,
+        lines,
+    ));
+}
+
+fn save_rekey_failure_report(tex_path: &Path, opts: &FixKeysOptions, err: &anyhow::Error) {
+    use crate::report_cache::{CachedReport, ReportStatus, fingerprint_file, save_report};
+
+    let mut files = Vec::new();
+    if let Some(fp) = fingerprint_file(tex_path) {
+        files.push(fp);
+    }
+    for b in &opts.bibs {
+        if let Some(fp) = fingerprint_file(Path::new(b)) {
+            files.push(fp);
+        }
+    }
+    if opts.bibs.is_empty()
+        && let Some(dir) = tex_path.parent()
+        && let Ok(entries) = std::fs::read_dir(dir)
+    {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file()
+                && p.extension().is_some_and(|e| e == "bib")
+                && let Some(fp) = fingerprint_file(&p)
+            {
+                files.push(fp);
+            }
+        }
+    }
+    save_report(&CachedReport::new(
+        "latex_rekey",
+        tex_path,
+        ReportStatus::Failed,
+        "FAIL · re-key failed".to_string(),
+        format!("dider latex rekey {}", format_display_path(tex_path)),
+        files,
+        vec![format!("[ERROR] {err:#}")],
+    ));
 }
 
 /// The `.bib` files to re-key: those given with `-b`, or else the ones the
