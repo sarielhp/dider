@@ -957,13 +957,31 @@ fn test_docs_overlay_toggles_scrolls_and_lists_options() {
         .map(|(x, y)| buf[(x, y)].symbol())
         .collect();
     assert!(!base.contains("What This Command Does"));
-    assert!(base.contains("d:full docs"), "expected d:full docs hint");
+    assert!(!base.contains("Option Details"));
+    assert!(
+        base.contains("[d] Full Docs"),
+        "expected [d] Full Docs badge"
+    );
+    assert!(
+        base.contains("d:Full Docs"),
+        "expected d:Full Docs footer hint"
+    );
 
-    // Open full-screen docs overlay with 'd' while in Form focus
+    // Open near-fullscreen docs overlay with 'd' while in Form focus
     app.handle_key(key(KeyCode::Char('d')));
     assert!(app.show_docs);
     term.draw(|f| super::ui::draw(f, &app)).unwrap();
     let buf = term.backend().buffer();
+    assert_eq!(
+        buf[(2, 2)].bg,
+        ratatui::style::Color::Rgb(22, 30, 44),
+        "expected distinct docs background color inside overlay"
+    );
+    assert_eq!(
+        buf[(108, 30)].bg,
+        ratatui::style::Color::Rgb(22, 30, 44),
+        "expected near-fullscreen overlay covering (1..width-1, 1..height-1)"
+    );
     let overlay: String = (0..32)
         .flat_map(|y| (0..110).map(move |x| (x, y)))
         .map(|(x, y)| buf[(x, y)].symbol())

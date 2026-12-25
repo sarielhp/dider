@@ -7,7 +7,12 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::widgets::{
+    Block, Borders, Clear, List, ListItem, ListState, Padding, Paragraph, Wrap,
+};
+
+const DOCS_BG: Color = Color::Rgb(22, 30, 44);
+const DOCS_FG: Color = Color::Rgb(230, 236, 245);
 
 /// Draws the full TUI frame.
 pub fn draw(frame: &mut Frame, app: &App) {
@@ -110,14 +115,7 @@ fn render_body(frame: &mut Frame, app: &App, area: Rect) {
         .split(area);
 
     render_list_pane(frame, app, cols[0]);
-
-    let right = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Percentage(72), Constraint::Percentage(28)])
-        .split(cols[1]);
-
-    render_form_pane(frame, app, right[0]);
-    render_option_detail_pane(frame, app, right[1]);
+    render_form_pane(frame, app, cols[1]);
 }
 
 fn render_list_pane(frame: &mut Frame, app: &App, area: Rect) {
@@ -203,7 +201,8 @@ fn render_form_pane(frame: &mut Frame, app: &App, area: Rect) {
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(border_color))
-                .title(" Options "),
+                .title(" Options ")
+                .title_bottom(docs_action_badge().right_aligned()),
         );
         frame.render_widget(empty, area);
         return;
@@ -229,7 +228,8 @@ fn render_form_pane(frame: &mut Frame, app: &App, area: Rect) {
             Block::default()
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(border_color))
-                .title(format!(" {} ", spec.title)),
+                .title(format!(" {} ", spec.title))
+                .title_bottom(docs_action_badge().right_aligned()),
         )
         .highlight_style(
             Style::default()
@@ -350,34 +350,30 @@ fn tail_window(s: &str, max_chars: usize) -> String {
     out
 }
 
-fn render_option_detail_pane(frame: &mut Frame, app: &App, area: Rect) {
-    let (title, text) = match (app.focus, app.selected_spec()) {
-        (Focus::Form, Some(spec)) if app.field_idx > 0 => (
-            " Option Details (d:full docs) ",
-            spec.fields
-                .get(app.field_idx - 1)
-                .map(|f| f.help.as_str())
-                .unwrap_or(&spec.summary),
-        ),
-        (Focus::Form, Some(_)) => (
-            " Option Details (d:full docs) ",
-            "Press Enter or r to run, d for full docs, E for built-in examples, or Esc to return to the tree.",
-        ),
-        (_, Some(spec)) => (" Details (d:full docs) ", spec.summary.as_str()),
-        (_, None) => (
-            " Details (d:full docs) ",
-            "Expand a category or press d for its overview.",
-        ),
-    };
-    let widget = Paragraph::new(text)
-        .wrap(Wrap { trim: false })
-        .style(Style::default().fg(Color::Gray))
-        .block(Block::default().borders(Borders::ALL).title(title));
-    frame.render_widget(widget, area);
+fn docs_action_badge() -> Line<'static> {
+    Line::from(Span::styled(
+        " [d] Full Docs  [E] Examples ",
+        Style::default()
+            .fg(Color::Black)
+            .bg(Color::Cyan)
+            .add_modifier(Modifier::BOLD),
+    ))
+}
+
+fn near_fullscreen_rect(area: Rect) -> Rect {
+    if area.width < 10 || area.height < 8 {
+        return area;
+    }
+    Rect::new(
+        area.x + 1,
+        area.y + 1,
+        area.width.saturating_sub(2),
+        area.height.saturating_sub(2),
+    )
 }
 
 fn render_docs_overlay(frame: &mut Frame, app: &App, area: Rect) {
-    let popup = centered_rect(88, 84, area);
+    let popup = near_fullscreen_rect(area);
     frame.render_widget(Clear, popup);
 
     let (title, lines) = if let Some(spec) = app.selected_spec() {
@@ -397,14 +393,22 @@ fn render_docs_overlay(frame: &mut Frame, app: &App, area: Rect) {
         )
     };
 
+    let base_style = Style::default().fg(DOCS_FG).bg(DOCS_BG);
+    let title_style = Style::default()
+        .fg(Color::Black)
+        .bg(Color::Cyan)
+        .add_modifier(Modifier::BOLD);
     let widget = Paragraph::new(lines)
+        .style(base_style)
         .wrap(Wrap { trim: false })
         .scroll((app.doc_scroll, 0))
         .block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(Style::default().fg(Color::Cyan))
-                .title(title),
+                .border_style(Style::default().fg(Color::Cyan).bg(DOCS_BG))
+                .style(base_style)
+                .padding(Padding::horizontal(1))
+                .title(Span::styled(title, title_style)),
         );
     frame.render_widget(widget, popup);
 }
@@ -527,18 +531,34 @@ fn render_footer(frame: &mut Frame, app: &App, area: Rect) {
         (None, None) => Line::from(""),
     };
 
-    let keys = match app.input_mode {
-        InputMode::EditingText => " Editing: type text  Backspace:delete  Enter/Esc:done",
-        InputMode::Filtering => " Filter: type query  Backspace:delete  Enter:apply  Esc:clear",
-        InputMode::Normal => {
-            " Tab:tab  /:filter  ↑↓:nav  ←→:fold/edit  d:docs  r:run  E:ex  ?:help  q:quit"
-        }
+    let keys_line = match app.input_mode {
+        InputMode::EditingText => Line::from(Span::styled(
+            " Editing: type text  Backspace:delete  Enter/Esc:done",
+            Style::default().fg(Color::DarkGray),
+        )),
+        InputMode::Filtering => Line::from(Span::styled(
+            " Filter: type query  Backspace:delete  Enter:apply  Esc:clear",
+            Style::default().fg(Color::DarkGray),
+        )),
+        InputMode::Normal => Line::from(vec![
+            Span::styled(
+                " Tab:tab  /:filter  ↑↓:nav  ←→:fold/edit  ",
+                Style::default().fg(Color::DarkGray),
+            ),
+            Span::styled(
+                "d:Full Docs",
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                "  r:run  E:ex  ?:help  q:quit",
+                Style::default().fg(Color::DarkGray),
+            ),
+        ]),
     };
-    let footer = Paragraph::new(vec![
-        preview_line,
-        Line::from(Span::styled(keys, Style::default().fg(Color::DarkGray))),
-    ])
-    .block(Block::default().borders(Borders::ALL).title(" Command "));
+    let footer = Paragraph::new(vec![preview_line, keys_line])
+        .block(Block::default().borders(Borders::ALL).title(" Command "));
     frame.render_widget(footer, area);
 }
 
