@@ -18,6 +18,31 @@ rescue LoadError
   end
 end
 
+def next_test_name(lines, start_index)
+  lines[start_index..].each do |line|
+    stripped = line.strip
+    next if stripped.empty? || stripped.start_with?('//', '#[')
+
+    match = stripped.match(/\b(?:async\s+)?fn\s+([a-zA-Z0-9_]+)/)
+    return match ? match[1] : nil
+  end
+  nil
+end
+
+def tier3_tests_in_file(path)
+  lines = File.readlines(path, chomp: true)
+  lines.each_with_index.filter_map do |line, idx|
+    next unless line.match?(/^\s*#\[ignore\s*=\s*"tier3\b/)
+
+    next_test_name(lines, idx + 1)
+  end
+end
+
+def discover_tier3_tests(repo_root)
+  files = Dir.glob('{src,tests}/**/*.rs', base: repo_root).sort
+  files.flat_map { |rel| tier3_tests_in_file(File.join(repo_root, rel)) }.uniq
+end
+
 puts '=' * 70
 puts 'RUNNING TIER 3 DEEP INTEGRATION TESTS (EXTERNAL TOOLCHAINS)'.bold.cyan
 puts '=' * 70
@@ -25,8 +50,15 @@ puts '=' * 70
 t0 = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
 Dir.chdir(REPO_ROOT) do
-  puts '--> Executing ignored toolchain tests (latexmk, pdflatex, biber, tesseract)...'.cyan
-  success = system('cargo', 'test', '--', '--ignored', '--skip', 'network')
+  tier3_tests = discover_tier3_tests(REPO_ROOT)
+  if tier3_tests.empty?
+    puts '❌ No #[ignore = "tier3..."] tests discovered.'.red.bold
+    exit 1
+  end
+
+  puts "--> Executing #{tier3_tests.size} tier3 toolchain tests: #{tier3_tests.join(', ')}".cyan
+  success = system('cargo', 'test', '--offline', '--locked', '--workspace', '--all-targets', '--', '--ignored',
+                   *tier3_tests)
   unless success
     puts '❌ Tier 3 deep integration tests failed.'.red.bold
     exit 1
