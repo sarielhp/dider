@@ -125,7 +125,7 @@ impl<'a> Linter<'a> {
         let dedup = crate::dedup::remove_duplicates(&mut copy);
         for d in &dedup.removed {
             self.warnings.push(format!(
-                "[{}] duplicate of [{}] ({}); 'bibfile fix' merges it",
+                "[{}] duplicate of [{}] ({}); 'clean fix' merges it",
                 d.removed, d.kept, d.reason
             ));
         }
@@ -419,7 +419,7 @@ impl<'a> Linter<'a> {
                 self.add_warning(
                     before,
                     &format!(
-                        "Unicode, or accents or math not in braces, in {}; 'bibfile fix' converts them",
+                        "Unicode, or accents or math not in braces, in {}; 'clean fix' converts them",
                         list.join(", ")
                     ),
                 );
@@ -456,7 +456,7 @@ impl<'a> Linter<'a> {
                 self.add_warning(
                     entry,
                     &format!(
-                        "title: 'bibfile fix' would brace {} so styles keep the capitals",
+                        "title: 'clean fix' would brace {} so styles keep the capitals",
                         words.join(", ")
                     ),
                 );

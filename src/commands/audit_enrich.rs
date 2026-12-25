@@ -35,7 +35,7 @@ pub(crate) async fn enrich_verified_entries(
 
     let shortcuts = ShortcutRegistry::load(None);
     let src_list = args
-        .sources
+        .providers
         .clone()
         .unwrap_or_else(|| "dblp,crossref,arxiv,openalex,semanticscholar".to_string())
         .split(',')
@@ -139,7 +139,7 @@ pub(crate) async fn enrich_and_stamp_entries(
     client: Arc<reqwest::Client>,
 ) -> anyhow::Result<()> {
     enrich_verified_entries(audited_items, args, client.clone()).await;
-    let crossref_enabled = updates::crossref_requested(args.sources.as_deref());
+    let crossref_enabled = updates::crossref_requested(args.providers.as_deref());
     let works = crate::resolvers::crossref_updates::CrossrefWorks::global();
     updates::check_publisher_updates(audited_items, client, works, args.threads, crossref_enabled)
         .await;

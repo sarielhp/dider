@@ -257,10 +257,10 @@ fn same_file(a: &Path, b: &Path) -> bool {
 /// previous version saved to `<out>.bak`, atomic replace) and describes where it went.
 fn write_output(out: Option<&Path>, db: &BibDatabase) -> anyhow::Result<String> {
     let Some(out) = out else {
-        return Ok(format!(
-            "not written; save it with -o FILE ('dider latex extract' would write {})",
-            extract::LEGACY_DEFAULT_OUTPUT
-        ));
+        return Ok(
+            "not written; save it with -o FILE ('dider latex extract' would write <tex>.bib)"
+                .to_string(),
+        );
     };
     let formatted = crate::formatter::format_bibliography(db);
     crate::fs_utils::rewrite_with_backup(out, formatted.as_bytes(), true)?;
@@ -617,7 +617,7 @@ fn describe_notices(key: &str, check: &UpdateCheck) -> String {
 fn describe_finding(reason: &HallucinationReason) -> String {
     match reason {
         HallucinationReason::FabricatedDOI { doi, status_code } => format!(
-            "DOI {doi} does not resolve ({}); run 'dider audit' on the bibliography",
+            "DOI {doi} does not resolve ({}); run 'dider clean audit' on the bibliography",
             audit::describe_doi_failure(*status_code)
         ),
         HallucinationReason::SemanticMismatch {

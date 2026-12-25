@@ -11,6 +11,10 @@ pub fn run() -> anyhow::Result<()> {
     check_system_binaries();
     init_config()?;
     init_local_config()?;
+    println!(
+        "\nOptional AI setup (Gemini): get a free key at https://aistudio.google.com/app/apikey"
+    );
+    println!("  and run 'dider config set key <KEY>' (or export GEMINI_API_KEY).");
     println!("\nInitialization complete!");
     Ok(())
 }

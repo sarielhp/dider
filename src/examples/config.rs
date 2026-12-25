@@ -10,7 +10,6 @@ pub fn dispatch(tokens: &[&str]) -> bool {
         "init" => run_init(),
         "show" => run_show(),
         "set" => run_set(),
-        "guide-gemini" => run_guide_gemini(),
         "dblp" => run_dblp(&tokens[1..]),
         "cache" => run_cache(&tokens[1..]),
         _ => return false,
@@ -42,10 +41,6 @@ pub fn run_overview() {
     print_example(
         "Configure key formatting style",
         "dider config set key-style bbt",
-    );
-    print_example(
-        "Get instructions for free Gemini key",
-        "dider config guide-gemini",
     );
     print_example(
         "Display network query cache statistics",
@@ -106,18 +101,6 @@ pub fn run_set() {
     print_example(
         "Configure custom key pattern",
         "dider config set key-pattern \"[author]_[year:4]\"",
-    );
-}
-
-pub fn run_guide_gemini() {
-    println!("{}", "=== dider config guide-gemini ===".bold().green());
-    println!("Display step-by-step instructions for getting a free Google Gemini API key.\n");
-    println!("{}", "Usage:".bold().cyan());
-    println!("  dider config guide-gemini\n");
-    println!("{}", "Examples:".bold().cyan());
-    print_example(
-        "Show guide for free Gemini API key",
-        "dider config guide-gemini",
     );
 }
 

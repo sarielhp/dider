@@ -5,7 +5,6 @@ async fn test_fix_missing_file_is_error() {
     let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let err = run(FixArgs {
         file: "/nonexistent/nope.bib".to_string(),
-        dry_run: false,
         in_place: false,
         output: None,
         no_backup: false,
@@ -190,7 +189,7 @@ fn test_fix_args_no_visible_check_alias() {
 
     let mut cmd = FixWrapper::command();
     let help = cmd.render_help().to_string();
-    assert!(help.contains("--dry-run"), "help must contain --dry-run");
+    assert!(help.contains("--in-place"), "help must contain --in-place");
     // visible_alias would render '--check' in the options list
     assert!(
         !help.contains("--check"),
@@ -199,7 +198,7 @@ fn test_fix_args_no_visible_check_alias() {
 }
 
 #[test]
-fn test_fix_args_dry_run_and_in_place_conflict_with_output() {
+fn test_fix_args_in_place_conflicts_with_output() {
     let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     #[derive(clap::Parser, Debug)]
     struct FixWrapper {
@@ -207,10 +206,11 @@ fn test_fix_args_dry_run_and_in_place_conflict_with_output() {
         args: FixArgs,
     }
     use clap::Parser;
-    assert!(FixWrapper::try_parse_from(["fix", "a.bib", "-c", "-o", "b.bib"]).is_err());
-    assert!(FixWrapper::try_parse_from(["fix", "a.bib", "-c", "-i"]).is_err());
+    assert!(FixWrapper::try_parse_from(["fix", "a.bib", "-c"]).is_err());
     assert!(FixWrapper::try_parse_from(["fix", "a.bib", "-i", "-o", "b.bib"]).is_err());
     assert!(FixWrapper::try_parse_from(["fix", "a.bib", "-i"]).is_ok());
+    assert!(FixWrapper::try_parse_from(["fix", "a.bib", "-o", "b.bib"]).is_ok());
+    assert!(FixWrapper::try_parse_from(["fix", "a.bib"]).is_ok());
 }
 
 #[tokio::test]
@@ -224,7 +224,6 @@ async fn test_fix_default_is_preview_and_in_place_writes_backup() {
     std::fs::write(&bib, original).unwrap();
     let base = FixArgs {
         file: bib.to_string_lossy().to_string(),
-        dry_run: false,
         in_place: false,
         output: None,
         no_backup: false,
@@ -291,7 +290,6 @@ async fn test_fix_cleans_messy_file_idempotently() {
     std::fs::write(&messy, MESSY_BIB).unwrap();
     let args = |file: &Path, out: &Path| FixArgs {
         file: file.to_string_lossy().to_string(),
-        dry_run: false,
         in_place: false,
         output: Some(out.to_string_lossy().to_string()),
         no_backup: false,
@@ -348,7 +346,6 @@ async fn test_fix_output_creates_missing_parent_directory() {
     let out = temp_dir.path().join("sub/dir/out.bib");
     run(FixArgs {
         file: bib.to_string_lossy().to_string(),
-        dry_run: false,
         in_place: false,
         output: Some(out.to_string_lossy().to_string()),
         no_backup: false,
@@ -374,7 +371,6 @@ async fn test_fix_output_to_existing_directory_fails_without_writing() {
     for no_backup in [false, true] {
         let res = run(FixArgs {
             file: bib.to_string_lossy().to_string(),
-            dry_run: false,
             in_place: false,
             output: Some(out_dir.to_string_lossy().to_string()),
             no_backup,
@@ -398,7 +394,6 @@ async fn test_fix_output_naming_the_input_file_rewrites_it_with_backup() {
     std::fs::write(&bib, original).unwrap();
     run(FixArgs {
         file: bib.to_string_lossy().to_string(),
-        dry_run: false,
         in_place: false,
         output: Some(bib.to_string_lossy().to_string()),
         no_backup: false,
@@ -424,7 +419,6 @@ async fn test_fix_in_place_normalizes_crlf_and_backs_up_original_bytes() {
     std::fs::write(&bib, original).unwrap();
     run(FixArgs {
         file: bib.to_string_lossy().to_string(),
-        dry_run: false,
         in_place: true,
         output: None,
         no_backup: false,
@@ -450,7 +444,6 @@ async fn test_fix_in_place_empty_file_stays_empty_without_backup() {
     std::fs::write(&bib, "").unwrap();
     run(FixArgs {
         file: bib.to_string_lossy().to_string(),
-        dry_run: false,
         in_place: true,
         output: None,
         no_backup: false,

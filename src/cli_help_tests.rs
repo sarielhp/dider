@@ -2,40 +2,23 @@ use super::tests::parse_cli;
 use super::*;
 
 #[test]
-fn test_fix_keys_diagnostic_message() {
-    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
-    let content =
-        std::fs::read_to_string("src/commands/fix_keys_one.rs").expect("read fix_keys_one.rs");
-    assert!(
-        content.contains("dider bibfile format keys -i <file.bib>"),
-        "fix_keys_one.rs must suggest canonical format keys command"
-    );
-    assert!(
-        content.contains("dider latex fix-keys <file.tex>"),
-        "fix_keys_one.rs must suggest the one-step re-keying command"
-    );
-}
-
-#[test]
 fn test_diagnostic_messages_cite_canonical_commands() {
     let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     let download_content = std::fs::read_to_string("src/commands/download.rs").unwrap();
-    assert!(download_content.contains("dider enrich download"));
+    assert!(download_content.contains("dider pdf fetch"));
 
     let check_content = std::fs::read_to_string("src/commands/check_citations.rs").unwrap();
     assert!(check_content.contains("dider latex check"));
     assert!(check_content.contains("dider config set main <path>"));
 
     let fix_content = std::fs::read_to_string("src/commands/fix_keys.rs").unwrap();
-    assert!(fix_content.contains("dider latex fix-keys <file.tex>"));
+    assert!(fix_content.contains("dider latex rekey <file.tex>"));
     let fix_one_content = std::fs::read_to_string("src/commands/fix_keys_one.rs").unwrap();
-    assert!(fix_one_content.contains("dider latex fix-keys-one <file.tex>"));
-
-    let format_keys_content = std::fs::read_to_string("src/commands/format_keys.rs").unwrap();
-    assert!(format_keys_content.contains("dider bibfile format keys"));
+    assert!(fix_one_content.contains("dider latex rekey --tex-only <file.tex>"));
+    assert!(fix_one_content.contains("dider clean format --rekey -i <file.bib>"));
 
     let lint_content = std::fs::read_to_string("src/commands/lint.rs").unwrap();
-    assert!(lint_content.contains("dider bibfile lint"));
+    assert!(lint_content.contains("dider clean lint"));
 
     let stats_content = std::fs::read_to_string("src/commands/stats.rs").unwrap();
     assert!(stats_content.contains("dider config set main <path>"));
@@ -55,22 +38,22 @@ fn test_subcommand_short_help_does_not_contain_global_parser() {
     let mut cmd = Cli::command();
     cmd.build();
 
-    let enrich = cmd.find_subcommand_mut("enrich").expect("enrich");
-    let metadata = enrich.find_subcommand_mut("metadata").expect("metadata");
-    let help_text = metadata.render_help().to_string();
+    let clean = cmd.find_subcommand_mut("clean").expect("clean");
+    let enrich = clean.find_subcommand_mut("enrich").expect("enrich");
+    let help_text = enrich.render_help().to_string();
     assert!(
         !help_text.contains("--parser <PARSER>"),
-        "Subcommand metadata -h must not contain global parser flag"
+        "Subcommand clean enrich -h must not contain global parser flag"
     );
 
     let mut cmd = Cli::command();
     cmd.build();
-    let bib = cmd.find_subcommand_mut("bibfile").expect("bibfile");
-    let extract = bib.find_subcommand_mut("extract").expect("extract");
+    let latex = cmd.find_subcommand_mut("latex").expect("latex");
+    let extract = latex.find_subcommand_mut("extract").expect("extract");
     let help_text = extract.render_help().to_string();
     assert!(
         !help_text.contains("--parser <PARSER>"),
-        "Subcommand extract -h must not contain global parser flag"
+        "Subcommand latex extract -h must not contain global parser flag"
     );
 }
 
@@ -93,8 +76,6 @@ fn test_all_subcommand_short_help_line_counts_le_21() {
         }
     }
 
-    // `build()` propagates global flags so the count matches real `-h` output.
-    // The walk starts at the root, so `dider -h` itself is checked too.
     let mut cmd = Cli::command();
     cmd.build();
     check_help_lines(&mut cmd, "dider");
@@ -105,8 +86,8 @@ fn test_extended_help_flag() {
     let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     for args in [
         vec!["dider", "-H"],
-        vec!["dider", "bibfile", "-H"],
-        vec!["dider", "bibfile", "add", "-H"],
+        vec!["dider", "bib", "-H"],
+        vec!["dider", "bib", "add", "-H"],
     ] {
         let long: Vec<&str> = args
             .iter()
@@ -123,15 +104,6 @@ fn test_extended_help_flag() {
     let out = err.to_string();
     assert!(out.contains("unified workflows for:"));
 
-    let err_bib = parse_cli(&["dider", "bibfile", "--help"]).unwrap_err();
-    assert_eq!(err_bib.kind(), clap::error::ErrorKind::DisplayHelp);
-
-    let err_add = parse_cli(&["dider", "bibfile", "add", "--help"]).unwrap_err();
-    assert_eq!(err_add.kind(), clap::error::ErrorKind::DisplayHelp);
-    let add_out = err_add.to_string();
-    assert!(add_out.contains("dider bibfile add key <KEY>... -f <FILE>"));
-
-    // Literal --help after -- should be treated as query/argument, not help flag
-    let find_res = parse_cli(&["dider", "bibfile", "find", "--", "--help"]);
+    let find_res = parse_cli(&["dider", "bib", "find", "--", "--help"]);
     assert!(find_res.is_ok());
 }

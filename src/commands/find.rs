@@ -9,7 +9,7 @@ const SEARCH_FIELDS: [&str; 4] = ["author", "title", "year", "date"];
 
 pub fn run(query: &[String], target_file: Option<&str>) -> anyhow::Result<()> {
     if query.is_empty() {
-        anyhow::bail!("Usage: dider bibfile find <query>... [-f <file>]");
+        anyhow::bail!("Usage: dider bib find <query>... [-f <file>]");
     }
 
     let path = resolve_bib_path(target_file)?;
@@ -184,7 +184,7 @@ mod tests {
     fn test_find_without_query_is_error() {
         let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let err = run(&[], Some("x.bib")).unwrap_err().to_string();
-        assert!(err.contains("Usage: dider bibfile find"), "{err}");
+        assert!(err.contains("Usage: dider bib find"), "{err}");
     }
 
     #[test]

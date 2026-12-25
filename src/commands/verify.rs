@@ -3,7 +3,7 @@ use std::path::Path;
 
 pub fn run(keys: &[String], file_opt: Option<&str>, note: Option<&str>) -> anyhow::Result<()> {
     if keys.is_empty() {
-        anyhow::bail!("Usage: dider bibfile verify <key>... [-f <target.bib>] [--note <note>]");
+        anyhow::bail!("Usage: dider clean verify <key>... [-f <target.bib>] [--note <note>]");
     }
 
     let target_path_str = match file_opt {
@@ -303,7 +303,7 @@ mod tests {
     fn test_verify_without_keys_is_error() {
         let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let err = run(&[], Some("x.bib"), None).unwrap_err().to_string();
-        assert!(err.contains("Usage: dider bibfile verify"), "{err}");
+        assert!(err.contains("Usage: dider clean verify"), "{err}");
     }
 
     #[test]

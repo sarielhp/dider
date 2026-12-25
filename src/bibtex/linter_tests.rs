@@ -245,7 +245,7 @@ fn test_cleanup_findings_match_what_fix_would_do() {
     assert!(
         has(
             &result.warnings,
-            "[t] title: 'bibfile fix' would brace PTAS, Voronoi so styles"
+            "[t] title: 'clean fix' would brace PTAS, Voronoi so styles"
         ),
         "{:?}",
         result.warnings

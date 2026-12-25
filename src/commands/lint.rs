@@ -18,7 +18,7 @@ pub struct LintArgs {
 pub fn run(args: &LintArgs) -> anyhow::Result<()> {
     let file_path = args.file.as_str();
     if file_path.is_empty() {
-        anyhow::bail!("Usage: dider bibfile lint <file.bib>");
+        anyhow::bail!("Usage: dider clean lint <file.bib>");
     }
 
     let path = Path::new(file_path);
@@ -155,10 +155,7 @@ mod tests {
     fn test_lint_empty_file_arg_is_error() {
         let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let err = run(&lint_args("", false)).unwrap_err().to_string();
-        assert!(
-            err.contains("Usage: dider bibfile lint <file.bib>"),
-            "{err}"
-        );
+        assert!(err.contains("Usage: dider clean lint <file.bib>"), "{err}");
     }
 
     #[test]

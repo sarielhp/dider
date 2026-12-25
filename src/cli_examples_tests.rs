@@ -7,29 +7,54 @@ fn test_examples_flag_contexts() {
     let cli = parse_cli(&["dider", "-E"]).expect("dider -E");
     assert!(cli.examples);
 
-    let cli = parse_cli(&["dider", "bibfile", "stats", "-E"]).expect("dider b stats -E");
+    let cli = parse_cli(&["dider", "bib", "stats", "-E"]).expect("dider bib stats -E");
     assert!(cli.examples);
-    assert!(matches!(cli.command, Some(Commands::Bibfile { .. })));
+    assert!(matches!(cli.command, Some(Commands::Bib { .. })));
 
-    let cli = parse_cli(&["dider", "bibfile", "extract", "paper.tex", "-E"])
-        .expect("dider b e paper.tex -E");
+    let cli = parse_cli(&["dider", "latex", "extract", "paper.tex", "-E"])
+        .expect("dider latex extract paper.tex -E");
     assert!(cli.examples);
-    assert!(matches!(cli.command, Some(Commands::Bibfile { .. })));
+    assert!(matches!(cli.command, Some(Commands::Latex { .. })));
 
-    let cli = parse_cli(&["dider", "--examples"]).expect("dider examples");
+    let cli = parse_cli(&["dider", "--examples"]).expect("dider --examples");
     assert!(cli.examples);
 
-    assert!(parse_or_has_examples(&["dider", "bibfile", "-E"]));
-    assert!(parse_or_has_examples(&[
-        "dider", "bibfile", "extract", "-E"
-    ]));
+    assert!(parse_or_has_examples(&["dider", "bib", "-E"]));
+    assert!(parse_or_has_examples(&["dider", "clean", "audit", "-E"]));
+    assert!(parse_or_has_examples(&["dider", "pdf", "refs", "-E"]));
 }
 
 const ALL_EXAMPLE_SUBCOMMANDS: &[&[&str]] = &[
+    &[],
+    &["bib"],
+    &["bib", "add"],
+    &["bib", "pull"],
+    &["bib", "import"],
+    &["bib", "export"],
+    &["bib", "find"],
+    &["bib", "stats"],
+    &["bib", "merge"],
+    &["clean"],
+    &["clean", "lint"],
+    &["clean", "fix"],
+    &["clean", "format"],
+    &["clean", "enrich"],
+    &["clean", "versions"],
+    &["clean", "audit"],
+    &["clean", "verify"],
+    &["pdf"],
+    &["pdf", "cite"],
+    &["pdf", "refs"],
+    &["pdf", "fetch"],
+    &["latex"],
+    &["latex", "check"],
+    &["latex", "extract"],
+    &["latex", "rekey"],
+    &["latex", "preflight"],
+    &["config"],
     &["config", "init"],
     &["config", "show"],
     &["config", "set"],
-    &["config", "guide-gemini"],
     &["config", "dblp"],
     &["config", "dblp", "install"],
     &["config", "dblp", "status"],
@@ -37,36 +62,8 @@ const ALL_EXAMPLE_SUBCOMMANDS: &[&[&str]] = &[
     &["config", "cache"],
     &["config", "cache", "stats"],
     &["config", "cache", "clean"],
-    &["config"],
-    &["bibfile", "add"],
-    &["bibfile", "import"],
-    &["bibfile", "export"],
-    &["bibfile", "find"],
-    &["bibfile", "stats"],
-    &["bibfile", "merge"],
-    &["bibfile", "extract"],
-    &["bibfile", "refs"],
-    &["bibfile", "lint"],
-    &["bibfile", "fix"],
-    &["bibfile", "pdf"],
-    &["bibfile", "verify"],
-    &["bibfile", "format", "file"],
-    &["bibfile", "format", "keys"],
-    &["bibfile", "format"],
-    &["bibfile"],
-    &["enrich", "metadata"],
-    &["enrich", "download"],
-    &["enrich", "versions"],
-    &["enrich"],
-    &["latex", "check"],
-    &["latex", "extract"],
-    &["latex", "fix-keys"],
-    &["latex", "fix-keys-one"],
-    &["latex", "preflight"],
-    &["latex"],
-    &["audit"],
+    &["tui"],
     &["undo"],
-    &[],
 ];
 
 #[test]
@@ -75,12 +72,11 @@ fn test_examples_dispatch_all_subcommands() {
         assert!(examples::dispatch(path), "Failed dispatch for {:?}", path);
     }
 
-    // Flat non-canonical commands are rejected by examples::dispatch
+    assert!(!examples::dispatch(&["bibfile"]));
+    assert!(!examples::dispatch(&["enrich"]));
+    assert!(!examples::dispatch(&["audit"]));
     assert!(!examples::dispatch(&["format"]));
     assert!(!examples::dispatch(&["lint"]));
-    assert!(!examples::dispatch(&["add"]));
-    assert!(!examples::dispatch(&["download"]));
-    assert!(!examples::dispatch(&["check-citations"]));
 }
 
 #[test]
@@ -113,62 +109,15 @@ fn test_all_clap_paths_listed_in_example_coverage() {
 }
 
 #[test]
-fn test_examples_flag_symmetry_and_non_hijacking() {
+fn test_examples_flag_non_hijacking() {
     let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
-    use clap::CommandFactory;
-
-    let root_help = Cli::command().render_help().to_string();
-    assert!(root_help.contains("-E, --examples"));
-
-    let mut cmd = Cli::command();
-    cmd.build();
-    let bib_help = cmd
-        .find_subcommand_mut("bibfile")
-        .expect("bibfile subcmd")
-        .render_help()
-        .to_string();
-    assert!(bib_help.contains("-E, --examples"));
-
-    let cases = [
-        vec!["dider", "-E"],
-        vec!["dider", "--examples"],
-        vec!["dider", "bibfile", "stats", "-E"],
-        vec!["dider", "bibfile", "stats", "-E"],
-        vec!["dider", "bibfile", "format", "refs.bib", "-E"],
-        vec!["dider", "enrich", "download", "refs.bib", "target/", "-E"],
-    ];
-    for cmd in cases {
-        let cli = parse_cli(&cmd).expect("examples flag should parse");
-        assert!(cli.examples);
-    }
-
-    let incomplete_cases = [
-        vec!["dider", "bibfile", "-E"],
-        vec!["dider", "bibfile", "-E"],
-        vec!["dider", "bibfile", "format", "file", "-E"],
-        vec!["dider", "enrich", "download", "--examples"],
-    ];
-    for cmd in incomplete_cases {
-        assert!(parse_or_has_examples(&cmd));
-    }
-
-    let find_cmd = ["dider", "bibfile", "find", "examples"];
-    let cli = parse_cli(&find_cmd).expect("bib find examples should parse");
+    let find_cmd = ["dider", "bib", "find", "examples"];
+    let cli = parse_cli(&find_cmd).expect("bib find examples");
     assert!(!cli.examples);
     match cli.command {
-        Some(Commands::Bibfile {
+        Some(Commands::Bib {
             action: commands::bib::BibAction::Find { query, .. },
         }) => assert_eq!(query, vec!["examples"]),
-        _ => panic!("Expected BibAction::Find with query ['examples']"),
-    }
-
-    let find_multi = ["dider", "bibfile", "find", "counter", "examples"];
-    let cli = parse_cli(&find_multi).expect("bib find counter examples should parse");
-    assert!(!cli.examples);
-    match cli.command {
-        Some(Commands::Bibfile {
-            action: commands::bib::BibAction::Find { query, .. },
-        }) => assert_eq!(query, vec!["counter", "examples"]),
-        _ => panic!("Expected BibAction::Find with query ['counter', 'examples']"),
+        other => panic!("Expected BibAction::Find, got {other:?}"),
     }
 }

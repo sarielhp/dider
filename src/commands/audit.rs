@@ -18,12 +18,12 @@ pub struct AuditArgs {
     pub file: String,
 
     #[arg(
-        short = 'c',
-        long = "dry-run",
+        short = 'i',
+        long = "in-place",
         conflicts_with = "output",
-        help = "Preview report without modifying files"
+        help = "Overwrite the input file in place"
     )]
-    pub dry_run: bool,
+    pub in_place: bool,
 
     #[arg(short = 'r', long = "reset", help = "Re-audit from clean copy")]
     pub reset: bool,
@@ -35,10 +35,10 @@ pub struct AuditArgs {
     pub no_backup: bool,
 
     #[arg(
-        long = "keep-junk-fields",
-        help = "Do not strip crawler metadata fields"
+        long = "strip-junk-fields",
+        help = "Prune non-standard crawler metadata fields"
     )]
-    pub keep_junk_fields: bool,
+    pub strip_junk_fields: bool,
 
     #[arg(
         short = 't',
@@ -49,12 +49,11 @@ pub struct AuditArgs {
     pub threads: usize,
 
     #[arg(
-        short = 's',
-        long = "sources",
-        help = "Comma-separated sources (dblp,crossref,...)",
-        long_help = "Comma-separated sources (dblp,crossref,arxiv,openalex,semanticscholar)"
+        long = "providers",
+        help = "Comma-separated API providers (dblp,...)",
+        long_help = "Comma-separated list of API providers (dblp,crossref,arxiv,openalex,semanticscholar)"
     )]
-    pub sources: Option<String>,
+    pub providers: Option<String>,
 
     #[arg(long = "json", help = "Print the audit report as JSON on stdout")]
     pub json: bool,
@@ -112,7 +111,7 @@ pub async fn run(args: AuditArgs) -> anyhow::Result<()> {
         .output
         .as_ref()
         .is_some_and(|out| output_targets_input(Path::new(out), &target_path));
-    let should_lock = !args.dry_run && (args.output.is_none() || output_is_input);
+    let should_lock = args.in_place || output_is_input;
 
     let _lock = if should_lock {
         Some(crate::fs_utils::lock_file_exclusive(&target_path)?)
@@ -124,7 +123,7 @@ pub async fn run(args: AuditArgs) -> anyhow::Result<()> {
         .with_context(|| format!("failed to read '{}'", target_path.display()))?;
 
     let effective_content = if args.reset {
-        clean_content_for_reset(&content, args.keep_junk_fields)?
+        clean_content_for_reset(&content, !args.strip_junk_fields)?
     } else {
         content
     };
@@ -145,7 +144,7 @@ fn output_targets_input(output: &Path, target: &Path) -> bool {
 async fn run_audit_pipeline(args: &AuditArgs, content: &str) -> anyhow::Result<AuditOutcome> {
     // Stage 1: Syntax & entity normalization
     let (mut db, _fix_report) =
-        crate::commands::fix::fix_and_parse(content, !args.keep_junk_fields)?;
+        crate::commands::fix::fix_and_parse(content, args.strip_junk_fields)?;
     drop_dider_generated_comments(&mut db);
 
     // Stage 1b: Collapse duplicate entries before any network verification
@@ -156,7 +155,7 @@ async fn run_audit_pipeline(args: &AuditArgs, content: &str) -> anyhow::Result<A
 
     // Stage 2: Registry verification & hallucination audit
     let client = Arc::new(Fetcher::build_resilient_client()?);
-    let src_list = Arc::new(audit_sources(args.sources.as_deref()));
+    let src_list = Arc::new(audit_sources(args.providers.as_deref()));
     let doi_cache = DoiCache::new();
     let mut audited_items = verify_all_entries(
         &db.entries,
@@ -175,7 +174,7 @@ async fn run_audit_pipeline(args: &AuditArgs, content: &str) -> anyhow::Result<A
     let output_content = partition_and_format_bibliography(
         &audited_items,
         &shortcuts,
-        !args.keep_junk_fields,
+        args.strip_junk_fields,
         &mut db,
     );
 
@@ -191,13 +190,7 @@ fn write_or_print_results(
     target_path: &Path,
     outcome: &AuditOutcome,
 ) -> anyhow::Result<()> {
-    let destination = if args.dry_run {
-        // `--json` keeps stdout for the report alone, so no preview.
-        if !args.json {
-            formatter::print_bibtex(&outcome.content);
-        }
-        Destination::DryRun
-    } else if let Some(out_path) = &args.output {
+    let destination = if let Some(out_path) = &args.output {
         let out_target = crate::fs_utils::prepare_output_target(Path::new(out_path))?;
         let backup = crate::fs_utils::rewrite_with_backup(
             &out_target,
@@ -208,13 +201,19 @@ fn write_or_print_results(
             path: out_path.clone(),
             backup,
         }
-    } else {
+    } else if args.in_place {
         let backup = crate::fs_utils::rewrite_with_backup(
             target_path,
             outcome.content.as_bytes(),
             !args.no_backup,
         )?;
         Destination::InPlace { backup }
+    } else {
+        // Default is a non-mutating preview; `--json` keeps stdout for JSON only.
+        if !args.json {
+            formatter::print_bibtex(&outcome.content);
+        }
+        Destination::DryRun
     };
     report::emit_report(args, outcome, &destination)
 }

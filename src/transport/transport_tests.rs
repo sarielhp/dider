@@ -275,34 +275,31 @@ async fn test_cli_refresh_and_no_cache_flags_drive_global_policy() {
     let _policy = TestGlobalPolicyGuard::set_no_cache(false);
     let args = |parts: &[&str]| -> Vec<String> { parts.iter().map(|s| s.to_string()).collect() };
 
-    crate::cli::run_cli_with_args(&args(&["dider", "--refresh-cache", "config", "show"]))
+    crate::cli::run_cli_with_args(&args(&["dider", "--cache", "refresh", "config", "show"]))
         .await
         .unwrap();
     let policy = current_policy();
     assert!(policy.refresh_cache && !policy.no_cache);
     assert!(
         !policy.should_read_cache() && policy.should_write_cache(),
-        "--refresh-cache: bypass the read, rewrite the entry"
+        "--cache refresh: bypass the read, rewrite the entry"
     );
 
-    crate::cli::run_cli_with_args(&args(&[
-        "dider",
-        "--refresh-cache",
-        "--no-cache",
-        "config",
-        "show",
-    ]))
-    .await
-    .unwrap();
+    crate::cli::run_cli_with_args(&args(&["dider", "--cache", "off", "config", "show"]))
+        .await
+        .unwrap();
     let policy = current_policy();
     assert!(policy.refresh_cache && policy.no_cache);
     assert!(
         !policy.should_read_cache() && !policy.should_write_cache(),
-        "--no-cache also suppresses the refresh write"
+        "--cache off suppresses reads and writes"
     );
 
-    crate::cli::run_cli_with_args(&args(&["dider", "--cache", "config", "show"]))
+    crate::cli::run_cli_with_args(&args(&["dider", "--cache", "on", "config", "show"]))
         .await
         .unwrap();
-    assert!(!current_policy().no_cache, "--cache re-enables the cache");
+    assert!(
+        !current_policy().no_cache,
+        "--cache on re-enables the cache"
+    );
 }

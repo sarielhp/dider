@@ -23,14 +23,6 @@ pub struct FixArgs {
     pub file: String,
 
     #[arg(
-        short = 'c',
-        long = "dry-run",
-        conflicts_with_all = ["output", "in_place"],
-        help = "Preview on stdout; modify nothing"
-    )]
-    pub dry_run: bool,
-
-    #[arg(
         short = 'i',
         long = "in-place",
         conflicts_with = "output",

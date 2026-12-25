@@ -258,7 +258,7 @@ impl FixReport {
         if removed.iter().any(|d| d.removed != d.kept) {
             out.push(
                 "      Removed keys are kept as '% former-key:' lines; run \
-                 'dider latex fix-keys-one <file.tex>' to update \\cite commands"
+                 'dider latex rekey --tex-only <file.tex>' to update \\cite commands"
                     .to_string(),
             );
         }

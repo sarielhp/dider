@@ -507,6 +507,11 @@ pub fn set_global_offline(offline: bool) {
     lock.offline = offline;
 }
 
+pub fn set_global_allow_ai(allow_ai: bool) {
+    let mut lock = GLOBAL_POLICY.write().unwrap_or_else(|e| e.into_inner());
+    lock.allow_ai = allow_ai;
+}
+
 /// Test-only RAII guard for the global request policy: snapshots the
 /// current policy, applies one change, and restores the snapshot on
 /// drop (including on panic). Hold `TEST_ENV_MUTEX` alongside it.
@@ -526,6 +531,12 @@ impl TestGlobalPolicyGuard {
     pub fn set_offline(offline: bool) -> Self {
         let previous = current_policy();
         set_global_offline(offline);
+        Self { previous }
+    }
+
+    pub fn set_allow_ai(allow_ai: bool) -> Self {
+        let previous = current_policy();
+        set_global_allow_ai(allow_ai);
         Self { previous }
     }
 }

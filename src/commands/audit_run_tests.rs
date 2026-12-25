@@ -134,7 +134,7 @@ async fn test_audit_malformed_doi_rerun_is_byte_idempotent() {
     std::fs::write(&bib, original).unwrap();
     let mut args = audit_args(&bib, None);
     args.no_backup = true;
-    args.sources = Some(String::new());
+    args.providers = Some(String::new());
     run(args.clone()).await.unwrap();
     let first = std::fs::read_to_string(&bib).unwrap();
     assert!(first.contains("[HALLUCINATION: FABRICATED DOI]"), "{first}");
@@ -156,7 +156,7 @@ async fn test_audit_dry_run_leaves_file_and_backup_untouched() {
     let original = "@string{CACM = {Communications of the ACM}}\n";
     std::fs::write(&bib, original).unwrap();
     let mut args = audit_args(&bib, None);
-    args.dry_run = true;
+    args.in_place = false;
     run(args).await.unwrap();
     assert_eq!(std::fs::read_to_string(&bib).unwrap(), original);
     assert!(!bib.with_extension("bib.bak").exists());
@@ -178,7 +178,7 @@ async fn design_question_audit_exits_nonzero_on_hallucination() {
     )
     .unwrap();
     let mut args = audit_args(&bib, None);
-    args.sources = Some(String::new());
+    args.providers = Some(String::new());
     assert!(
         run(args).await.is_err(),
         "desired: hallucinations produce a non-zero exit status"

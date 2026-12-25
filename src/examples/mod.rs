@@ -1,10 +1,9 @@
-pub mod audit;
 pub mod bib;
+pub mod clean;
 pub mod config;
-pub mod enrich;
-pub mod format;
 pub mod latex;
-pub mod lint;
+pub mod pdf;
+pub mod tui;
 pub mod undo;
 
 use colored::*;
@@ -16,11 +15,12 @@ pub fn dispatch(tokens: &[&str]) -> bool {
     }
 
     match tokens[0] {
-        "audit" => audit::dispatch(&tokens[1..]),
-        "bibfile" => bib::dispatch(&tokens[1..]),
-        "config" => config::dispatch(&tokens[1..]),
-        "enrich" => enrich::dispatch(&tokens[1..]),
+        "bib" => bib::dispatch(&tokens[1..]),
+        "clean" => clean::dispatch(&tokens[1..]),
+        "pdf" => pdf::dispatch(&tokens[1..]),
         "latex" => latex::dispatch(&tokens[1..]),
+        "config" => config::dispatch(&tokens[1..]),
+        "tui" => tui::dispatch(&tokens[1..]),
         "undo" => undo::dispatch(&tokens[1..]),
         _ => false,
     }
@@ -42,75 +42,77 @@ pub fn run_root() {
     print_root_groups_5_and_6();
 
     println!(
-        "{}: Run '<command> <subcommand> -E' (e.g. 'dider bibfile add -E') for targeted examples.",
+        "{}: Run '<command> <subcommand> -E' (e.g. 'dider bib add -E') for targeted examples.",
         "Tip".bold().yellow()
     );
 }
 
 fn print_root_groups_1_and_2() {
     print_root_section(
-        "1. Configuration (dider config)",
+        "1. Library & Entries (dider bib)",
         &[
-            ("Initialize default configuration", "dider config init"),
             (
-                "Set default bibliography",
-                "dider config set main ~/papers/main.bib",
+                "Import paper by DOI into main bib",
+                "dider bib add 10.1145/3372278.3390678",
             ),
             (
-                "Set journal/conference shortcuts",
-                "dider config set shortcuts ~/papers/shortcuts.bib",
+                "Copy citation keys & macros from main_bib",
+                "dider bib pull apt-ltat-79 ss-fmctp-77 -f paper.bib",
             ),
-            ("View current configuration", "dider config show"),
+            (
+                "Import RIS or CSL-JSON records",
+                "dider bib import citations.ris -f refs.bib",
+            ),
+            (
+                "Export bibliography as CSL-JSON",
+                "dider bib export refs.bib --format csl-json -o refs.json",
+            ),
+            (
+                "Search entries by author/title/key",
+                "dider bib find attention vaswani",
+            ),
+            ("Display database statistics", "dider bib stats"),
+            (
+                "Merge incoming bib into main bib",
+                "dider bib merge incoming.bib",
+            ),
         ],
     );
 
     print_root_section(
-        "2. Bibliography & Entries (dider bibfile)",
+        "2. Clean, Format, Enrich & Audit (dider clean)",
         &[
             (
-                "Import paper by DOI into main bib",
-                "dider bibfile add 10.1145/3372278.3390678",
-            ),
-            ("Import paper by arXiv ID", "dider bibfile add 2106.09685"),
-            (
-                "Import citation keys from main bib into target file",
-                "dider bibfile add key apt-ltat-79 ss-fmctp-77 -f paper.bib",
+                "Strict structural & syntax validation",
+                "dider clean lint refs.bib",
             ),
             (
-                "Import RIS or CSL-JSON records into main bib",
-                "dider bibfile import citations.ris",
+                "Repair syntax, macros, Unicode & duplicates in place",
+                "dider clean fix refs.bib -i",
             ),
             (
-                "Export bibliography as CSL-JSON",
-                "dider bibfile export refs.bib --format csl-json -o refs.json",
+                "Format layout (column 15 alignment) and re-key in place",
+                "dider clean format refs.bib --rekey -i",
             ),
             (
-                "Search entries by author/title/key",
-                "dider bibfile find attention vaswani",
+                "Enrich missing metadata (DOIs, venues, pages) in place",
+                "dider clean enrich refs.bib -i",
             ),
             (
-                "Display database statistics & coverage",
-                "dider bibfile stats",
+                "Find companion publication versions",
+                "dider clean versions refs.bib",
             ),
             (
-                "Merge incoming bib into main bib",
-                "dider bibfile merge incoming.bib",
+                "Preview registry integrity & hallucination audit",
+                "dider clean audit refs.bib",
             ),
             (
-                "Format file (column 15 alignment) in place",
-                "dider bibfile format file refs.bib -i",
+                "Audit bibliography in place with backup",
+                "dider clean audit refs.bib -i",
             ),
             (
-                "Standardize keys according to spec in place",
-                "dider bibfile format keys refs.bib -i",
-            ),
-            (
-                "Strict syntax, required fields & venue macro linting",
-                "dider bibfile lint refs.bib",
-            ),
-            (
-                "Extract BibTeX metadata from PDF paper",
-                "dider bibfile pdf paper.pdf",
+                "Mark un-indexable citation as manually verified",
+                "dider clean verify note-24 -f paper.bib",
             ),
         ],
     );
@@ -118,23 +120,19 @@ fn print_root_groups_1_and_2() {
 
 fn print_root_groups_3_and_4() {
     print_root_section(
-        "3. Enrichment & PDF Downloads (dider enrich)",
+        "3. PDF Workflows (dider pdf)",
         &[
             (
-                "Enrich metadata (DOIs, venues, pages) in place",
-                "dider enrich refs.bib -i",
+                "Extract BibTeX metadata from a PDF paper",
+                "dider pdf cite paper.pdf",
             ),
             (
-                "Progressive 3-tier metadata enrichment",
-                "dider enrich metadata refs.bib -i",
+                "Extract & audit cited references from a PDF",
+                "dider pdf refs paper.pdf --audit",
             ),
             (
-                "Enrich using direct APIs only (Tier 1)",
-                "dider enrich refs.bib --tiers 1",
-            ),
-            (
-                "Download full-text paper PDFs",
-                "dider enrich download refs.bib ~/papers/pdf/",
+                "Download full-text paper PDFs for entries",
+                "dider pdf fetch refs.bib ~/papers/pdf/",
             ),
         ],
     );
@@ -151,12 +149,12 @@ fn print_root_groups_3_and_4() {
                 "dider latex extract paper.tex -o minimal.bib",
             ),
             (
-                "Re-key the paper's .bib files and \\cite keys",
-                "dider latex fix-keys paper.tex",
+                "Re-key paper .bib files and \\cite keys",
+                "dider latex rekey paper.tex",
             ),
             (
-                "Update \\cite keys from former-key comments",
-                "dider latex fix-keys-one paper.tex",
+                "Update \\cite keys from former-key comments only",
+                "dider latex rekey paper.tex --tex-only",
             ),
             (
                 "Pre-submission check: cites, extract, lint, audit",
@@ -168,20 +166,18 @@ fn print_root_groups_3_and_4() {
 
 fn print_root_groups_5_and_6() {
     print_root_section(
-        "5. Bibliography Audit & Quarantine (dider audit)",
+        "5. Configuration (dider config)",
         &[
+            ("Initialize default configuration", "dider config init"),
             (
-                "Audit bibliography in place with auto-backup",
-                "dider audit refs.bib",
+                "Set default bibliography",
+                "dider config set main ~/papers/main.bib",
             ),
             (
-                "Preview audit report without modifying file",
-                "dider audit refs.bib --dry-run",
+                "Set journal/conference shortcuts",
+                "dider config set shortcuts ~/papers/shortcuts.bib",
             ),
-            (
-                "Write audited bibliography to new file",
-                "dider audit refs.bib -o audited.bib",
-            ),
+            ("View current configuration", "dider config show"),
         ],
     );
 
@@ -200,8 +196,8 @@ fn print_root_groups_5_and_6() {
 fn print_root_section(header: &str, items: &[(&str, &str)]) {
     println!("{}", header.bold().cyan());
     for (desc, cmd) in items {
-        println!("  # {}", desc);
-        println!("  {}", cmd.green());
+        println!("  # {}", desc.dimmed());
+        println!("  {}", cmd);
     }
     println!();
 }

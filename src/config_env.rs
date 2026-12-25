@@ -67,13 +67,16 @@ impl Config {
     }
 
     pub fn ai_enabled() -> bool {
-        if is_nocfg() {
+        if is_nocfg() || !crate::transport::current_policy().can_request_ai() {
             return false;
         }
         Self::load().enable_ai && Self::gemini_api_key_resolved().is_some()
     }
 
     pub fn web_search_enabled() -> bool {
+        if !crate::transport::current_policy().can_request_web() {
+            return false;
+        }
         Self::load().enable_web_search
     }
 

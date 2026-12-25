@@ -9,6 +9,7 @@ pub mod pdf;
 pub mod progress;
 pub mod resolvers;
 pub mod transport;
+pub mod tui;
 pub mod ui;
 
 // Re-exports for transport domain

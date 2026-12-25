@@ -535,18 +535,20 @@ async fn test_cli_global_flags_policy_precedence() {
     let _cwd = CwdGuard::enter(work.path());
     let args = |parts: &[&str]| -> Vec<String> { parts.iter().map(|s| s.to_string()).collect() };
 
-    // --cache beats both --nocfg and a cache-disabled config.
-    crate::cli::run_cli_with_args(&args(&["dider", "--nocfg", "--cache", "config", "show"]))
-        .await
-        .unwrap();
+    // --cache on beats both --nocfg and a cache-disabled config.
+    crate::cli::run_cli_with_args(&args(&[
+        "dider", "--nocfg", "--cache", "on", "config", "show",
+    ]))
+    .await
+    .unwrap();
     assert!(is_nocfg());
     assert!(!crate::transport::current_policy().no_cache);
     assert!(crate::transport::current_policy().should_read_cache());
     assert!(!crate::transport::current_policy().allow_ai);
 
-    // --no-cache beats a cache-enabled config, and clears --nocfg.
+    // --cache off beats a cache-enabled config, and clears --nocfg.
     write(&global.path().join("config.toml"), "enable_cache = true\n");
-    crate::cli::run_cli_with_args(&args(&["dider", "--no-cache", "config", "show"]))
+    crate::cli::run_cli_with_args(&args(&["dider", "--cache", "off", "config", "show"]))
         .await
         .unwrap();
     assert!(!is_nocfg());

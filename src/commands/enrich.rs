@@ -2,192 +2,111 @@ use crate::config::Config;
 use crate::enricher::{EnrichOptions, Enricher};
 use crate::formatter;
 use crate::shortcut_registry::ShortcutRegistry;
-use clap::Subcommand;
+use clap::Args;
 use std::path::Path;
 
-#[derive(Subcommand, Debug, Clone)]
-pub enum EnrichAction {
-    #[command(
-        override_usage = "dider enrich metadata [OPTIONS] <FILE>",
-        about = "3-tier progressive metadata enrichment",
-        long_about = "Enriches entries in <file.bib> with missing DOIs, URLs, publication venues, page numbers, and volume/issue numbers.\n\nRunning 'dider enrich <file.bib>' directly is shorthand for 'dider enrich metadata <file.bib>'.\n\nHow it works:\n  1. Parses <file.bib> and queries online academic databases (DBLP, Crossref, arXiv, OpenAlex) to find missing metadata fields.\n  2. Discovers missing DOIs, URLs, publication venues/journals, volume, number, and pages.\n  3. Preserves existing non-empty fields by default (use --overwrite to replace existing fields).\n  4. Stamps enriched entries with dider_en = {YYYY-MM-DD} to avoid duplicate network queries on subsequent runs.\n  5. When sources disagree or a match is uncertain, keeps the entry's value and records the other plausible doi, title, year, volume or pages values as <field>_alt (then _alt2, _alt3), with a %% dider-enrich: comment naming the sources. Resolve them by hand; 'dider bibfile lint' lists them.\n\nOutput destination:\n  - Default (no -i or -o): Emits the formatted, enriched BibTeX to stdout.\n  - In place (-i, --in-place): Overwrites the input file atomically.\n  - Output file (-o, --output <FILE>): Writes the enriched bibliography to specified file.\n\nArchitectural tiers:\n  - Tier 1: Queries DBLP (local database first, if installed), Crossref, arXiv DataCite, OpenAlex, and the other selected APIs concurrently for each entry; results are merged in a fixed provider order, so the outcome does not depend on which API answers first. A failing or slow API does not hold back the others.\n  - Tier 2: Uses DuckDuckGo/Serper web search to discover candidate DOIs for titles missing in APIs.\n  - Tier 3: Uses Google Gemini Flash to resolve informal working titles, disambiguate variants, and synthesize venue macros (100% verified against doi.org)."
+#[derive(Args, Debug, Clone)]
+pub struct EnrichArgs {
+    #[arg(help = "Path to .bib file to enrich")]
+    pub file: String,
+    #[arg(
+        short = 'i',
+        long = "in-place",
+        conflicts_with = "output",
+        help = "Overwrite the input file in place"
     )]
-    Metadata {
-        #[arg(help = "Path to .bib file to enrich")]
-        file: String,
-        #[arg(
-            short = 'c',
-            long = "dry-run",
-            conflicts_with_all = ["output", "in_place"],
-            help = "Preview enrichment without modifying file"
-        )]
-        dry_run: bool,
-        #[arg(
-            short = 'i',
-            long = "in-place",
-            conflicts_with_all = ["output", "dry_run"],
-            help = "Overwrite the input file in place"
-        )]
-        in_place: bool,
-        #[arg(short = 'o', long = "output", help = "Write output to specified file")]
-        output: Option<String>,
-        #[arg(
-            short = 't',
-            long,
-            default_value_t = 5,
-            help = "Number of worker threads",
-            long_help = "Number of entries enriched at the same time. Within each entry the Tier 1 APIs are always queried concurrently."
-        )]
-        threads: usize,
-        #[arg(
-            short = 's',
-            long,
-            help = "Comma-separated sources (dblp,crossref,...)",
-            long_help = "Comma-separated list of sources (dblp,crossref,arxiv,openalex,semanticscholar)"
-        )]
-        sources: Option<String>,
-        #[arg(long, help = "Overwrite non-empty fields")]
-        overwrite: bool,
-        #[arg(
-            long,
-            default_value_t = 0.82,
-            help = "Minimum title similarity (0.0 - 1.0)"
-        )]
-        min_score: f64,
-        #[arg(
-            long,
-            help = "Active tiers to run (e.g. '1', '1,2')",
-            long_help = "Active tiers to run (e.g. '1', '1,2', or '1,2,3'). Tier 1 = academic APIs, 2 = web search, 3 = Gemini AI; omitting a tier disables it. Without --tiers, tier 1 always runs and tiers 2 and 3 follow the enable_web_search and enable_ai configuration keys."
-        )]
-        tiers: Option<String>,
-        #[arg(long = "force-enrich", help = "Re-enrich already stamped entries")]
-        force_enrich: bool,
-    },
-
-    #[command(
-        about = "Download PDF papers for entries",
-        long_about = "Parses <file.bib> and downloads full-text PDFs for each entry into <target_dir> (created if missing).\n\nResolves open-access PDFs via Unpaywall and OpenAlex (by DOI), arXiv (eprint, arXiv DOI, or arxiv.org URL), and the entry's url field when it links a .pdf file.\n\nSaves each file as <key>.pdf (unsafe filename characters become '_'). Responses that are not PDFs are rejected and partial downloads are never left on disk. Skips existing non-empty files unless --overwrite is given. Exits non-zero if any entry fails."
+    pub in_place: bool,
+    #[arg(short = 'o', long = "output", help = "Write output to specified file")]
+    pub output: Option<String>,
+    #[arg(long = "no-backup", help = "Skip creating .bak file")]
+    pub no_backup: bool,
+    #[arg(
+        short = 't',
+        long,
+        default_value_t = 5,
+        help = "Number of worker threads",
+        long_help = "Number of entries enriched at the same time. Within each entry the Tier 1 APIs are always queried concurrently."
     )]
-    Download {
-        #[arg(help = "Path to .bib file")]
-        file: String,
-        #[arg(help = "Target directory to save downloaded PDFs")]
-        target: String,
-        #[arg(
-            short = 't',
-            long,
-            default_value_t = 5,
-            help = "Concurrent download threads"
-        )]
-        threads: usize,
-        #[arg(long, default_value_t = 25, help = "HTTP download timeout in seconds")]
-        timeout: u64,
-        #[arg(long, help = "Overwrite existing PDF files")]
-        overwrite: bool,
-    },
-
-    #[command(
-        about = "Find companion publication versions",
-        long_about = "Scans <file.bib> for entries and searches academic registries (DBLP, Crossref) for companion publication versions (such as finding the published journal version of a conference paper, or the conference version of an arXiv preprint).\n\nCompanion keys are the entry's generated key plus -journal, -conf, -book, or -arxiv. Versions whose DOI or arXiv id is already in <file.bib> are skipped.\n\nOutput destination:\n  - Default: prints the companion entries to stdout (progress goes to stderr).\n  - -i (--in-place): appends them to <file.bib>.\n  - -o (--output) <FILE>: appends them to FILE, keeping its existing contents; keys already in FILE are skipped."
+    pub threads: usize,
+    #[arg(
+        long = "providers",
+        help = "Comma-separated API providers (dblp,...)",
+        long_help = "Comma-separated list of API providers (dblp,crossref,arxiv,openalex,semanticscholar)"
     )]
-    Versions {
-        #[arg(help = "Path to .bib file to scan for versions")]
-        file: String,
-        #[arg(
-            short = 'c',
-            long = "dry-run",
-            conflicts_with_all = ["output", "in_place"],
-            help = "Preview versions without modifying file"
-        )]
-        dry_run: bool,
-        #[arg(
-            short = 'i',
-            long = "in-place",
-            conflicts_with_all = ["output", "dry_run"],
-            help = "Append companion versions in place"
-        )]
-        in_place: bool,
-        #[arg(
-            short = 'o',
-            long = "output",
-            help = "Append companion versions to file"
-        )]
-        output: Option<String>,
-        #[arg(
-            long = "no-backup",
-            requires = "in_place",
-            help = "Skip creating .bak file (with -i)"
-        )]
-        no_backup: bool,
-        #[arg(long = "no-enrich", help = "Skip auto-enrichment on write")]
-        no_enrich: bool,
-    },
+    pub providers: Option<String>,
+    #[arg(long, help = "Overwrite non-empty fields")]
+    pub overwrite: bool,
+    #[arg(
+        long,
+        default_value_t = 0.82,
+        help = "Minimum title similarity (0.0 - 1.0)"
+    )]
+    pub min_score: f64,
+    #[arg(
+        long,
+        help = "Active tiers to run (e.g. '1', '1,2')",
+        long_help = "Active tiers to run (e.g. '1', '1,2', or '1,2,3'). Tier 1 = academic APIs, 2 = web search, 3 = Gemini AI; omitting a tier disables it. Without --tiers, tier 1 always runs and tiers 2 and 3 follow the enable_web_search and enable_ai configuration keys."
+    )]
+    pub tiers: Option<String>,
+    #[arg(long = "force-enrich", help = "Re-enrich already stamped entries")]
+    pub force_enrich: bool,
 }
 
-pub async fn run(action: EnrichAction) -> anyhow::Result<()> {
-    match action {
-        EnrichAction::Metadata {
-            file,
-            dry_run,
-            in_place,
-            output,
-            threads,
-            sources,
-            overwrite,
-            min_score,
-            tiers,
-            force_enrich,
-        } => {
-            let destination = OutputMode::from_flags(dry_run, in_place, output);
-            run_metadata_pipeline(MetadataPipelineArgs {
-                file: &file,
-                destination,
-                no_backup: false,
-                threads,
-                sources,
-                overwrite,
-                min_score,
-                tiers,
-                force_enrich,
-            })
-            .await
-        }
-        EnrichAction::Download {
-            file,
-            target,
-            threads,
-            timeout,
-            overwrite,
-        } => handle_download(file, target, threads, timeout, overwrite).await,
-        EnrichAction::Versions {
-            file,
-            dry_run,
-            in_place,
-            output,
-            no_backup,
-            no_enrich,
-        } => {
-            let destination = OutputMode::from_flags(dry_run, in_place, output);
-            handle_versions(file, destination, no_backup, no_enrich).await
-        }
-    }
+#[derive(Args, Debug, Clone)]
+pub struct VersionsArgs {
+    #[arg(help = "Path to .bib file to scan for versions")]
+    pub file: String,
+    #[arg(
+        short = 'i',
+        long = "in-place",
+        conflicts_with = "output",
+        help = "Append companion versions in place"
+    )]
+    pub in_place: bool,
+    #[arg(
+        short = 'o',
+        long = "output",
+        help = "Append companion versions to file"
+    )]
+    pub output: Option<String>,
+    #[arg(long = "no-backup", help = "Skip creating .bak file")]
+    pub no_backup: bool,
+    #[arg(long = "no-enrich", help = "Skip auto-enrichment on write")]
+    pub no_enrich: bool,
 }
 
-/// Where an enrich subcommand sends its result. `DryRun` previews on stdout
-/// and guarantees that nothing (not even a backup) is written to disk.
+pub async fn run_enrich(args: EnrichArgs) -> anyhow::Result<()> {
+    let destination = OutputMode::from_flags(args.in_place, args.output);
+    run_metadata_pipeline(MetadataPipelineArgs {
+        file: &args.file,
+        destination,
+        no_backup: args.no_backup,
+        threads: args.threads,
+        sources: args.providers,
+        overwrite: args.overwrite,
+        min_score: args.min_score,
+        tiers: args.tiers,
+        force_enrich: args.force_enrich,
+    })
+    .await
+}
+
+pub async fn run_versions(args: VersionsArgs) -> anyhow::Result<()> {
+    let destination = OutputMode::from_flags(args.in_place, args.output);
+    handle_versions(args.file, destination, args.no_backup, args.no_enrich).await
+}
+
+/// Where an enrich subcommand sends its result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OutputMode {
     Stdout,
-    DryRun,
     InPlace,
     File(String),
 }
 
 impl OutputMode {
-    pub fn from_flags(dry_run: bool, in_place: bool, output: Option<String>) -> Self {
-        if dry_run {
-            OutputMode::DryRun
-        } else if in_place {
+    pub fn from_flags(in_place: bool, output: Option<String>) -> Self {
+        if in_place {
             OutputMode::InPlace
         } else if let Some(path) = output {
             OutputMode::File(path)
@@ -224,17 +143,7 @@ pub(crate) fn parse_tiers(spec: &str) -> anyhow::Result<std::collections::HashSe
     Ok(tiers)
 }
 
-async fn handle_download(
-    file: String,
-    target: String,
-    threads: usize,
-    timeout: u64,
-    overwrite: bool,
-) -> anyhow::Result<()> {
-    crate::commands::download::run(&file, &target, threads, timeout, overwrite).await
-}
-
-/// Arguments of the `enrich metadata` pipeline.
+/// Arguments of the `clean enrich` pipeline.
 pub struct MetadataPipelineArgs<'a> {
     pub file: &'a str,
     pub destination: OutputMode,
@@ -347,10 +256,6 @@ fn emit_enriched_output(
                 "Saved enriched bibliography to {}.",
                 crate::fs_utils::format_display_path(out_file)
             );
-        }
-        OutputMode::DryRun => {
-            formatter::print_bibtex(formatted);
-            eprintln!("[Dry run: no files modified]");
         }
         OutputMode::Stdout => formatter::print_bibtex(formatted),
     }
@@ -585,12 +490,9 @@ fn save_or_print_versions(
             let added = append_companions_to_file(&out_target, new_entries, !no_backup)?;
             eprintln!("Appended {added} companion version(s) to {out_path}.");
         }
-        OutputMode::DryRun | OutputMode::Stdout => {
+        OutputMode::Stdout => {
             for e in new_entries {
                 formatter::print_bibtex(&formatter::format_entry(e));
-            }
-            if *destination == OutputMode::DryRun {
-                eprintln!("[Dry run: no files modified]");
             }
         }
     }

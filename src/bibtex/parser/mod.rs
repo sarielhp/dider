@@ -104,7 +104,7 @@ pub fn parse_bib_with_hint(content: &str, file_hint: Option<&str>) -> anyhow::Re
     let (cleaned, report) = crate::source_cleanup::clean_entries(content);
     if let Some(note) = report.note() {
         eprintln!(
-            "Note: {}{note}; run 'dider bibfile fix' for details",
+            "Note: {}{note}; run 'dider clean fix' for details",
             file_hint.map(|f| format!("{f}: ")).unwrap_or_default()
         );
     }

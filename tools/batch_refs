@@ -119,12 +119,12 @@ class BatchRefsRunner
   end
 
   def build_dider_command(pdf, out_bib)
-    cmd = [options[:dider_bin], 'bibfile', 'refs', pdf]
-    cmd += ['--output', out_bib]
-    cmd += ['--log', options[:log_file]] if options[:log_file]
+    cmd = [options[:dider_bin]]
     cmd << '--offline' if options[:offline]
-    cmd << '--no-enrich' if options[:no_enrich]
     cmd << '--no-ai' if options[:no_ai]
+    cmd += ['pdf', 'refs', pdf, '--output', out_bib]
+    cmd += ['--log', options[:log_file]] if options[:log_file]
+    cmd << '--no-enrich' if options[:no_enrich]
     cmd
   end
 
@@ -244,7 +244,7 @@ options = {
 parser = OptionParser.new do |opts|
   opts.banner = "Usage: #{File.basename($PROGRAM_NAME)} [options] [target_directory]"
   opts.separator ''
-  opts.separator 'Runs dider bibfile refs across a directory of PDF papers to extract'
+  opts.separator 'Runs dider pdf refs across a directory of PDF papers to extract'
   opts.separator 'and resolve references, collecting metrics into a structured JSONL log.'
   opts.separator ''
   opts.separator 'Options:'

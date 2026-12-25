@@ -1,79 +1,43 @@
 use crate::config::Config;
 use crate::formatter;
 use crate::key_generator::KeyGenerator;
-use clap::Subcommand;
+use clap::Args;
 use std::path::Path;
 
-#[derive(Subcommand, Debug, Clone)]
-pub enum FormatAction {
-    #[command(
-        about = "Format indentation and canonical field order",
-        long_about = "Parses a .bib file and reformats every entry with consistent 2-space indentation, column-15 field-value alignment, and canonical field ordering (author, title, year, venue, volume, number, pages, doi, url, note).\n\nOptionally rewrites citation keys if configured or requested via flags. Use -i (--in-place) to write changes directly to the file; otherwise outputs to stdout."
+#[derive(Args, Debug, Clone)]
+pub struct FormatArgs {
+    #[arg(help = "Path to .bib file to format")]
+    pub file: String,
+    #[arg(
+        short = 'i',
+        long = "in-place",
+        conflicts_with = "output",
+        help = "Overwrite the input file in place"
     )]
-    File {
-        #[arg(help = "Path to .bib file to format")]
-        file: String,
-        #[arg(
-            short = 'c',
-            long = "dry-run",
-            conflicts_with = "output",
-            help = "Preview on stdout; modify nothing"
-        )]
-        dry_run: bool,
-        #[arg(
-            short = 'i',
-            long = "in-place",
-            conflicts_with_all = ["output", "dry_run"],
-            help = "Overwrite the input file in place"
-        )]
-        in_place: bool,
-        #[arg(short = 'o', long = "output", help = "Write output to specified file")]
-        output: Option<String>,
-        #[arg(long = "no-backup", help = "Skip creating .bak file")]
-        no_backup: bool,
-        #[arg(
-            long,
-            help = "Rewrite keys (overrides config)",
-            long_help = "Rewrite BibTeX entry keys (overrides config)",
-            conflicts_with = "no_rewrite_keys"
-        )]
-        rewrite_keys: bool,
-        #[arg(
-            long,
-            help = "Preserve keys (overrides config)",
-            long_help = "Preserve BibTeX entry keys (overrides config)"
-        )]
-        no_rewrite_keys: bool,
-        #[arg(
-            short = 's',
-            long,
-            help = "Key style (specs, bbt, alpha, ...)",
-            long_help = "Key style to use (specs, bbt, alpha, author_year, emacs, or custom pattern)"
-        )]
-        key_style: Option<String>,
-    },
-
-    #[command(
-        about = "Standardize citation keys according to style",
-        long_about = "Rewrites all citation keys in <file.bib> according to the active key style (specs, bbt, alpha, author_year, emacs, or custom).\n\nGenerates unique collision-free keys and embeds former-key comments directly into the bibliography, allowing 'dider latex fix-keys-one' to update LaTeX \\cite references automatically. To re-key a paper's bibliography and its \\cite keys in one step, use 'dider latex fix-keys <file.tex>'.\n\nUse -i (--in-place) to modify the file in place."
+    pub in_place: bool,
+    #[arg(short = 'o', long = "output", help = "Write output to specified file")]
+    pub output: Option<String>,
+    #[arg(long = "no-backup", help = "Skip creating .bak file")]
+    pub no_backup: bool,
+    #[arg(
+        long = "rekey",
+        help = "Rewrite keys (overrides config)",
+        long_help = "Rewrite BibTeX entry keys (overrides config) and record '% former-key:' comments",
+        conflicts_with = "no_rekey"
     )]
-    Keys {
-        #[arg(help = "Path to .bib file to standardize keys for")]
-        file: String,
-        #[arg(
-            short = 'i',
-            long = "in-place",
-            help = "Overwrite the input file in place"
-        )]
-        in_place: bool,
-        #[arg(
-            short = 's',
-            long,
-            help = "Key style (specs, bbt, alpha, ...)",
-            long_help = "Key style to use (specs, bbt, alpha, author_year, emacs, or custom pattern)"
-        )]
-        key_style: Option<String>,
-    },
+    pub rekey: bool,
+    #[arg(
+        long = "no-rekey",
+        help = "Preserve keys (overrides config)",
+        long_help = "Preserve BibTeX entry keys (overrides config)"
+    )]
+    pub no_rekey: bool,
+    #[arg(
+        long = "key-style",
+        help = "Key style (specs, bbt, alpha, ...)",
+        long_help = "Key style to use (specs, bbt, alpha, author_year, emacs, or custom pattern)"
+    )]
+    pub key_style: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -83,70 +47,25 @@ pub enum FormatDestination {
     Stdout,
 }
 
-pub fn run(action: FormatAction) -> anyhow::Result<()> {
-    match action {
-        FormatAction::File {
-            file,
-            dry_run,
-            in_place,
-            output,
-            no_backup,
-            rewrite_keys,
-            no_rewrite_keys,
-            key_style,
-        } => handle_format_file(FormatFileArgs {
-            file,
-            dry_run,
-            in_place,
-            output,
-            no_backup,
-            rewrite_keys,
-            no_rewrite_keys,
-            key_style,
-        }),
-        FormatAction::Keys {
-            file,
-            in_place,
-            key_style,
-        } => handle_format_keys(file, in_place, key_style),
-    }
-}
-
-/// Arguments of `bibfile format file`, mirroring [`FormatAction::File`].
-struct FormatFileArgs {
-    file: String,
-    dry_run: bool,
-    in_place: bool,
-    output: Option<String>,
-    no_backup: bool,
-    rewrite_keys: bool,
-    no_rewrite_keys: bool,
-    key_style: Option<String>,
-}
-
-fn handle_format_file(args: FormatFileArgs) -> anyhow::Result<()> {
-    let FormatFileArgs {
+pub fn run(args: FormatArgs) -> anyhow::Result<()> {
+    let FormatArgs {
         file,
-        dry_run,
         in_place,
         output,
         no_backup,
-        rewrite_keys,
-        no_rewrite_keys,
+        rekey,
+        no_rekey,
         key_style,
     } = args;
-    let rewrite_opt = if rewrite_keys {
+    let rewrite_opt = if rekey {
         Some(true)
-    } else if no_rewrite_keys {
+    } else if no_rekey {
         Some(false)
     } else {
         None
     };
 
-    // `-c` always previews; clap already rejects `-c` with `-i` or `-o`.
-    let destination = if dry_run {
-        FormatDestination::Stdout
-    } else if let Some(out) = output {
+    let destination = if let Some(out) = output {
         FormatDestination::OutputFile {
             path: out,
             no_backup,
@@ -158,14 +77,6 @@ fn handle_format_file(args: FormatFileArgs) -> anyhow::Result<()> {
     };
 
     run_format_file_dest(&file, destination, rewrite_opt, key_style)
-}
-
-fn handle_format_keys(
-    file: String,
-    in_place: bool,
-    key_style: Option<String>,
-) -> anyhow::Result<()> {
-    crate::commands::format_keys::run(&file, in_place, key_style)
 }
 
 #[cfg(test)]
@@ -273,7 +184,7 @@ pub(crate) fn rename_lines(fix_log: &[String]) -> Vec<String> {
     }
     let mut lines = vec![format!(
         "Renamed {} citation key(s); old keys are kept as '% former-key:' lines. \
-         Run 'dider latex fix-keys-one <file.tex>' to update \\cite commands.",
+         Run 'dider latex rekey --tex-only <file.tex>' to update \\cite commands.",
         fix_log.len()
     )];
     lines.extend(fix_log.iter().take(10).map(|l| format!("  {l}")));
@@ -335,27 +246,27 @@ mod tests {
         let log: Vec<String> = (0..12).map(|i| format!("k{i} -> n{i}")).collect();
         let lines = rename_lines(&log);
         assert!(lines[0].starts_with("Renamed 12 citation key(s)"));
-        assert!(lines[0].contains("dider latex fix-keys-one <file.tex>"));
+        assert!(lines[0].contains("dider latex rekey --tex-only <file.tex>"));
         assert_eq!(lines[1], "  k0 -> n0");
         assert_eq!(lines.last().unwrap(), "  ... and 2 more");
     }
 
     #[test]
-    fn test_format_file_cli_in_place_conflicts() {
+    fn test_format_cli_in_place_conflicts() {
         let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         use clap::Parser;
 
         #[derive(Parser, Debug)]
         struct Wrapper {
-            #[command(subcommand)]
-            action: FormatAction,
+            #[command(flatten)]
+            args: FormatArgs,
         }
 
-        let res_io = Wrapper::try_parse_from(["test", "file", "a.bib", "-i", "-o", "b.bib"]);
+        let res_io = Wrapper::try_parse_from(["test", "a.bib", "-i", "-o", "b.bib"]);
         assert!(res_io.is_err(), "'-i' and '-o' should conflict");
-
-        let res_ic = Wrapper::try_parse_from(["test", "file", "a.bib", "-i", "-c"]);
-        assert!(res_ic.is_err(), "'-i' and '-c' should conflict");
+        assert!(Wrapper::try_parse_from(["test", "a.bib", "-i"]).is_ok());
+        assert!(Wrapper::try_parse_from(["test", "a.bib", "-o", "b.bib"]).is_ok());
+        assert!(Wrapper::try_parse_from(["test", "a.bib"]).is_ok());
     }
 
     #[test]
@@ -366,14 +277,13 @@ mod tests {
         let initial_content = "@article{oldkey,\n  title = {Unformatted},\n  year = {1984}\n}\n";
         std::fs::write(&bib_path, initial_content).unwrap();
 
-        let res = handle_format_file(FormatFileArgs {
+        let res = run(FormatArgs {
             file: bib_path.to_str().unwrap().to_string(),
-            dry_run: false,
             in_place: false,
             output: None,
             no_backup: false,
-            rewrite_keys: false,
-            no_rewrite_keys: false,
+            rekey: false,
+            no_rekey: false,
             key_style: None,
         });
         assert!(res.is_ok());
@@ -385,16 +295,15 @@ mod tests {
         );
     }
 
-    /// `bibfile format file <src> -o <out> [--no-backup] --no-rewrite-keys`.
+    /// `clean format <src> -o <out> [--no-backup] --no-rekey`.
     fn format_to_output(src: &Path, out: &Path, no_backup: bool) {
-        handle_format_file(FormatFileArgs {
+        run(FormatArgs {
             file: src.to_str().unwrap().to_string(),
-            dry_run: false,
             in_place: false,
             output: Some(out.to_str().unwrap().to_string()),
             no_backup,
-            rewrite_keys: false,
-            no_rewrite_keys: true,
+            rekey: false,
+            no_rekey: true,
             key_style: None,
         })
         .unwrap();
@@ -432,14 +341,13 @@ mod tests {
         let src = temp_dir.path().join("refs.bib");
         std::fs::write(&src, "@article{k,\n  title = {T},\n  year = {1984}\n}\n").unwrap();
         let out = temp_dir.path().join("sub/dir/out.bib");
-        handle_format_file(FormatFileArgs {
+        run(FormatArgs {
             file: src.to_string_lossy().to_string(),
-            dry_run: false,
             in_place: false,
             output: Some(out.to_string_lossy().to_string()),
             no_backup: false,
-            rewrite_keys: false,
-            no_rewrite_keys: true,
+            rekey: false,
+            no_rekey: true,
             key_style: None,
         })
         .unwrap();
@@ -461,14 +369,13 @@ mod tests {
         let out_dir = temp_dir.path().join("outdir.bib");
         std::fs::create_dir(&out_dir).unwrap();
         for no_backup in [false, true] {
-            let res = handle_format_file(FormatFileArgs {
+            let res = run(FormatArgs {
                 file: src.to_string_lossy().to_string(),
-                dry_run: false,
                 in_place: false,
                 output: Some(out_dir.to_string_lossy().to_string()),
                 no_backup,
-                rewrite_keys: false,
-                no_rewrite_keys: true,
+                rekey: false,
+                no_rekey: true,
                 key_style: None,
             });
             assert!(res.is_err(), "no_backup={no_backup}");
@@ -478,37 +385,17 @@ mod tests {
     }
 
     #[test]
-    fn test_format_file_cli_rewrite_keys_flags_conflict() {
+    fn test_format_cli_rekey_flags_conflict() {
         let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         use clap::Parser;
         #[derive(Parser, Debug)]
         struct Wrapper {
-            #[command(subcommand)]
-            action: FormatAction,
+            #[command(flatten)]
+            args: FormatArgs,
         }
         assert!(
-            Wrapper::try_parse_from([
-                "test",
-                "file",
-                "a.bib",
-                "--rewrite-keys",
-                "--no-rewrite-keys"
-            ])
-            .is_err(),
-            "'--rewrite-keys' and '--no-rewrite-keys' are opposites and must conflict"
+            Wrapper::try_parse_from(["test", "a.bib", "--rekey", "--no-rekey"]).is_err(),
+            "'--rekey' and '--no-rekey' are opposites and must conflict"
         );
-    }
-
-    #[test]
-    fn test_format_file_cli_dry_run_conflicts_with_output() {
-        let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
-        use clap::Parser;
-        #[derive(clap::Parser, Debug)]
-        struct Wrapper {
-            #[command(subcommand)]
-            action: FormatAction,
-        }
-        assert!(Wrapper::try_parse_from(["test", "file", "a.bib", "-c", "-o", "b.bib"]).is_err());
-        assert!(Wrapper::try_parse_from(["test", "file", "a.bib", "-c"]).is_ok());
     }
 }

@@ -145,9 +145,9 @@ class BenchmarkRunner
 
   def run_rust
     FileUtils.rm_f(@rust_out)
-    puts '==> Running dider enrich (Rust)...'.yellow
+    puts '==> Running dider clean enrich (Rust)...'.yellow
     start = Process.clock_gettime(Process::CLOCK_MONOTONIC)
-    cmd = [@dider_bin, 'enrich', @input_file, '-o', @rust_out]
+    cmd = [@dider_bin, 'clean', 'enrich', @input_file, '-o', @rust_out]
     success = system(*cmd)
     duration = Process.clock_gettime(Process::CLOCK_MONOTONIC) - start
 

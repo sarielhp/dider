@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use crate::models::BibDatabase;
 
 pub use super::extract_keys::extract_aux_and_bcf_keys;
-/// Behavioural switches of `dider bibfile extract`.
+/// Behavioural switches of `dider latex extract`.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ExtractOptions {
     pub prune: bool,
@@ -16,13 +16,15 @@ pub struct ExtractOptions {
     pub no_ai: bool,
 }
 
-/// Behavioural switches of `dider latex extract`.
+#[cfg(test)]
+/// Behavioural switches of legacy `extract::run` (kept for internal unit tests).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LatexExtractOptions {
     pub no_enrich: bool,
     pub offline: bool,
 }
 
+#[cfg(test)]
 pub async fn run_bibfile_extract(
     latex_file: &str,
     sources: &[String],
@@ -50,7 +52,7 @@ pub async fn run_extract(
 ) -> anyhow::Result<()> {
     if latex_file.is_empty() {
         anyhow::bail!(
-            "Usage: dider bibfile extract <latex-file> [-s <source.bib>...] [-o <target.bib>] [--prune] [--no-compile] [--no-enrich]"
+            "Usage: dider latex extract <latex-file> [--source <source.bib>...] [-o <target.bib>] [--prune] [--compile] [--no-enrich]"
         );
     }
 
@@ -120,6 +122,7 @@ pub async fn run_extract(
     Ok(())
 }
 
+#[cfg(test)]
 pub async fn run(file: &str, out: Option<String>, opts: LatexExtractOptions) -> anyhow::Result<()> {
     run_legacy(file, out, opts).await
 }
@@ -147,6 +150,7 @@ pub fn resolve_target_bib(
     }
 }
 
+#[cfg(test)]
 pub(crate) const LEGACY_DEFAULT_OUTPUT: &str = "extracted.bib";
 
 #[path = "extract_pipeline.rs"]
@@ -178,8 +182,10 @@ pub use latexmk::is_latexmk_installed;
 #[cfg(test)]
 use latexmk::run_latexmk_once;
 
+#[cfg(test)]
 #[path = "extract_legacy.rs"]
 mod legacy;
+#[cfg(test)]
 use legacy::run_legacy;
 
 #[cfg(test)]

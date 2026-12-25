@@ -11,7 +11,7 @@ pub async fn run(
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
         !file_path.is_empty() && !target_dir.is_empty(),
-        "usage: dider enrich download <file.bib> <target_dir> [options]"
+        "usage: dider pdf fetch <file.bib> <target_dir> [options]"
     );
     anyhow::ensure!(threads > 0, "--threads must be greater than zero");
 

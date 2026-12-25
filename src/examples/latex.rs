@@ -9,8 +9,7 @@ pub fn dispatch(tokens: &[&str]) -> bool {
     match tokens[0] {
         "check" => run_check(),
         "extract" => run_extract(),
-        "fix-keys" => run_fix_keys(),
-        "fix-keys-one" => run_fix_keys_one(),
+        "rekey" => run_rekey(),
         "preflight" => run_preflight(),
         _ => return false,
     }
@@ -21,134 +20,109 @@ pub fn run_overview() {
     println!("{}", "=== dider latex Examples ===".bold().green());
     println!("Synchronize LaTeX manuscripts with BibTeX bibliographies.\n");
     print_example(
-        "Check manuscript citations against configured main bibliography",
+        "Check \\cite citations against bibliography",
         "dider latex check paper.tex",
     );
     print_example(
-        "Check citations against explicit local bibliography",
-        "dider latex check paper.tex --bib local.bib",
+        "Extract minimal bibliography for paper",
+        "dider latex extract paper.tex -o refs.bib",
     );
     print_example(
-        "Extract minimal self-contained bibliography for manuscript",
-        "dider latex extract paper.tex -o minimal.bib",
+        "Re-key paper .bib files and \\cite keys together",
+        "dider latex rekey paper.tex",
     );
     print_example(
-        "Re-key the paper's .bib files and update its \\cite{} keys in one step",
-        "dider latex fix-keys paper.tex",
+        "Update \\cite keys from former-key comments only",
+        "dider latex rekey paper.tex --tex-only",
     );
     print_example(
-        "Update \\cite{} keys from former-key comments in an already re-keyed .bib",
-        "dider latex fix-keys-one paper.tex",
-    );
-    print_example(
-        "Run every pre-submission check and write the minimal .bib",
+        "Pre-submission check (citations, extract, lint, audit)",
         "dider latex preflight paper.tex -b refs.bib -o submit.bib",
     );
 }
 
 pub fn run_check() {
     println!("{}", "=== dider latex check ===".bold().green());
-    println!("Check \\cite citations in LaTeX document (.tex) against a bibliography.\n");
+    println!("Verify every \\cite key in a .tex manuscript exists in the bibliography.\n");
     println!("{}", "Usage:".bold().cyan());
-    println!("  dider latex check <file.tex> [--bib <file.bib>] [--json]\n");
+    println!("  dider latex check <file.tex> [-b <file.bib>] [--json]\n");
     println!("{}", "Examples:".bold().cyan());
     print_example(
-        "Audit manuscript against configured main_bib",
+        "Check citations in paper.tex",
         "dider latex check paper.tex",
     );
     print_example(
-        "Audit manuscript against a specific local .bib file",
-        "dider latex check paper.tex --bib references.bib",
-    );
-    print_example(
-        "List missing keys as JSON (exit status 1 if any are missing)",
-        "dider latex check paper.tex --json | jq -r '.missing[]'",
+        "Check against an explicit .bib and emit JSON",
+        "dider latex check paper.tex -b refs.bib --json",
     );
 }
 
 pub fn run_extract() {
     println!("{}", "=== dider latex extract ===".bold().green());
-    println!("Extract minimal .bib containing only entries cited in .tex document.\n");
+    println!("Extract cited entries (and macros/crossref parents) from .tex into .bib.\n");
     println!("{}", "Usage:".bold().cyan());
-    println!("  dider latex extract <file.tex> [-o <out.bib>]\n");
+    println!(
+        "  dider latex extract <file.tex> [--source <bib>]... [-o <out.bib>] [--prune] [--compile] [--global] [--no-enrich]\n"
+    );
     println!("{}", "Examples:".bold().cyan());
     print_example(
-        "Extract cited entries from main_bib into extracted.bib",
+        "Extract cited entries to paper.bib",
         "dider latex extract paper.tex",
     );
     print_example(
-        "Extract cited entries into specific output file",
-        "dider latex extract paper.tex -o sub_bib.bib",
+        "Extract from multiple sources and compile with latexmk",
+        "dider latex extract paper.tex --source s1.bib --source s2.bib --compile",
+    );
+    print_example(
+        "Extract offline and prune uncited entries",
+        "dider --offline latex extract paper.tex --prune -o minimal.bib",
     );
 }
 
-pub fn run_fix_keys() {
-    println!("{}", "=== dider latex fix-keys ===".bold().green());
-    println!(
-        "Re-key the paper's bibliography (as 'bibfile format keys -i') and rewrite its \\cite keys.\n"
-    );
+pub fn run_rekey() {
+    println!("{}", "=== dider latex rekey ===".bold().green());
+    println!("Re-key the paper's bibliography and rewrite its \\cite keys atomically.\n");
     println!("{}", "Usage:".bold().cyan());
     println!(
-        "  dider latex fix-keys <file.tex> [-b <file.bib>]... [-s <style>] [-c] [--no-backup]\n"
+        "  dider latex rekey <file.tex> [-b <file.bib>]... [--key-style <style>] [--tex-only] [-c] [--no-backup]\n"
     );
     println!("{}", "Examples:".bold().cyan());
     print_example(
-        "Re-key the .bib files named by \\bibliography and update every \\cite",
-        "dider latex fix-keys paper.tex",
+        "Re-key paper .bib and \\cite keys",
+        "dider latex rekey paper.tex",
     );
     print_example(
-        "Preview the old -> new key mapping without writing anything",
-        "dider latex fix-keys paper.tex -c",
+        "Preview key mapping without modifying files",
+        "dider latex rekey paper.tex -c",
     );
     print_example(
-        "Re-key two explicit bibliographies with the bbt key style",
-        "dider latex fix-keys paper.tex -b refs.bib -b extra.bib -s bbt",
-    );
-}
-
-pub fn run_fix_keys_one() {
-    println!("{}", "=== dider latex fix-keys-one ===".bold().green());
-    println!("Update \\cite keys in .tex using former-key comments already in the bibliography.\n");
-    println!("{}", "Usage:".bold().cyan());
-    println!("  dider latex fix-keys-one <file.tex> [-b <file.bib>]\n");
-    println!("{}", "Examples:".bold().cyan());
-    print_example(
-        "Update \\cite references after 'dider bibfile format keys -i refs.bib'",
-        "dider latex fix-keys-one paper.tex",
+        "Re-key specific files using Better BibTeX style",
+        "dider latex rekey paper.tex -b refs.bib --key-style bbt",
     );
     print_example(
-        "Update another paper sharing a .bib re-keyed by 'latex fix-keys'",
-        "dider latex fix-keys-one other.tex -b ../shared/refs.bib",
+        "Update only \\cite keys from existing former-key comments",
+        "dider latex rekey paper.tex --tex-only -b ../shared/refs.bib",
     );
 }
 
 pub fn run_preflight() {
     println!("{}", "=== dider latex preflight ===".bold().green());
-    println!(
-        "Check a paper before submission: citations, minimal .bib, lint, and registry audit.\n"
-    );
+    println!("Run citations, extraction, lint, and registry audit checks in one pass.\n");
     println!("{}", "Usage:".bold().cyan());
     println!("  dider latex preflight <file.tex> [-b <file.bib>] [-o <out.bib>] [--no-audit]\n");
     println!("{}", "Examples:".bold().cyan());
     print_example(
-        "Check the paper against the configured main_bib (report only)",
-        "dider latex preflight paper.tex",
-    );
-    print_example(
-        "Check against the paper's own bibliography, also listing unused entries",
-        "dider latex preflight paper.tex -b refs.bib",
-    );
-    print_example(
-        "Also write the minimal submission bibliography",
+        "Full pre-submission check saving extracted .bib",
         "dider latex preflight paper.tex -b refs.bib -o submit.bib",
     );
     print_example(
-        "Offline run: skip the registry audit",
-        "dider latex preflight paper.tex -b refs.bib --no-audit",
+        "Offline check skipping network registry audit",
+        "dider latex preflight paper.tex --no-audit",
     );
 }
 
 fn print_example(desc: &str, cmd: &str) {
-    println!("  # {}", desc);
-    println!("  {}\n", cmd.green());
+    println!("  # {}", desc.dimmed());
+    println!("  {}", cmd);
+    println!();
 }

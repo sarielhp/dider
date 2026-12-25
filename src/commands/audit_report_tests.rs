@@ -6,7 +6,7 @@ use super::{DEAD_DOI, json_test_args};
 use crate::resolvers::crossref_updates::{UpdateKind, UpdateNotice, UpdateRelation};
 
 #[test]
-fn test_audit_dry_run_conflicts_with_output() {
+fn test_audit_in_place_conflicts_with_output() {
     let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     use clap::Parser;
 
@@ -16,9 +16,13 @@ fn test_audit_dry_run_conflicts_with_output() {
         args: AuditArgs,
     }
 
-    assert!(AuditWrapper::try_parse_from(["audit", "a.bib", "-c", "-o", "x.bib"]).is_err());
-    assert!(AuditWrapper::try_parse_from(["audit", "a.bib", "-c"]).is_ok());
+    assert!(AuditWrapper::try_parse_from(["audit", "a.bib", "-i", "-o", "x.bib"]).is_err());
+    assert!(AuditWrapper::try_parse_from(["audit", "a.bib", "-i"]).is_ok());
     assert!(AuditWrapper::try_parse_from(["audit", "a.bib", "-o", "x.bib"]).is_ok());
+    assert!(AuditWrapper::try_parse_from(["audit", "a.bib"]).is_ok());
+    assert!(AuditWrapper::try_parse_from(["audit", "a.bib", "-s", "dblp"]).is_err());
+    assert!(AuditWrapper::try_parse_from(["audit", "a.bib", "--providers", "dblp"]).is_ok());
+    assert!(AuditWrapper::try_parse_from(["audit", "a.bib", "--strip-junk-fields"]).is_ok());
 }
 
 #[test]
@@ -69,7 +73,7 @@ fn test_audit_args_no_visible_check_alias() {
 
     let mut cmd = AuditWrapper::command();
     let help = cmd.render_help().to_string();
-    assert!(help.contains("--dry-run"), "help must contain --dry-run");
+    assert!(help.contains("--in-place"), "help must contain --in-place");
     assert!(
         !help.contains("--check"),
         "help must not advertise --check as a visible alias"
@@ -311,6 +315,6 @@ fn test_audit_json_flag_parses() {
         #[command(flatten)]
         a: AuditArgs,
     }
-    let w = W::try_parse_from(["t", "refs.bib", "--json", "-c"]).unwrap();
-    assert!(w.a.json && w.a.dry_run);
+    let w = W::try_parse_from(["t", "refs.bib", "--json"]).unwrap();
+    assert!(w.a.json && !w.a.in_place);
 }

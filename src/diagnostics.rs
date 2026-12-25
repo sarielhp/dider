@@ -40,9 +40,9 @@ pub fn diagnose_bib_syntax(content: &str, file_hint: Option<&str>) -> Option<Str
         }
         let target = file_hint.unwrap_or("<file.bib>");
         let fix_cmd = if target.contains(' ') {
-            format!("dider bibfile fix -i \"{}\"", target)
+            format!("dider clean fix -i \"{}\"", target)
         } else {
-            format!("dider bibfile fix -i {}", target)
+            format!("dider clean fix -i {}", target)
         };
         let _ = write!(msg, "  {}: {}", "Fix".green().bold(), fix_cmd.cyan().bold());
         return Some(msg);
@@ -139,7 +139,7 @@ mod tests {
         let diag = diagnose_bib_syntax(bib, Some("test.bib")).unwrap();
         assert!(diag.contains("Line 1:"));
         assert!(diag.contains("@article(foo,"));
-        assert!(diag.contains("dider bibfile fix -i test.bib"));
+        assert!(diag.contains("dider clean fix -i test.bib"));
     }
 
     #[test]

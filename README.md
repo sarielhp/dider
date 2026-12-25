@@ -2,39 +2,30 @@
 
 `dider` (the nimble counterpart to `biber`) is a unified command-line tool written in Rust (with legacy Ruby implementation preserved) for formatting, key-standardizing, enriching, downloading PDFs, and LaTeX-synchronizing BibTeX bibliographies.
 
-> 📖 **Comprehensive Documentation**: For a task-oriented walkthrough with real-world examples, see the **[User Guide (`docs/guide.md`)](docs/guide.md)**.
+> **Comprehensive Documentation**: For a task-oriented walkthrough with real-world examples, see the **[User Guide (`docs/guide.md`)](docs/guide.md)**.
 
 ## Features
 
-- **Logical Subcommand Hierarchy**: Clean, organized CLI with 6 core command groups (`audit`, `bibfile`, `config`, `enrich`, `latex`, `undo`).
+- **Logical 6-Pillar Subcommand Hierarchy + Interactive TUI (`dider tui`)**: Clean CLI organized by workflow domain (`bib`, `clean`, `pdf`, `latex`, `config`, `tui`, `undo`), with zero hidden aliases or parser magic. Run `dider tui` (or bare `dider` in a terminal) for a context-aware navigator pre-filled with local `.tex`, `.bib`, `.pdf`, and `.bak` files.
+- **Uniform Safety Contract**: Every `.bib`-transforming command under `dider clean` (`fix`, `format`, `enrich`, `versions`, `audit`) defaults to a non-mutating stdout/preview mode. Pass `-i` (`--in-place`) to rewrite with an atomic `<file>.bak` backup (reversible via `dider undo`), or `-o <file>` to write elsewhere (`--no-backup` skips the backup).
 - **Usage Examples on Every Command (`-E`)**: Instant copy-pasteable usage examples via `dider <command> <subcommand> -E` (or `dider <command> -E`).
 - **ANSI Colorized Help**: High-contrast, styled usage screens with green headers, cyan commands, and yellow placeholders.
-- **Indentation & Formatting (`dider bibfile format file`)**: Aligns fields at column 15 and sorts them canonically (`author`, `title`, `year`, `venue`, `pages`, `doi`, `url`).
-- **Paper PDF Downloader (`dider enrich download`)**: Resolves and downloads full-text academic PDFs via arXiv, OpenAlex, Semantic Scholar, Unpaywall, and publisher pages.
-- **Deterministic Key Formatting (`dider bibfile format keys`)**: Standardizes citation keys to `%-5.1n-%-5.1W-%2d` and syncs them across LaTeX documents.
-- **Venue Normalization**: Maps venues to standard `@string` shortcuts.
-- **3-Tier Progressive Enrichment (`dider enrich metadata`)**:
-  - **Tier 1 (Direct APIs)**: Queries DBLP, Crossref, arXiv DataCite, and OpenAlex concurrently for each entry and merges the results in a fixed provider order, so the outcome does not depend on response timing.
+- **Indentation & Formatting (`dider clean format`)**: Aligns fields at column 15, sorts them canonically, and optionally re-keys entries (`--rekey`, `--key-style`).
+- **Paper PDF Downloader (`dider pdf fetch`)**: Resolves and downloads full-text academic PDFs via arXiv, OpenAlex, Semantic Scholar, Unpaywall, and publisher pages.
+- **3-Tier Progressive Enrichment (`dider clean enrich`)**:
+  - **Tier 1 (Direct APIs)**: Queries DBLP, Crossref, arXiv DataCite, and OpenAlex concurrently in deterministic merge order.
   - **Tier 2 (Web Search)**: Discovers candidate DOIs via DuckDuckGo Lite without external API keys.
-  - **Tier 3 (AI Reasoning)**: Uses Google Gemini Flash to resolve informal working titles and disambiguate variants, with 100% ground-truth verification through `doi.org`.
-  - **Unresolved Alternatives (`<field>_alt` fields)**: When sources disagree or a match is uncertain, the entry keeps its value and the other plausible values are recorded as `doi_alt`, `pages_alt`, `year_alt`, ... (with a `%% dider-enrich:` comment naming the sources) for you to resolve by hand.
-- **LaTeX Integration (`dider latex`)**: Extracts minimal `.bib` files for manuscripts and checks citation health.
-- **One-Step LaTeX Re-keying (`dider latex fix-keys`)**: Re-keys the paper's declared `.bib` files and rewrites every `\cite` in the paper and its `\input` files, all-or-nothing (`-c` previews the old -> new keys).
-- **Single-Paper LaTeX Re-keying (`dider latex fix-keys-one`)**: Updates one paper's `\cite` keys from `% former-key:` comments; the `.bib` itself is unchanged.
-- **Pre-submission Check (`dider latex preflight`)**: One read-only pass over citations, the extracted `.bib`, lint, and the registry audit, ending with PASS/FAIL (`--no-audit` skips the network audit).
-- **Bibliography Management (`dider bibfile` / `dider bibfile`)**: Imports papers by DOI/arXiv or keys from `main_bib`, searches entries, computes coverage stats, and merges files safely.
-- **RIS & CSL-JSON Import (`dider bibfile import`)**: Imports publisher, Zotero, and Crossref exports as clean BibTeX (SPECS.md keys, LaTeX-safe text, venue macros, duplicates skipped).
-- **RIS & CSL-JSON Export (`dider bibfile export`)**: Exports any bibliography as RIS or CSL-JSON with `@string` macros expanded and LaTeX converted to Unicode.
-- **Automatic Macro Healing & Syntax Normalization (`dider bibfile fix`)**: Automatically detects undefined venue macros, resolves them from `shortcuts.bib` or `main_bib`, and prepends missing `@string` definitions, eliminating Biber `undefined macro` warnings.
-- **Manual Citation Attestation (`dider bibfile verify`)**: Marks un-indexable scholarship (personal communications, archival notes) as `dider_audit = {MANUAL}`, recognized and preserved by audit pipelines.
-- **Safe Merging Against AI Hallucinations (`dider bibfile merge`)**: Automatically skips explicitly unverified entries and hallucinations by default, with an optional `--verified-only` gate.
-- **PDF Ingestion & Multi-Version Discovery (`dider bibfile pdf`)**: Ingests paper PDFs and automatically discovers companion publication versions (arXiv preprint, Conference, Journal) with disambiguated keys (`-conf`, `-journal`, `-arxiv`) and syntax-highlighted terminal output.
-- **Companion Versions Discovery (`dider enrich versions`)**: Scans existing `.bib` files and resolves missing publication manifestations across Crossref and DBLP.
-- **PDF Cited References & AI Hallucination Audit (`dider bibfile refs` / `dider audit`)**: Extracts cited references from paper PDFs, resolves metadata against registries, and audits citation authenticity with a 4-tier triage report.
-- **Retraction & Correction Flags (`dider audit`)**: Reads Crossref update notices (including the Retraction Watch database) for every verified DOI; retracted, withdrawn, and expression-of-concern papers get a warning banner and a `dider_update` field with the notice DOI and date, while corrections and errata are reported as informational.
-- **Linting (`dider bibfile lint`)**: Performs strict structural and semantic validation on BibTeX files.
-- **JSON Reports (`--json`)**: `audit`, `bibfile lint`, `bibfile stats`, and `latex check` can print one machine-readable JSON document on stdout for scripts and CI.
-- **Undo In-Place Rewrites (`dider undo`)**: Swaps a file with its `<file>.bak` backup atomically; running it again switches back.
+  - **Tier 3 (AI Reasoning)**: Uses Google Gemini Flash to resolve informal working titles and disambiguate variants, verified against `doi.org`.
+  - **Unresolved Alternatives (`<field>_alt`)**: Keeps the existing value and records conflicting candidates as `doi_alt`, `pages_alt`, `year_alt`, ... for manual review.
+- **LaTeX Integration (`dider latex`)**: Checks citations (`check`), extracts minimal `.bib` files with optional compilation (`extract --compile`), re-keys `.bib` and/or `\cite` tags (`rekey`, `rekey --tex-only`), and runs read-only pre-submission checks (`preflight`).
+- **Bibliography Management (`dider bib`)**: Adds papers by DOI/arXiv/zbMATH/URL (`add`), copies keys and venue macros from `main_bib` (`pull`), imports/exports RIS & CSL-JSON (`import`/`export`), searches (`find`), reports coverage stats (`stats`), and safely merges files (`merge`).
+- **Automatic Macro Healing & Syntax Normalization (`dider clean fix`)**: Resolves undefined venue macros, converts Unicode to LaTeX, protects title capitalization, deduplicates conservatively, and cleans syntax.
+- **Manual Citation Attestation (`dider clean verify`)**: Marks un-indexable scholarship (personal communications, archival notes) as `dider_audit = {MANUAL}`.
+- **PDF Ingestion & Multi-Version Discovery (`dider pdf cite` / `dider clean versions`)**: Extracts BibTeX from paper PDFs and discovers companion publication versions across Crossref and DBLP.
+- **PDF Cited References & AI Hallucination Audit (`dider pdf refs` / `dider clean audit`)**: Extracts cited references from paper PDFs, resolves metadata against registries, and audits citation authenticity with Crossref/Retraction Watch update notices.
+- **Linting (`dider clean lint`)**: Performs strict structural and semantic validation on BibTeX files.
+- **JSON Reports (`--json`)**: `clean audit`, `clean lint`, `bib stats`, and `latex check` emit one machine-readable JSON document on stdout.
+- **Undo In-Place Rewrites (`dider undo`)**: Atomically swaps a file with its `<file>.bak` backup; running it again switches back.
 
 ## Installation
 
@@ -51,14 +42,10 @@ rtk proxy tools/install
 `tools/install` builds with the committed lockfile and installs the declared binary at `~/bin/dider`, verifying its bytes and permissions.
 
 Use `rtk proxy tools/gate` for fast formatting, syntax, and structural checks (no compilation or tests).
-`rtk proxy tools/gate --medium` adds Clippy and RuboCop with a ten-second deadline; a timeout fails the gate.
+`rtk proxy tools/gate --medium` adds Clippy and RuboCop with a deadline.
 Use `rtk proxy tools/gate --full` for all Rust/workflow tests, dependency checks, clone review, and a release build.
-Full has no time limit and also warms compiler caches when a cold medium run times out. All tiers show live output and timings.
-The full gate requires cargo-audit, cargo-deny, cargo-machete, and Flay; missing required analyzers are fatal.
-Cargo-geiger is optional: set `GEIGER_REVIEW = true` in `tools/settings.rb` to include its unsafe-usage inventory.
 `tools/commit "message"` creates a medium-gated local commit (`--full` requests complete validation).
-`tools/bump` checks the updated version with the full gate, then atomically
-publishes and verifies its upstream commit and tag. Inspect failed release state before `tools/bump --resume`.
+`tools/bump` checks the updated version with the full gate, then atomically publishes and verifies its upstream commit and tag.
 Workflow configuration lives in `tools/settings.rb`; scripts use repository-local helpers and the local Rust auditor.
 
 ### Legacy Ruby Gem
@@ -70,39 +57,39 @@ The original Ruby gem implementation is preserved under [`ruby/`](ruby/). See [`
 
 | Command | Subcommands | Description |
 | :--- | :--- | :--- |
-| **`audit`** | *(file path)* | Comprehensive registry integrity check and AI hallucination triage |
-| **`bibfile`** | `add`, `import`, `export`, `find`, `stats`, `merge`, `format` (`file`, `keys`), `extract`, `lint`, `fix`, `pdf`, `refs`, `verify` | Bibliography, entry management, formatting, linting, macro healing, and verification |
-| **`config`** | `init`, `show`, `set` <key> <value>, `guide-gemini`, `dblp` (`install`, `status`, `remove`), `cache` (`stats`, `clean`) | Configuration and user preferences |
-| **`enrich`** | `metadata`, `download`, `versions` | 3-tier progressive enrichment, PDF downloading, and companion versions |
-| **`latex`** | `check`, `extract`, `fix-keys`, `fix-keys-one`, `preflight` | LaTeX manuscript citation synchronization, auditing, and pre-submission checks |
+| **`bib`** | `add`, `pull`, `import`, `export`, `find`, `stats`, `merge` | Library and entry management |
+| **`clean`** | `lint`, `fix`, `format`, `enrich`, `versions`, `audit`, `verify` | Lint, fix, format, enrich, audit, and verify `.bib` files (stdout/preview by default; `-i` to rewrite) |
+| **`pdf`** | `cite`, `refs`, `fetch` | Extract BibTeX/references from PDFs and batch-download PDFs |
+| **`latex`** | `check`, `extract`, `rekey`, `preflight` | LaTeX manuscript citation sync and pre-submission checks |
+| **`config`** | `init`, `show`, `set`, `dblp` (`install`, `status`, `remove`), `cache` (`stats`, `clean`) | Configuration, local DBLP mirror, and query cache |
+| **`tui`** | *(interactive)* | Launch the local-paper task & command navigator (also opened by bare `dider` in a TTY) |
 | **`undo`** | *(file path)* | Swap a file with its `<file>.bak` backup (run again to switch back) |
 
-Use the canonical command hierarchy below. `dider enrich paper.bib` is the documented default metadata workflow.
+Root policy flags (`--cache <on|off|refresh>`, `--offline`, `--no-ai`, `--nocfg`, `--parser <biblatex|nom>`) apply globally before the subcommand, e.g. `dider --offline --no-ai pdf refs paper.pdf`.
 
 ### Built-in Practical Examples
 
-Every command and subcommand supports the `-E` flag that prints copy-pasteable commands and workflows:
+Every command and subcommand supports `-E` (`--examples`) to print copy-pasteable workflows:
 
 ```bash
 # General overview across all commands:
 dider -E
 
 # Group-level examples:
-dider audit -E
-dider config -E
-dider bibfile -E
-dider bibfile format -E
-dider enrich -E
+dider bib -E
+dider clean -E
+dider pdf -E
 dider latex -E
-dider bibfile lint -E
+dider config -E
 dider undo -E
 
 # Subcommand-targeted examples:
-dider config init -E
-dider bibfile add -E
-dider bibfile format keys -E
-dider enrich download -E
-dider latex check -E
+dider bib add -E
+dider bib pull -E
+dider clean format -E
+dider clean audit -E
+dider pdf fetch -E
+dider latex rekey -E
 ```
 
 ## Quick Start
@@ -114,140 +101,110 @@ dider config set main ~/papers/bib/geometry.bib
 dider config set shortcuts ~/papers/bib/shortcuts.bib
 ```
 
-### 2. Add Papers to Bibliography
+### 2. Add & Pull Papers
 ```bash
-# Import paper by DOI:
-dider bibfile add 10.1145/3372278.3390678
+# Import paper by DOI or arXiv ID:
+dider bib add 10.1145/3372278.3390678
+dider bib add 2106.09685
 
-# Import paper by arXiv ID:
-dider bibfile add 2106.09685
-
-# Import keys from master bibliography into a target file (pulls missing venue macros):
-dider bibfile add key apt-ltat-79 ss-fmctp-77 -f project.bib
+# Copy existing keys (and their venue macros) from main_bib into a target file:
+dider bib pull apt-ltat-79 ss-fmctp-77 -f project.bib
 
 # Import RIS or CSL-JSON exported by a publisher, Zotero, or Crossref:
-dider bibfile import citations.ris -f project.bib
+dider bib import citations.ris -f project.bib
 
 # Export a bibliography as CSL-JSON (pandoc, Zotero) or RIS (EndNote, Mendeley):
-dider bibfile export project.bib --format csl-json -o project.json
-dider bibfile export project.bib --format ris -o project.ris
+dider bib export project.bib --format csl-json -o project.json
+dider bib export project.bib --format ris -o project.ris
 ```
 
-### 3. Heal Macros, Verify Citations & Safe Merge
+### 3. Lint, Fix, Format, Enrich & Audit
+All transforming commands under `dider clean` preview on stdout by default; pass `-i` to rewrite in place (with `<file>.bak` backup) or `-o <file>` to write elsewhere:
+
 ```bash
-# Auto-resolve undefined venue macros and normalize syntax in place:
-dider bibfile fix paper.bib -i
+# Validate syntax, fields, duplicates, and venue macros:
+dider clean lint paper.bib
+
+# Repair syntax and resolve missing macros in place:
+dider clean fix paper.bib -i
+
+# Format layout and standardize citation keys in place:
+dider clean format paper.bib --rekey -i
+
+# Enrich missing metadata (Tier 1 APIs only):
+dider clean enrich paper.bib --tiers 1 -i
+
+# Preview audit report without modifying file:
+dider clean audit paper.bib
+
+# Audit in place (saves paper.bib.bak) and strip crawler junk fields:
+dider clean audit paper.bib -i --strip-junk-fields
 
 # Attest un-indexable citations (personal communications, manuscripts):
-dider bibfile verify note-24 -f paper.bib --note "Personal communication"
+dider clean verify note-24 -f paper.bib --note "Personal communication"
 
-# Safely merge only verified entries into master bibliography:
-dider bibfile merge draft.bib -f ~/papers/bib/geometry.bib --verified-only
+# Find companion publication versions:
+dider clean versions paper.bib
 ```
 
-### 4. Ingest Paper PDFs & Multi-Version Discovery
-Automatically discovers conference, journal, book chapter, and arXiv versions with syntax-highlighted output:
+### 4. PDF Workflows
 ```bash
-# Ingest PDF and discover all publication versions:
-dider bibfile pdf paper.pdf
+# Extract BibTeX from a paper PDF (and interactively pick a version):
+dider pdf cite paper.pdf --versions -o references.bib
 
-# Pick one version interactively and append it to a bibliography:
-dider bibfile pdf paper.pdf --versions -o references.bib
+# Extract cited references and audit for AI hallucinations:
+dider pdf refs paper.pdf --audit
 
-# Find companion versions for papers already in a .bib file:
-dider enrich versions paper.bib
+# Parse offline without network or AI:
+dider --offline --no-ai pdf refs paper.pdf -o -
+
+# Download full-text PDFs for entries in a .bib file:
+dider pdf fetch papers.bib ~/papers/pdf/ --threads 8
 ```
 
-### 5. Format BibTeX Files
-Format indentation (column-15 alignment) and canonical field ordering in place:
+### 5. LaTeX Synchronization & Pre-Submission Checks
 ```bash
-dider bibfile format file papers.bib -i
-```
-
-### 6. Download Paper PDFs
-Download all paper PDFs for entries in a `.bib` file:
-```bash
-dider enrich download papers.bib ~/papers/pdf/ --threads 8
-```
-
-### 7. Enrich Missing Metadata (DOIs, URLs, Pages)
-`dider enrich <file.bib>` is a direct shorthand for `dider enrich metadata <file.bib>` that queries academic databases (DBLP, Crossref, arXiv, OpenAlex) to discover missing fields:
-```bash
-# Enrich metadata in place using direct shorthand:
-dider enrich paper.bib -i
-
-# Inspect enriched output via stdout (safe preview):
-dider enrich paper.bib
-
-# Full progressive enrichment (APIs -> Web Search -> AI):
-dider enrich metadata paper.bib -i
-
-# Pure deterministic mode (Tier 1 APIs only):
-dider enrich metadata paper.bib --tiers 1
-
-# Specify output file:
-dider enrich paper.bib -o enriched.bib
-```
-
-Existing values are never overwritten silently: when a source disagrees (or a candidate is a near miss), its value is written to `<field>_alt` (then `_alt2`, `_alt3`) right after the field, with a `%% dider-enrich: <field>_alt from <sources>` comment. Pick a value by hand and delete the `*_alt` field; `dider bibfile lint` lists unresolved alternatives as `[INFO]` lines. See [the guide](docs/guide.md#unresolved-alternatives-field_alt).
-
-### 8. Standardize Citation Keys & Sync LaTeX
-```bash
-# One step: re-key the .bib files named by \bibliography / \addbibresource
-# (as 'bibfile format keys -i' does) and rewrite every \cite in the paper
-# and its \input files:
-dider latex fix-keys paper.tex
-
-# Preview the old -> new key mapping without writing anything:
-dider latex fix-keys paper.tex -c
-
-# Or in two steps, e.g. for a .bib file shared by several papers:
-dider bibfile format keys paper.bib -i
-dider latex fix-keys-one paper.tex
-```
-
-`latex fix-keys` writes all files together: if anything fails (a parse error, two `.bib` files
-producing the same key, a write error), no file changes. Each changed file's previous version is saved
-to `<file>.bak` (`--no-backup` skips this), and a second run changes nothing.
-
-### 9. Audit LaTeX Manuscript Citations
-```bash
+# Check \cite keys against the bibliography:
 dider latex check paper.tex
 
-# Pre-submission check: citations, minimal .bib, lint, registry audit; ends with PASS/FAIL
+# Extract cited entries to paper.bib (add --compile to run latexmk):
+dider latex extract paper.tex --compile
+
+# Re-key the paper's declared .bib files and rewrite every \cite atomically:
+dider latex rekey paper.tex
+
+# Preview the old -> new key mapping without modifying files:
+dider latex rekey paper.tex -c
+
+# Update only \cite keys from existing '% former-key:' comments:
+dider latex rekey paper.tex --tex-only
+
+# Pre-submission check: citations, minimal .bib, lint, registry audit:
 dider latex preflight paper.tex -b refs.bib -o submit.bib
 
-# Same without network access (skips the registry audit):
+# Skip network registry audit:
 dider latex preflight paper.tex -b refs.bib --no-audit
 ```
 
 ### Machine-Readable Reports (`--json`)
-`dider audit`, `dider bibfile lint`, `dider bibfile stats`, and `dider latex check` accept `--json`: stdout then holds a single JSON document (field reference in the [guide](docs/guide.md#machine-readable-json-output---json)), human-readable lines go to stderr or are dropped, and exit codes are unchanged. `audit --json` writes the same bibliography as plain `audit`.
+`dider clean audit`, `dider clean lint`, `dider bib stats`, and `dider latex check` accept `--json`: stdout holds a single JSON document (field reference in the [guide](docs/guide.md#machine-readable-json-output---json)) and exit codes are unchanged.
+
 ```bash
-dider bibfile lint refs.bib --json | jq '.errors | length'
+dider clean lint refs.bib --json | jq '.errors | length'
 dider latex check paper.tex --json | jq -r '.missing[]'
-dider audit refs.bib --dry-run --json > audit.json
+dider clean audit refs.bib --json > audit.json
 ```
 
-### 10. Extract Cited References from PDF & Audit Hallucinations
-```bash
-# Extract references to <paper>_refs.bib
-dider bibfile refs paper.pdf
+### 6. Undo an In-Place Rewrite
+Every in-place rewrite saves the previous version to `<file>.bak`. `dider undo` exchanges the file and backup atomically, so running it again switches back:
 
-# Run citation authenticity & AI hallucination audit:
-dider bibfile refs paper.pdf --audit
-```
-
-### 11. Undo an In-Place Rewrite
-Every in-place rewrite (`audit`, `bibfile fix -i`, `bibfile format file -i`, `enrich -i`, `latex fix-keys`, ...) first saves the previous version to `<file>.bak`. `dider undo` reverts that last write by swapping the file with the backup atomically, so running it again switches back:
 ```bash
-# Restore paper.bib from paper.bib.bak (the replaced version moves into paper.bib.bak):
 dider undo paper.bib
 ```
 
 ## Documentation
- 
-- **[Task-Oriented User Guide](docs/guide.md)**: Systematic enumeration of common tasks, command recipes, PDF workflows.
+
+- **[Task-Oriented User Guide](docs/guide.md)**: Common tasks, command recipes, and PDF workflows.
 - **[Citation Key Specification (`SPECS.md`)](SPECS.md)**: Deterministic algorithm rules for key generation and disambiguation.
 - **[Architecture & Review System (`AGENTS.md`)](AGENTS.md)**: Developer guidelines, 3-tier test architecture, and multi-lens review cycle instructions.
 

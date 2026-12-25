@@ -4,7 +4,7 @@ use clap::Subcommand;
 pub enum LatexAction {
     #[command(
         about = "Check \\cite citations in .tex against .bib",
-        long_about = "Scans a LaTeX document (.tex) for all \\cite{...} commands and verifies that every cited key exists in the bibliography.\n\nUses an explicit bibliography passed with --bib if given, else the .bib files the document declares in \\bibliography/\\addbibresource (all of them together; a declared file that cannot be found in the document tree is an error naming it), else the configured 'main_bib' that 'latex extract' reads (the global main_bib, else the project one).\n\nReports any missing citation keys and exits with a non-zero exit code if citations are unresolved.\n\nWith --json, prints one JSON document ({tex_file, bib_file, total_citations, missing, ok}) on stdout instead of the text report; the exit status is unchanged."
+        long_about = "Scans a LaTeX document (.tex) for all \\cite{...} commands and verifies that every cited key exists in the bibliography.\n\nUses an explicit bibliography passed with --bib if given, else the .bib files the document declares in \\bibliography/\\addbibresource, else the configured 'main_bib'.\n\nReports any missing citation keys and exits with a non-zero exit code if citations are unresolved.\n\nWith --json, prints one JSON document ({tex_file, bib_file, total_citations, missing, ok}) on stdout instead of the text report; the exit status is unchanged."
     )]
     Check {
         #[arg(help = "LaTeX document (.tex) to audit")]
@@ -13,7 +13,7 @@ pub enum LatexAction {
             short = 'b',
             long,
             help = "Explicit bibliography file to check against",
-            long_help = "Explicit bibliography file to check against (overrides the paper's own \\bibliography/\\addbibresource files, the default without -b; with neither, the configured main_bib that latex extract reads: the global main_bib, else the project one)"
+            long_help = "Explicit bibliography file to check against (overrides the paper's own \\bibliography/\\addbibresource files; with neither, uses configured main_bib)"
         )]
         bib: Option<String>,
         #[arg(long = "json", help = "Print the result as JSON on stdout")]
@@ -21,49 +21,74 @@ pub enum LatexAction {
     },
 
     #[command(
-        about = "Extract minimal .bib for .tex document",
-        long_about = "Extracts only the BibTeX entries cited in a LaTeX document (.tex), together with their crossref/xdata parents, from the configured 'main_bib' and writes them into a compact, self-contained .bib file.\n\nDefaults to 'extracted.bib' unless an output file is specified with -o (--output). Refuses to overwrite the configured main bibliography; an existing output file is backed up to '<output>.bak' first.\n\nA document carrying an embedded \\begin{thebibliography} is converted offline, without enrichment; use 'dider bibfile extract' for the full resolver pipeline."
+        about = "Extract citations from .tex into .bib",
+        long_about = "Extracts citations (including \\nocite{*}, crossref parents, and required @string macros) from a LaTeX manuscript (.tex) into a target bibliography (defaults to <latex-file>.bib, or -o <FILE>).\n\nHandles embedded \\begin{thebibliography} blocks automatically. Pass --compile to run latexmk afterward. Use global --offline or --no-ai to disable network or AI."
     )]
     Extract {
         #[arg(
-            help = "LaTeX document (.tex) to extract from",
-            long_help = "LaTeX document (.tex) to extract citations from"
+            help = "LaTeX manuscript (.tex) file",
+            long_help = "LaTeX manuscript (.tex) file to extract citations from"
         )]
         file: String,
         #[arg(
+            long = "source",
+            action = clap::ArgAction::Append,
+            help = "Source .bib file(s) to draw entries from",
+            long_help = "Source .bib file(s) to draw entries from (defaults to configured main_bib)"
+        )]
+        source: Vec<String>,
+        #[arg(
             short = 'o',
             long = "output",
-            help = "Output .bib file path",
-            long_help = "Output .bib file path (default: extracted.bib)"
+            help = "Output bibliography path",
+            long_help = "Output bibliography path (defaults to <latex-file>.bib)"
         )]
         output: Option<String>,
-        #[arg(long = "no-enrich", help = "Skip auto-enrichment of extracted entries")]
+        #[arg(
+            long = "prune",
+            help = "Prune target bib to cited entries only",
+            long_help = "Prunes target bibliography down to ONLY entries cited in the document"
+        )]
+        prune: bool,
+        #[arg(
+            long = "compile",
+            help = "Run latexmk compilation pass afterward",
+            long_help = "Runs latexmk after updating the target bibliography"
+        )]
+        compile: bool,
+        #[arg(long = "global", help = "Use configured main bibliography")]
+        global: bool,
+        #[arg(long = "no-enrich", help = "Skip auto-enrichment on write")]
         no_enrich: bool,
-        #[arg(long = "offline", help = "Skip network queries (implies --no-enrich)")]
-        offline: bool,
     },
 
     #[command(
-        about = "Re-key paper's .bib files and its \\cite keys",
-        long_about = "Re-keys the bibliography of a LaTeX paper and rewrites its \\cite keys in one step.\n\nThe .bib files are the ones named by \\bibliography{...} or \\addbibresource{...} in the document or the files it \\input's (only files inside the document's directory), or those given with -b. Each is re-keyed exactly as 'dider bibfile format keys -i' does, recording every old key as a '% former-key:' comment; @string definitions, @preamble, comments and macro references are kept. Then every \\cite, \\citep, \\parencite, ... in the document and its \\input files is rewritten to the new keys.\n\nAll files are computed first and written together: if anything fails (a parse error, two .bib files producing the same key, a write error), no file is changed. Each changed file's previous version is saved to <file>.bak (revert with 'dider undo <file>') unless --no-backup is given. Running it again changes nothing.\n\nThe globally configured main bibliography is never re-keyed through discovery; pass it with -b to re-key it on purpose. Other papers sharing a re-keyed .bib file can then be updated with 'dider latex fix-keys-one'."
+        about = "Re-key paper .bib and/or \\cite keys",
+        long_about = "Re-keys the bibliography of a LaTeX paper and rewrites its \\cite keys in one step.\n\nBy default, re-keys the .bib files named by \\bibliography/\\addbibresource (or given with -b) and updates every \\cite in the paper and its \\input files atomically (saving <file>.bak unless --no-backup).\n\nPass --tex-only to leave the .bib unchanged and update \\cite keys from existing '% former-key:' comments (for a paper sharing an already re-keyed .bib file)."
     )]
-    FixKeys {
+    Rekey {
         #[arg(help = "LaTeX document (.tex) to update")]
         file: String,
         #[arg(
             short = 'b',
             long = "bib",
-            help = "Bibliography file to re-key (repeatable)",
-            long_help = "Bibliography file (.bib) to re-key; repeat for several files (default: the files named by \\bibliography or \\addbibresource)"
+            help = "Bibliography file (repeatable)",
+            long_help = "Bibliography file (.bib) to re-key (or read former-key comments from with --tex-only); repeat for several files"
         )]
         bib: Vec<String>,
         #[arg(
-            short = 's',
-            long,
+            long = "key-style",
+            conflicts_with = "tex_only",
             help = "Key style (specs, bbt, alpha, ...)",
             long_help = "Key style to use (specs, bbt, alpha, author_year, emacs, or custom pattern)"
         )]
         key_style: Option<String>,
+        #[arg(
+            long = "tex-only",
+            help = "Only update \\cite from former-key lines",
+            long_help = "Leave the bibliography unchanged and rewrite \\cite keys from '% former-key:' comments"
+        )]
+        tex_only: bool,
         #[arg(
             short = 'c',
             long = "dry-run",
@@ -76,67 +101,70 @@ pub enum LatexAction {
     },
 
     #[command(
-        about = "Update \\cite keys from former-key comments",
-        long_about = "Updates \\cite{...} citation tags across the specified LaTeX document (.tex) and its \\input files using the '% former-key:' comments already in the bibliography (.bib); the bibliography itself is not changed.\n\nUse it for a paper whose .bib file was re-keyed elsewhere, e.g. by 'dider bibfile format keys -i' or by 'dider latex fix-keys' on another paper sharing the file.\n\nHandles multiple comma-separated keys inside \\cite, \\citep, \\citet, etc."
-    )]
-    FixKeysOne {
-        #[arg(help = "LaTeX document (.tex) to update")]
-        file: String,
-        #[arg(
-            short = 'b',
-            long = "bib",
-            help = "Bibliography file (.bib) to read",
-            long_help = "Bibliography file (.bib) containing former-key comments (auto-detected if omitted)"
-        )]
-        bib: Option<String>,
-    },
-
-    #[command(
         about = "Pre-submission check of a LaTeX paper",
-        long_about = "Runs every pre-submission check of a LaTeX paper in one pass and ends with a single PASS/FAIL line:\n  1. Citations: \\cite keys across \\input/\\include files that the bibliography lacks (as 'latex check'); with -b or the paper's own declared bibliography, also entries nothing cites\n  2. Extraction: the minimal .bib of the cited entries, their crossref parents, and only the @string macros they reference (as 'latex extract', without enrichment)\n  3. Lint: the 'bibfile lint' rules applied to that extracted .bib\n  4. Registry audit: the 'dider audit' verification of the extracted entries and its publisher update check (network; skipped with --no-audit or when requests are disabled, and reported as inconclusive when registries are unreachable)\n\nUses -b if given, else the .bib files the document declares in \\bibliography/\\addbibresource (a declared file that cannot be found in the document tree is an error naming it), else the configured 'main_bib'. Never modifies the .tex files or the bibliography read; the extracted .bib is written only with -o (an existing file is backed up to '<file>.bak').\n\nFails (non-zero exit) on missing citations, lint errors, or audit findings (fabricated DOIs, DOIs belonging to another record, identifiers resolving to a different work, retractions, withdrawals and expressions of concern, also ones an earlier audit recorded in dider_update). Unused entries, lint warnings, unverified entries, and corrections or errata are reported without failing."
+        long_about = "Runs every pre-submission check of a LaTeX paper in one pass and ends with a single PASS/FAIL line:\n  1. Citations: \\cite keys across \\input/\\include files that the bibliography lacks\n  2. Extraction: minimal .bib of cited entries, crossref parents, and referenced @string macros\n  3. Lint: 'clean lint' rules applied to that extracted .bib\n  4. Registry audit: 'clean audit' verification and publisher update check (skipped with --no-audit)\n\nNever modifies the .tex files or the bibliography read; the extracted .bib is written only with -o."
     )]
     Preflight(crate::commands::preflight::PreflightArgs),
 }
 
 pub async fn run(action: LatexAction) -> anyhow::Result<()> {
+    let policy = crate::transport::current_policy();
+    let offline = !policy.can_request_online();
+    let no_ai = !policy.can_request_ai();
+
     match action {
-        LatexAction::Check { file, bib, json } => handle_check(file, bib, json),
+        LatexAction::Check { file, bib, json } => {
+            crate::commands::check_citations::run(&file, bib, json)
+        }
         LatexAction::Extract {
             file,
+            source,
             output,
+            prune,
+            compile,
+            global,
             no_enrich,
-            offline,
         } => {
-            let opts = crate::commands::extract::LatexExtractOptions {
+            let opts = crate::commands::extract::ExtractOptions {
+                prune,
+                no_compile: !compile,
+                is_global: global,
                 no_enrich: no_enrich || offline,
                 offline,
+                no_ai,
             };
-            crate::commands::extract::run(&file, output, opts).await
+            crate::commands::extract::run_extract(&file, &source, output.as_deref(), opts).await
         }
-        LatexAction::FixKeys {
+        LatexAction::Rekey {
             file,
             bib,
             key_style,
+            tex_only,
             dry_run,
             no_backup,
         } => {
-            let opts = crate::commands::fix_keys::FixKeysOptions {
-                bibs: bib,
-                key_style,
-                dry_run,
-                no_backup,
-            };
-            crate::commands::fix_keys::run(&file, opts)
+            if tex_only {
+                if bib.len() > 1 {
+                    anyhow::bail!(
+                        "'dider latex rekey --tex-only' accepts at most one -b/--bib file."
+                    );
+                }
+                crate::commands::fix_keys_one::run_with_options(
+                    &file,
+                    bib.first().map(String::as_str),
+                    dry_run,
+                    no_backup,
+                )
+            } else {
+                let opts = crate::commands::fix_keys::FixKeysOptions {
+                    bibs: bib,
+                    key_style,
+                    dry_run,
+                    no_backup,
+                };
+                crate::commands::fix_keys::run(&file, opts)
+            }
         }
-        LatexAction::FixKeysOne { file, bib } => handle_fix_keys_one(file, bib),
         LatexAction::Preflight(args) => crate::commands::preflight::run(args).await,
     }
-}
-
-fn handle_check(file: String, bib: Option<String>, json: bool) -> anyhow::Result<()> {
-    crate::commands::check_citations::run(&file, bib, json)
-}
-
-fn handle_fix_keys_one(file: String, bib: Option<String>) -> anyhow::Result<()> {
-    crate::commands::fix_keys_one::run(&file, bib.as_deref())
 }

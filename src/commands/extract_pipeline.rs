@@ -61,7 +61,10 @@ pub(crate) async fn execute_embedded_bib_pipeline(
 
     if opts.prune {
         let mut prune_spinner = crate::Spinner::new("Pruning uncited references...");
-        let cited_keys = LatexParser::extract_keys(tex_path)?;
+        let cited_keys = super::sync::effective_cited_keys(
+            LatexParser::extract_citations(tex_path)?,
+            sources_db,
+        );
         let cited_set: HashSet<&str> = cited_keys.iter().map(|s| s.as_str()).collect();
         let initial_count = parsed_refs.len();
         parsed_refs.retain(|r| r.key.as_deref().is_some_and(|k| cited_set.contains(k)));
@@ -214,7 +217,8 @@ pub(crate) async fn perform_extraction(
         "Scanning '{}' for citation keys...",
         tex_path.display()
     ));
-    let cited_keys = LatexParser::extract_keys(tex_path)?;
+    let cited_keys =
+        super::sync::effective_cited_keys(LatexParser::extract_citations(tex_path)?, sources_db);
     scan_spinner.success(format!("Found {} cited key(s)", cited_keys.len()));
 
     let mut pruned = 0;

@@ -5,70 +5,21 @@ use crate::models::{BibDatabase, BibEntry};
 use crate::shortcut_registry::ShortcutRegistry;
 use std::path::{Path, PathBuf};
 
-pub async fn run(
-    source: &str,
-    keys: &[String],
-    target_file: Option<&str>,
-    no_enrich: bool,
-) -> anyhow::Result<()> {
+pub async fn run(source: &str, target_file: Option<&str>, no_enrich: bool) -> anyhow::Result<()> {
     if source.is_empty() {
-        anyhow::bail!(
-            "Usage: dider bibfile add <source_id_or_url> [-f <file>] [--no-enrich]\n       dider bibfile add key <key>... -f <target.bib> [--no-enrich]"
-        );
-    }
-
-    if source.eq_ignore_ascii_case("key") || source.eq_ignore_ascii_case("k") {
-        if keys.is_empty() {
-            anyhow::bail!(
-                "'dider bibfile add key' requires at least one citation key.\nUsage: dider bibfile add key <key>... -f <target.bib>"
-            );
-        }
-        return add_keys_from_main_bib(keys, target_file, no_enrich).await;
-    }
-
-    if !keys.is_empty() {
-        let mut all_keys = vec![source.to_string()];
-        all_keys.extend_from_slice(keys);
-        return add_keys_from_main_bib(&all_keys, target_file, no_enrich).await;
-    }
-
-    if !is_probable_doi_or_url(source) && is_key_in_main_bib(source) {
-        return add_keys_from_main_bib(&[source.to_string()], target_file, no_enrich).await;
+        anyhow::bail!("Usage: dider bib add <source_id_or_url> [-f <file>] [--no-enrich]");
     }
 
     add_from_source(source, target_file, no_enrich).await
 }
 
-fn is_probable_doi_or_url(source: &str) -> bool {
-    let s = source.trim();
-    let lower = s.to_ascii_lowercase();
-    s.starts_with("10.")
-        || s.starts_with("http://")
-        || s.starts_with("https://")
-        || lower.starts_with("arxiv:")
-        || lower.starts_with("zbl:")
-        || lower.starts_with("zbl ")
-        || lower.starts_with("zbl.")
-        || lower.starts_with("zbmath:")
-        || (s.len() >= 9
-            && s.chars().take(4).all(|c| c.is_ascii_digit())
-            && s.chars().nth(4) == Some('.'))
-}
-
-fn is_key_in_main_bib(key: &str) -> bool {
-    let main_bib_str = Config::get("main_bib").unwrap_or_default();
-    if main_bib_str.is_empty() {
-        return false;
+pub async fn run_pull(keys: &[String], target_file: &str, no_enrich: bool) -> anyhow::Result<()> {
+    if keys.is_empty() {
+        anyhow::bail!(
+            "'dider bib pull' requires at least one citation key.\nUsage: dider bib pull <key>... -f <target.bib>"
+        );
     }
-    let p = Path::new(&main_bib_str);
-    if !p.exists() {
-        return false;
-    }
-    if let Ok(db) = crate::parser::load_bib_file(p) {
-        db.get(key).is_some()
-    } else {
-        false
-    }
+    add_keys_from_main_bib(keys, Some(target_file), no_enrich).await
 }
 
 async fn add_from_source(
@@ -110,7 +61,7 @@ fn validate_target_and_load_main(
         f.to_string()
     } else {
         anyhow::bail!(
-            "Target bibliography file must be specified with -f/--file when adding by key.\nUsage: dider bibfile add key <key>... -f <target.bib>"
+            "Target bibliography file must be specified with -f/--file.\nUsage: dider bib pull <key>... -f <target.bib>"
         );
     };
 
@@ -373,21 +324,21 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn test_add_empty_source_and_key_without_keys_are_errors() {
+    async fn test_add_empty_source_and_pull_without_keys_are_errors() {
         let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
-        let err = run("", &[], None, true).await.unwrap_err().to_string();
-        assert!(err.contains("Usage: dider bibfile add"), "{err}");
+        let err = run("", None, true).await.unwrap_err().to_string();
+        assert!(err.contains("Usage: dider bib add"), "{err}");
 
-        let err = run("key", &[], Some("target.bib"), true)
+        let err = run_pull(&[], "target.bib", true)
             .await
             .unwrap_err()
             .to_string();
         assert!(
-            err.contains("'dider bibfile add key' requires at least one citation key."),
+            err.contains("'dider bib pull' requires at least one citation key."),
             "{err}"
         );
         assert!(
-            err.contains("Usage: dider bibfile add key <key>... -f <target.bib>"),
+            err.contains("Usage: dider bib pull <key>... -f <target.bib>"),
             "{err}"
         );
     }
@@ -400,13 +351,11 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(
-            err.contains(
-                "Target bibliography file must be specified with -f/--file when adding by key."
-            ),
+            err.contains("Target bibliography file must be specified with -f/--file."),
             "{err}"
         );
         assert!(
-            err.contains("Usage: dider bibfile add key <key>... -f <target.bib>"),
+            err.contains("Usage: dider bib pull <key>... -f <target.bib>"),
             "{err}"
         );
     }

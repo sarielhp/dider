@@ -175,7 +175,7 @@ pub(crate) fn load_main_bib() -> anyhow::Result<(PathBuf, BibDatabase)> {
     if main_bib_path.is_empty() {
         if crate::config::is_nocfg() {
             anyhow::bail!(
-                "--nocfg ignores main_bib; remove --nocfg or extract with 'dider bibfile extract -s <file>'."
+                "--nocfg ignores main_bib; remove --nocfg or extract with 'dider latex extract --source <file>'."
             );
         }
         if Config::exists() || Config::find_local_config_file().is_some() {

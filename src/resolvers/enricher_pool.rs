@@ -249,7 +249,7 @@ impl Enricher {
         );
         if stats.alternatives > 0 {
             eprintln!(
-                "  Entries with unresolved alternatives (*_alt fields): {}; review them by hand ('dider bibfile lint' lists them).",
+                "  Entries with unresolved alternatives (*_alt fields): {}; review them by hand ('dider clean lint' lists them).",
                 stats.alternatives.to_string().yellow()
             );
         }

@@ -18,7 +18,7 @@ pub enum ConfigAction {
 
     #[command(
         about = "Set a configuration setting",
-        long_about = "Sets a configuration key to the specified value.\n\nSupported keys:\n  - main: Default bibliography file path (~ is expanded; an empty value clears it)\n  - shortcuts: Shortcuts bibliography file path\n  - key: Google Gemini API key\n  - ai: Enable AI features (on|off)\n  - web-search: Enable web search (on|off)\n  - search-provider: Search provider (duckduckgo|serper|brave)\n  - rewrite-keys: Rewrite keys on format (on|off)\n  - key-style: Citation key style (specs|bbt|alpha|author_year|emacs|custom)\n  - key-pattern: Custom key template pattern\n  - auto-enrich: Auto-enrich on write (on|off)\n  - mark-enriched: Stamp dider_en (on|off)\n  - enable-cache: Persistent caching (on|off)"
+        long_about = "Sets a configuration key to the specified value.\n\nSupported keys:\n  - main: Default bibliography file path (~ is expanded; an empty value clears it)\n  - shortcuts: Shortcuts bibliography file path\n  - key: Google Gemini API key (free key: https://aistudio.google.com/app/apikey; 15 req/min)\n  - ai: Enable AI features (on|off)\n  - web-search: Enable web search (on|off)\n  - search-provider: Search provider (duckduckgo|serper|brave)\n  - rewrite-keys: Rewrite keys on format (on|off)\n  - key-style: Citation key style (specs|bbt|alpha|author_year|emacs|custom)\n  - key-pattern: Custom key template pattern\n  - auto-enrich: Auto-enrich on write (on|off)\n  - mark-enriched: Stamp dider_en (on|off)\n  - enable-cache: Persistent caching (on|off)\n\nYou can also set GEMINI_API_KEY in your environment instead of storing 'key' in config."
     )]
     Set {
         #[arg(help = "Configuration key to update")]
@@ -33,12 +33,6 @@ pub enum ConfigAction {
         )]
         local: bool,
     },
-
-    #[command(
-        about = "Instructions for getting a Gemini key",
-        long_about = "Prints step-by-step instructions for obtaining a free Google AI Studio API key (15 requests/minute at zero cost) and configuring it in dider."
-    )]
-    GuideGemini,
 
     #[command(
         about = "Local DBLP dataset management",
@@ -107,10 +101,6 @@ async fn dispatch_action(action: ConfigAction) -> anyhow::Result<()> {
         ConfigAction::Init => handle_init(),
         ConfigAction::Show => handle_show(),
         ConfigAction::Set { key, value, local } => handle_set(&key, &value, local),
-        ConfigAction::GuideGemini => {
-            handle_guide_gemini();
-            Ok(())
-        }
         ConfigAction::Dblp { action } => handle_dblp(action).await,
         ConfigAction::Cache { action } => handle_cache(action),
     }
@@ -196,10 +186,6 @@ fn set_local_config(key: &str, value: &str) -> anyhow::Result<()> {
         saved.display()
     );
     Ok(())
-}
-
-fn handle_guide_gemini() {
-    show_gemini_guide()
 }
 
 /// Resolves a path given to `config set` for the global file: `~/` is
@@ -372,9 +358,9 @@ fn print_resolved_key_status(resolved_key: Option<String>, config: &Config) {
         );
     } else {
         println!(
-            "  {}. Run {} for free setup.",
+            "  {}. Free key: https://aistudio.google.com/app/apikey — then run {}",
             "No key detected".red(),
-            "dider config guide-gemini".cyan()
+            "dider config set key <KEY>".cyan()
         );
     }
 }
@@ -403,41 +389,6 @@ fn set_boolean_config(key: &str, value: &str) -> anyhow::Result<()> {
     };
     println!("Successfully {} {}.", status, key);
     Ok(())
-}
-
-fn show_gemini_guide() {
-    println!(
-        r"{}
-
-dider uses Google Gemini Flash (e.g. gemini-3.8-flash) for:
-  - Resolving unpublished/working titles to archival published papers
-  - Semantic disambiguation of minor title discrepancies and typos
-  - Synthesizing @string journal and conference abbreviations
-
-{}
-  1. Open: {}
-  2. Sign in with any Google account.
-  3. Click {}.
-  4. Copy your key (starts with AIza... or AQ.A...).
-  {} Google AI Studio provides 15 requests/minute for FREE at zero cost.
-
-{}
-  Run either of the following commands:
-    {}
-  Or set it as an environment variable in your ~/.bashrc or ~/.zshrc:
-    {}
-",
-        "=== How to Get a Free Google Gemini API Key ==="
-            .cyan()
-            .bold(),
-        "Step 1: Get your free key".bold(),
-        "https://aistudio.google.com/app/apikey".underline(),
-        "\"Create API Key\"".green().bold(),
-        "Note:".yellow(),
-        "Step 2: Save your key in dider".bold(),
-        "dider config set key <YOUR_COPIED_KEY>".cyan(),
-        "export GEMINI_API_KEY=\"<YOUR_COPIED_KEY>\"".cyan()
-    );
 }
 
 #[cfg(test)]

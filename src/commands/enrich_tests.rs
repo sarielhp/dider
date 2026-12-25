@@ -69,60 +69,42 @@ async fn test_build_companion_entry_fallback_on_unresolvable_url() {
 }
 
 #[test]
-fn test_enrich_metadata_and_versions_cli_in_place_conflicts() {
+fn test_enrich_and_versions_cli_in_place_conflicts() {
     let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     use clap::Parser;
 
     #[derive(Parser, Debug)]
-    struct Wrapper {
-        #[command(subcommand)]
-        action: EnrichAction,
+    struct EnrichWrapper {
+        #[command(flatten)]
+        args: EnrichArgs,
+    }
+    #[derive(Parser, Debug)]
+    struct VersionsWrapper {
+        #[command(flatten)]
+        args: VersionsArgs,
     }
 
-    // Metadata conflicts
-    let res_io = Wrapper::try_parse_from(["test", "metadata", "a.bib", "-i", "-o", "b.bib"]);
-    assert!(res_io.is_err(), "metadata '-i' and '-o' should conflict");
+    let res_io = EnrichWrapper::try_parse_from(["test", "a.bib", "-i", "-o", "b.bib"]);
+    assert!(res_io.is_err(), "enrich '-i' and '-o' should conflict");
+    assert!(EnrichWrapper::try_parse_from(["test", "a.bib", "-i", "--no-backup"]).is_ok());
+    assert!(EnrichWrapper::try_parse_from(["test", "a.bib", "--providers", "dblp"]).is_ok());
+    assert!(EnrichWrapper::try_parse_from(["test", "a.bib", "-s", "dblp"]).is_err());
 
-    let res_ic = Wrapper::try_parse_from(["test", "metadata", "a.bib", "-i", "-c"]);
-    assert!(res_ic.is_err(), "metadata '-i' and '-c' should conflict");
-
-    // Versions conflicts
-    let res_vio = Wrapper::try_parse_from(["test", "versions", "a.bib", "-i", "-o", "b.bib"]);
+    let res_vio = VersionsWrapper::try_parse_from(["test", "a.bib", "-i", "-o", "b.bib"]);
     assert!(res_vio.is_err(), "versions '-i' and '-o' should conflict");
-
-    let res_vic = Wrapper::try_parse_from(["test", "versions", "a.bib", "-i", "-c"]);
-    assert!(res_vic.is_err(), "versions '-i' and '-c' should conflict");
-
-    // Dry run never writes anywhere, so -c and -o conflict too.
     assert!(
-        Wrapper::try_parse_from(["test", "metadata", "a.bib", "-c", "-o", "x.bib"]).is_err(),
-        "metadata '-c' and '-o' should conflict"
+        VersionsWrapper::try_parse_from(["test", "a.bib", "-o", "b.bib", "--no-backup"]).is_ok()
     );
-    assert!(
-        Wrapper::try_parse_from(["test", "versions", "a.bib", "-c", "-o", "x.bib"]).is_err(),
-        "versions '-c' and '-o' should conflict"
-    );
-    assert!(Wrapper::try_parse_from(["test", "metadata", "a.bib", "-c"]).is_ok());
 }
 
 #[test]
-fn test_output_mode_from_flags_prefers_dry_run() {
+fn test_output_mode_from_flags() {
+    assert_eq!(OutputMode::from_flags(true, None), OutputMode::InPlace);
     assert_eq!(
-        OutputMode::from_flags(true, false, Some("o.bib".into())),
-        OutputMode::DryRun
-    );
-    assert_eq!(
-        OutputMode::from_flags(false, true, None),
-        OutputMode::InPlace
-    );
-    assert_eq!(
-        OutputMode::from_flags(false, false, Some("o.bib".into())),
+        OutputMode::from_flags(false, Some("o.bib".into())),
         OutputMode::File("o.bib".into())
     );
-    assert_eq!(
-        OutputMode::from_flags(false, false, None),
-        OutputMode::Stdout
-    );
+    assert_eq!(OutputMode::from_flags(false, None), OutputMode::Stdout);
 }
 
 #[test]
@@ -151,7 +133,7 @@ async fn test_metadata_dry_run_creates_no_files() {
 
     run_metadata_pipeline(MetadataPipelineArgs {
         file: bib_path.to_str().unwrap(),
-        destination: OutputMode::DryRun,
+        destination: OutputMode::Stdout,
         no_backup: false,
         threads: 1,
         sources: Some("dblp".to_string()),
@@ -408,14 +390,15 @@ fn test_arxiv_base_id_strips_version_and_prefix() {
 }
 
 #[test]
-fn test_versions_no_backup_requires_in_place() {
+fn test_versions_no_backup_accepts_in_place_and_output() {
     let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
     use clap::Parser;
     #[derive(Parser, Debug)]
     struct Wrapper {
-        #[command(subcommand)]
-        action: EnrichAction,
+        #[command(flatten)]
+        args: VersionsArgs,
     }
-    assert!(Wrapper::try_parse_from(["t", "versions", "a.bib", "--no-backup"]).is_err());
-    assert!(Wrapper::try_parse_from(["t", "versions", "a.bib", "-i", "--no-backup"]).is_ok());
+    assert!(Wrapper::try_parse_from(["t", "a.bib", "--no-backup"]).is_ok());
+    assert!(Wrapper::try_parse_from(["t", "a.bib", "-i", "--no-backup"]).is_ok());
+    assert!(Wrapper::try_parse_from(["t", "a.bib", "-o", "b.bib", "--no-backup"]).is_ok());
 }

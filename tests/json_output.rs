@@ -53,7 +53,7 @@ fn workdir() -> tempfile::TempDir {
 #[test]
 fn lint_json_reports_findings_and_keeps_exit_status() {
     let dir = workdir();
-    let out = dider(dir.path(), &["bibfile", "lint", "refs.bib", "--json"]);
+    let out = dider(dir.path(), &["clean", "lint", "refs.bib", "--json"]);
     assert_eq!(out.status.code(), Some(0));
     let v = stdout_json(&out);
     assert_eq!(v["file"], "refs.bib");
@@ -67,7 +67,7 @@ fn lint_json_reports_findings_and_keeps_exit_status() {
         "@misc{x, title={T}, title={U}}\n",
     )
     .unwrap();
-    let out = dider(dir.path(), &["bibfile", "lint", "bad.bib", "--json"]);
+    let out = dider(dir.path(), &["clean", "lint", "bad.bib", "--json"]);
     assert_eq!(out.status.code(), Some(1), "errors keep exit status 1");
     let v = stdout_json(&out);
     assert_eq!(v["ok"], false);
@@ -77,10 +77,7 @@ fn lint_json_reports_findings_and_keeps_exit_status() {
 #[test]
 fn stats_json_counts_entries_and_types() {
     let dir = workdir();
-    let out = dider(
-        dir.path(),
-        &["bibfile", "stats", "-f", "refs.bib", "--json"],
-    );
+    let out = dider(dir.path(), &["bib", "stats", "-f", "refs.bib", "--json"]);
     assert_eq!(out.status.code(), Some(0));
     let v = stdout_json(&out);
     assert_eq!(v["total"], 3);
@@ -121,7 +118,18 @@ fn audit_json_writes_the_same_bib_as_text_mode() {
     let dir = workdir();
     std::fs::write(dir.path().join("text.bib"), BIB).unwrap();
 
-    let out = dider(dir.path(), &["audit", "refs.bib", "-s", "none", "--json"]);
+    let out = dider(
+        dir.path(),
+        &[
+            "clean",
+            "audit",
+            "refs.bib",
+            "-i",
+            "--providers",
+            "none",
+            "--json",
+        ],
+    );
     assert_eq!(
         out.status.code(),
         Some(0),
@@ -130,7 +138,10 @@ fn audit_json_writes_the_same_bib_as_text_mode() {
     );
     let v = stdout_json(&out);
 
-    let text = dider(dir.path(), &["audit", "text.bib", "-s", "none"]);
+    let text = dider(
+        dir.path(),
+        &["clean", "audit", "text.bib", "-i", "--providers", "none"],
+    );
     assert_eq!(text.status.code(), Some(0));
     let json_bib = std::fs::read(dir.path().join("refs.bib")).unwrap();
     let text_bib = std::fs::read(dir.path().join("text.bib")).unwrap();
@@ -165,7 +176,14 @@ fn audit_dry_run_json_prints_no_bibtex_and_writes_nothing() {
     let dir = workdir();
     let out = dider(
         dir.path(),
-        &["audit", "refs.bib", "--dry-run", "-s", "none", "--json"],
+        &[
+            "clean",
+            "audit",
+            "refs.bib",
+            "--providers",
+            "none",
+            "--json",
+        ],
     );
     assert_eq!(out.status.code(), Some(0));
     let v = stdout_json(&out);
@@ -184,7 +202,16 @@ fn audit_output_json_names_the_output_file() {
     let dir = workdir();
     let out = dider(
         dir.path(),
-        &["audit", "refs.bib", "-o", "out.bib", "-s", "none", "--json"],
+        &[
+            "clean",
+            "audit",
+            "refs.bib",
+            "-o",
+            "out.bib",
+            "--providers",
+            "none",
+            "--json",
+        ],
     );
     assert_eq!(out.status.code(), Some(0));
     let v = stdout_json(&out);

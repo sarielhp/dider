@@ -573,9 +573,10 @@ class EvalRunner
     dest_bib = File.join(config.report_dir, 'bibs', "#{stem}_#{layer_key}.bib")
     dest_log = File.join(@current_tmp_dir, "#{layer_key}.jsonl")
 
-    cmd = [config.dider_bin, 'bibfile', 'refs', pdf, '--output', dest_bib, '--log', dest_log]
-    cmd << '--cache' if config.cache
+    cmd = [config.dider_bin]
+    cmd += ['--cache', 'on'] if config.cache
     cmd += spec[:flags]
+    cmd += ['pdf', 'refs', pdf, '--output', dest_bib, '--log', dest_log]
 
     start_time = Time.now
     stdout, stderr, status = execute_command(cmd)
@@ -729,7 +730,7 @@ def parse_options
   parser = OptionParser.new do |opts|
     opts.banner = "Usage: #{File.basename($PROGRAM_NAME)} [options] [PDF_or_DIR...]"
     opts.separator ''
-    opts.separator 'Systematically evaluates dider bibfile refs across papers with layered effort:'
+    opts.separator 'Systematically evaluates dider pdf refs across papers with layered effort:'
     opts.separator '  1. offline   : Heuristic regex parsing'
     opts.separator '  2. online    : Academic registry queries (CrossRef, DBLP, arXiv)'
     opts.separator '  3. online_ai : Full registry queries + Gemini AI extraction'

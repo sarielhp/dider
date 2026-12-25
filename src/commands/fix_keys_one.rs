@@ -159,13 +159,23 @@ fn resolve_fixes_source(
     }
 
     anyhow::bail!(
-        "No former-key comments found in bibliography. Run 'dider bibfile format keys -i <file.bib>' first, or 'dider latex fix-keys <file.tex>' to re-key the bibliography and the paper together."
+        "No former-key comments found in bibliography. Run 'dider clean format --rekey -i <file.bib>' first, or 'dider latex rekey <file.tex>' to re-key the bibliography and the paper together."
     );
 }
 
+#[cfg(test)]
 pub fn run(file_path: &str, bib_arg: Option<&str>) -> anyhow::Result<()> {
+    run_with_options(file_path, bib_arg, false, false)
+}
+
+pub fn run_with_options(
+    file_path: &str,
+    bib_arg: Option<&str>,
+    dry_run: bool,
+    no_backup: bool,
+) -> anyhow::Result<()> {
     if file_path.is_empty() {
-        anyhow::bail!("Usage: dider latex fix-keys-one <file.tex> [--bib <file.bib>]");
+        anyhow::bail!("Usage: dider latex rekey --tex-only <file.tex> [-b <file.bib>]");
     }
 
     let raw_tex_path = Path::new(file_path);
@@ -193,10 +203,13 @@ pub fn run(file_path: &str, bib_arg: Option<&str>) -> anyhow::Result<()> {
         .iter()
         .filter(|doc| seen_docs.insert((*doc).clone()))
         .collect();
-    let _locks = docs
-        .iter()
-        .map(|doc| crate::fs_utils::lock_file_exclusive(doc))
-        .collect::<anyhow::Result<Vec<_>>>()?;
+    let _locks = if dry_run {
+        Vec::new()
+    } else {
+        docs.iter()
+            .map(|doc| crate::fs_utils::lock_file_exclusive(doc))
+            .collect::<anyhow::Result<Vec<_>>>()?
+    };
     let mut pending: Vec<(PathBuf, String, String)> = Vec::new();
     for doc in &docs {
         let original = std::fs::read_to_string(doc)?;
@@ -208,10 +221,21 @@ pub fn run(file_path: &str, bib_arg: Option<&str>) -> anyhow::Result<()> {
         }
     }
 
+    if dry_run {
+        println!("Dry run: no files modified.");
+        for (old, new) in &fixes {
+            println!("  {old} -> {new}");
+        }
+        for (doc, _, _) in &pending {
+            println!("Would update {}", doc.display());
+        }
+        return Ok(());
+    }
+
     let mut written: Vec<&(PathBuf, String, String)> = Vec::new();
     for item in &pending {
         let (doc, _original, updated) = item;
-        if let Err(e) = apply_to_document(doc, updated) {
+        if let Err(e) = apply_to_document_opt(doc, updated, no_backup) {
             let failed: Vec<String> = written
                 .iter()
                 .filter_map(|(path, orig, _)| {
@@ -222,12 +246,12 @@ pub fn run(file_path: &str, bib_arg: Option<&str>) -> anyhow::Result<()> {
                 .collect();
             return Err(if failed.is_empty() {
                 e.context(format!(
-                    "fix-keys-one failed; the {} already-updated file(s) were restored, nothing was changed",
+                    "rekey --tex-only failed; the {} already-updated file(s) were restored, nothing was changed",
                     written.len()
                 ))
             } else {
                 e.context(format!(
-                    "fix-keys-one failed and could not restore: {}",
+                    "rekey --tex-only failed and could not restore: {}",
                     failed.join("; ")
                 ))
             });
@@ -238,8 +262,15 @@ pub fn run(file_path: &str, bib_arg: Option<&str>) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(test)]
 fn apply_to_document(tex_path: &Path, updated: &str) -> anyhow::Result<()> {
-    crate::fs_utils::backup_before_rewrite(tex_path, updated.as_bytes())?;
+    apply_to_document_opt(tex_path, updated, false)
+}
+
+fn apply_to_document_opt(tex_path: &Path, updated: &str, no_backup: bool) -> anyhow::Result<()> {
+    if !no_backup {
+        crate::fs_utils::backup_before_rewrite(tex_path, updated.as_bytes())?;
+    }
     crate::fs_utils::replace_atomically(tex_path, updated.as_bytes())?;
     println!("Updated keys in {}.", tex_path.display());
     Ok(())

@@ -68,13 +68,13 @@ fn fake_entry_with_doi(key: &str) -> BibEntry {
 fn audit_args(file: &std::path::Path, output: Option<String>) -> AuditArgs {
     AuditArgs {
         file: file.to_string_lossy().to_string(),
-        dry_run: false,
+        in_place: output.is_none(),
         reset: false,
         output,
         no_backup: false,
-        keep_junk_fields: false,
+        strip_junk_fields: true,
         threads: 1,
-        sources: Some("dblp".to_string()),
+        providers: Some("dblp".to_string()),
         json: false,
     }
 }
@@ -82,13 +82,13 @@ fn audit_args(file: &std::path::Path, output: Option<String>) -> AuditArgs {
 fn json_test_args() -> AuditArgs {
     AuditArgs {
         file: "refs.bib".to_string(),
-        dry_run: false,
+        in_place: true,
         reset: false,
         output: None,
         no_backup: false,
-        keep_junk_fields: false,
+        strip_junk_fields: false,
         threads: 1,
-        sources: None,
+        providers: None,
         json: true,
     }
 }
@@ -162,13 +162,13 @@ async fn test_enrich_verified_entries_leaves_stamped_entry_byte_identical() {
     }];
     let args = AuditArgs {
         file: "x.bib".to_string(),
-        dry_run: true,
+        in_place: false,
         reset: false,
         output: None,
         no_backup: true,
-        keep_junk_fields: false,
+        strip_junk_fields: false,
         threads: 1,
-        sources: Some("dblp".to_string()),
+        providers: Some("dblp".to_string()),
         json: false,
     };
     enrich_verified_entries(&mut items, &args, Arc::new(unreachable_client())).await;

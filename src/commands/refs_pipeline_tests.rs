@@ -316,8 +316,7 @@ async fn design_question_output_equal_main_bib_with_append_is_refused() {
 fn refs_cli_parse(args: &[&str]) -> Result<(), String> {
     use clap::Parser;
     let owned: Vec<String> = args.iter().map(|s| s.to_string()).collect();
-    let proc = crate::cli::preprocess_args(&owned);
-    crate::cli::Cli::try_parse_from(&proc)
+    crate::cli::Cli::try_parse_from(&owned)
         .map(|_| ())
         .map_err(|e| e.to_string())
 }
@@ -325,12 +324,15 @@ fn refs_cli_parse(args: &[&str]) -> Result<(), String> {
 #[test]
 fn refs_cli_rejects_invalid_flag_combinations() {
     let rejected: Vec<Vec<&str>> = vec![
-        vec!["dider", "bibfile", "refs"],
-        vec!["dider", "bibfile", "refs", "paper.pdf", "extra.pdf"],
-        vec!["dider", "bibfile", "refs", "paper.pdf", "--bogus"],
+        vec!["dider", "pdf", "refs"],
+        vec!["dider", "pdf", "refs", "paper.pdf", "extra.pdf"],
+        vec!["dider", "pdf", "refs", "paper.pdf", "--bogus"],
+        vec!["dider", "pdf", "refs", "paper.pdf", "-s", "a.bib"],
+        vec!["dider", "pdf", "refs", "paper.pdf", "--offline"],
+        vec!["dider", "pdf", "refs", "paper.pdf", "--no-ai"],
         vec![
             "dider",
-            "bibfile",
+            "pdf",
             "refs",
             "paper.pdf",
             "-o",
@@ -340,7 +342,7 @@ fn refs_cli_rejects_invalid_flag_combinations() {
         ],
         vec![
             "dider",
-            "bibfile",
+            "pdf",
             "refs",
             "paper.pdf",
             "--log",
@@ -348,17 +350,10 @@ fn refs_cli_rejects_invalid_flag_combinations() {
             "--log",
             "b.jsonl",
         ],
-        vec![
-            "dider",
-            "bibfile",
-            "refs",
-            "paper.pdf",
-            "--append",
-            "--append",
-        ],
-        vec!["dider", "bibfile", "refs", "paper.pdf", "--main", "--main"],
-        vec!["dider", "bibfile", "refs", "paper.pdf", "-o"],
-        vec!["dider", "bibfile", "refs", "paper.pdf", "--source"],
+        vec!["dider", "pdf", "refs", "paper.pdf", "--append", "--append"],
+        vec!["dider", "pdf", "refs", "paper.pdf", "--main", "--main"],
+        vec!["dider", "pdf", "refs", "paper.pdf", "-o"],
+        vec!["dider", "pdf", "refs", "paper.pdf", "--source"],
     ];
     for args in &rejected {
         assert!(
@@ -371,31 +366,31 @@ fn refs_cli_rejects_invalid_flag_combinations() {
 #[test]
 fn refs_cli_accepts_documented_flag_combinations() {
     let accepted: Vec<Vec<&str>> = vec![
-        vec!["dider", "bibfile", "refs", "paper.pdf"],
-        vec!["dider", "bibfile", "refs", "paper.pdf", "-o", "-"],
+        vec!["dider", "pdf", "refs", "paper.pdf"],
+        vec!["dider", "pdf", "refs", "paper.pdf", "-o", "-"],
         vec![
             "dider",
-            "bibfile",
+            "--offline",
+            "--no-ai",
+            "pdf",
             "refs",
             "paper.pdf",
             "--main",
-            "--offline",
             "--no-enrich",
-            "--no-ai",
         ],
         vec![
             "dider",
-            "bibfile",
+            "pdf",
             "refs",
             "paper.pdf",
             "--audit",
             "-o",
             "out.bib",
         ],
-        vec!["dider", "bibfile", "refs", "paper.pdf", "--audit", "--main"],
+        vec!["dider", "pdf", "refs", "paper.pdf", "--audit", "--main"],
         vec![
             "dider",
-            "bibfile",
+            "pdf",
             "refs",
             "paper.pdf",
             "--append",
@@ -404,31 +399,31 @@ fn refs_cli_accepts_documented_flag_combinations() {
         ],
         vec![
             "dider",
-            "bibfile",
+            "pdf",
             "refs",
             "paper.pdf",
-            "-s",
+            "--source",
             "a.bib",
-            "-s",
+            "--source",
             "b.bib",
         ],
         vec![
             "dider",
-            "bibfile",
+            "--offline",
+            "--no-ai",
+            "pdf",
             "refs",
             "paper.pdf",
             "--force-ocr",
-            "--no-ai",
-            "--offline",
         ],
         vec![
             "dider",
-            "bibfile",
+            "--offline",
+            "pdf",
             "refs",
             "paper.pdf",
             "--log",
             "run.jsonl",
-            "--offline",
         ],
     ];
     for args in &accepted {

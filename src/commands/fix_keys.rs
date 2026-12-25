@@ -88,7 +88,7 @@ pub(crate) fn run_with(
 ) -> anyhow::Result<()> {
     anyhow::ensure!(
         !file_path.is_empty(),
-        "Usage: dider latex fix-keys <file.tex> [-b <file.bib>]"
+        "Usage: dider latex rekey <file.tex> [-b <file.bib>]"
     );
     let raw = Path::new(file_path);
     anyhow::ensure!(raw.exists(), "file not found: {}", file_path);
@@ -428,7 +428,7 @@ fn report_written(writes: &[PendingWrite], plans: &[BibPlan]) {
         let moved = moved_keys(&renames);
         if moved.is_empty() {
             println!(
-                "Other documents citing {0} can be updated with 'dider latex fix-keys-one <file.tex> -b {0}'.",
+                "Other documents citing {0} can be updated with 'dider latex rekey --tex-only <file.tex> -b {0}'.",
                 format_display_path(&plan.path)
             );
         } else {

@@ -1,8 +1,10 @@
+#[cfg(test)]
 use crate::config::Config;
 use crate::formatter;
 use crate::key_generator::KeyGenerator;
 use crate::models::BibDatabase;
 
+#[cfg(test)]
 use anyhow::Context;
 use std::path::Path;
 
@@ -15,6 +17,7 @@ pub(crate) struct Rekeyed {
     /// The formatted text, with `% former-key:` comments for renamed entries.
     pub formatted: String,
     /// `old -> new` lines, one per renamed key.
+    #[cfg(test)]
     pub fix_log: Vec<String>,
 }
 
@@ -25,19 +28,21 @@ pub(crate) fn rekey_bib_text(content: &str, path: &Path, style: &str) -> anyhow:
     let bib = crate::parser::parse_bib_with_hint(content, Some(&hint))
         .map_err(|e| anyhow::anyhow!("Failed to parse bib file: {:#}", e))?;
     let original_keys = bib.entries.iter().map(|e| e.key.clone()).collect();
-    let (db, fix_log) = KeyGenerator::rewrite_database(bib, style);
+    let (db, _fix_log) = KeyGenerator::rewrite_database(bib, style);
     let formatted = formatter::format_bibliography(&db);
     Ok(Rekeyed {
         original_keys,
         db,
         formatted,
-        fix_log,
+        #[cfg(test)]
+        fix_log: _fix_log,
     })
 }
 
+#[cfg(test)]
 pub fn run(file_path: &str, in_place: bool, key_style: Option<String>) -> anyhow::Result<()> {
     if file_path.is_empty() {
-        anyhow::bail!("Usage: dider bibfile format keys <file.bib> [-i] [-s <style>]");
+        anyhow::bail!("Usage: dider clean format --rekey <file.bib> [-i] [--key-style <style>]");
     }
 
     let path = Path::new(file_path);
@@ -86,7 +91,7 @@ mod tests {
     fn test_format_keys_empty_and_missing_file_are_errors() {
         let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
         let err = run("", false, None).unwrap_err().to_string();
-        assert!(err.contains("Usage: dider bibfile format keys"), "{err}");
+        assert!(err.contains("Usage: dider clean format --rekey"), "{err}");
         let err = run("/nonexistent/nope.bib", false, None)
             .unwrap_err()
             .to_string();

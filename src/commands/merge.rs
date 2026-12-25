@@ -15,7 +15,7 @@ pub async fn run(
 ) -> anyhow::Result<()> {
     if source.is_empty() {
         anyhow::bail!(
-            "Usage: dider bibfile merge <source.bib> [target.bib] [-f <target.bib>] [--no-enrich] [--verified-only]"
+            "Usage: dider bib merge <source.bib> [-f <target.bib>] [--no-enrich] [--verified-only]"
         );
     }
 
@@ -122,7 +122,7 @@ mod tests {
             .await
             .unwrap_err()
             .to_string();
-        assert!(err.contains("Usage: dider bibfile merge"), "{err}");
+        assert!(err.contains("Usage: dider bib merge"), "{err}");
     }
 
     /// Restores the process working directory on drop (under `TEST_ENV_MUTEX`).

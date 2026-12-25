@@ -105,7 +105,7 @@ PROFILE_MODULE_PATTERNS = {
     src/commands/format.rs src/commands/format_keys.rs
   ],
   'cli' => %w[
-    src/main.rs src/commands/
+    src/main.rs src/cli.rs src/commands/
   ],
   'systems' => %w[
     src/fs_utils.rs src/downloader.rs src/enricher.rs src/fetcher.rs

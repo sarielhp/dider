@@ -36,7 +36,7 @@ A comprehensive, task-oriented guide with real-world examples for managing BibTe
    - [Auditing LaTeX Citations (`check`)](#auditing-latex-citations-check)
    - [Extracting Minimal Manuscript Bibliographies (`extract`)](#extracting-minimal-manuscript-bibliographies-extract)
    - [Pruning Bibliographies to Cited Entries](#pruning-bibliographies-to-cited-entries)
-   - [Re-keying a Paper and Its `\cite{}` Tags (`fix-keys`, `fix-keys-one`)](#re-keying-a-paper-and-its-cite-tags-fix-keys-fix-keys-one)
+   - [Re-keying a Paper and Its `\cite{}` Tags (`rekey`)](#re-keying-a-paper-and-its-cite-tags-rekey)
    - [Pre-Submission Check (`preflight`)](#pre-submission-check-preflight)
 7. [PDF Metadata Extraction & Citation Auditing](#7-pdf-metadata-extraction--citation-auditing)
    - [Extracting BibTeX Directly from PDF Papers (`pdf`)](#extracting-bibtex-directly-from-pdf-papers-pdf)
@@ -63,15 +63,15 @@ A comprehensive, task-oriented guide with real-world examples for managing BibTe
 
 ```
 dider
-├── audit    # Registry integrity audit & AI hallucination triage
-├── bibfile  # Entry management, search, merge, formatting, linting, PDF ingest, RIS/CSL-JSON import/export
-├── config   # Configuration, preferences, and API keys
-├── enrich   # 3-tier progressive metadata enrichment & PDF downloading
-├── latex    # LaTeX manuscript sync, citation checking, key updating, pre-submission check
+├── bib      # Entry management: add, pull, import, export, find, stats, merge
+├── clean    # Hygiene & triage: lint, fix, format, enrich, versions, audit, verify
+├── pdf      # PDF workflows: cite, refs, fetch
+├── latex    # LaTeX sync: check, extract, rekey, preflight
+├── config   # Configuration, local DBLP mirror, and query cache
 └── undo     # Swap a file with its <file>.bak backup
 ```
 
-*(All commands live under the six top-level commands `audit`, `bibfile`, `config`, `enrich`, `latex`, and `undo`; there are no top-level shortcuts or aliases.)*
+*(All commands live under the six top-level commands `bib`, `clean`, `pdf`, `latex`, `config`, and `undo`; there are no top-level shortcuts or aliases.)*
 
 ---
 
@@ -105,15 +105,12 @@ dider config set main ~/papers/bib/master.bib
 dider config set shortcuts ~/papers/bib/shortcuts.bib
 ```
 
-Once configured, commands like `dider bibfile add`, `dider bibfile find`, and `dider latex check` operate on your master bibliography by default without requiring an explicit `-f` flag.
+Once configured, commands like `dider bib add`, `dider bib find`, and `dider latex check` operate on your master bibliography by default without requiring an explicit `-f` flag.
 
 ### AI & Web Search Configuration
 `dider` features a 3-tier progressive enrichment engine. Tier 3 uses Google Gemini Flash to disambiguate difficult paper titles and informal preprints, while verifying every match against `doi.org`.
 
 ```bash
-# View instructions on acquiring a free Gemini API key:
-dider config guide-gemini
-
 # Set your Gemini API key:
 dider config set key AIzaSyD...
 
@@ -146,19 +143,19 @@ Instead of manually hunting down BibTeX snippets from publisher websites, import
 
 ```bash
 # Import a published paper by DOI into your configured main bibliography:
-dider bibfile add 10.1145/3372278.3390678
+dider bib add 10.1145/3372278.3390678
 
 # Import an arXiv preprint (e.g., LoRA paper):
-dider bibfile add 2106.09685
+dider bib add 2106.09685
 
 # Import using a full arXiv abstract URL:
-dider bibfile add https://arxiv.org/abs/1706.03762
+dider bib add https://arxiv.org/abs/1706.03762
 
 # Import into an explicit file instead of master.bib:
-dider bibfile add 10.1038/s41586-020-2649-2 -f project_references.bib
+dider bib add 10.1038/s41586-020-2649-2 -f project_references.bib
 
 # Print the formatted entry to stdout without writing to disk:
-dider bibfile add 10.1145/3372278.3390678
+dider bib add 10.1145/3372278.3390678
 ```
 
 ### Searching Entries Across Bibliographies
@@ -166,13 +163,13 @@ Quickly locate citation keys, authors, or titles in your master collection or a 
 
 ```bash
 # Search your configured master bibliography for keywords:
-dider bibfile find attention vaswani
+dider bib find attention vaswani
 
 # Search for a specific year or key fragment:
-dider bibfile find knuth 1984
+dider bib find knuth 1984
 
 # Search in a specific project bibliography:
-dider bibfile find transformer -f project.bib
+dider bib find transformer -f project.bib
 ```
 
 Every query term must match somewhere in the key, author, title, or year (quote a phrase to keep it one term). Matching ignores case, LaTeX markup, and accents, so `godel` finds both `G{\"o}del` and `Gödel`. Results show highlighted keys, authors, titles, and years.
@@ -182,13 +179,13 @@ Before submitting a manuscript or archiving a library, analyze its metadata cove
 
 ```bash
 # Audit field coverage on your primary bibliography:
-dider bibfile stats
+dider bib stats
 
 # Audit an explicit file:
-dider bibfile stats -f my_paper.bib
+dider bib stats -f my_paper.bib
 
 # The same figures as one JSON document (see "Machine-Readable JSON Output"):
-dider bibfile stats -f my_paper.bib --json
+dider bib stats -f my_paper.bib --json
 ```
 
 Output includes:
@@ -198,14 +195,14 @@ Output includes:
 - Distribution breakdown by entry type, case-insensitive (`@article`, `@inproceedings`, `@book`, `@techreport`, etc.).
 
 ### Importing Keys from Master Bibliography (with Macro Resolution)
-When drafting a paper or note, you often want to pull specific entries from your master library into a standalone, minimal `.bib` file. Using `dider bibfile add key` imports the requested citations and automatically resolves all referenced venue macros and `@preamble` commands from `shortcuts.bib`:
+When drafting a paper or note, you often want to pull specific entries from your master library into a standalone, minimal `.bib` file. Using `dider bib pull` imports the requested citations and automatically resolves all referenced venue macros and `@preamble` commands from `shortcuts.bib`:
 
 ```bash
 # Import citations directly from configured main_bib:
-dider bibfile add key apt-ltat-79 ss-fmctp-77 -f paper.bib
+dider bib pull apt-ltat-79 ss-fmctp-77 -f paper.bib
 
 # Import without auto-enrichment:
-dider bibfile add key knuth1984 -f paper.bib --no-enrich
+dider bib pull knuth1984 -f paper.bib --no-enrich
 ```
 
 **Key Advantages**:
@@ -214,35 +211,35 @@ dider bibfile add key knuth1984 -f paper.bib --no-enrich
 - **Idempotent**: Safe to run repeatedly; duplicate entries are cleanly reported and skipped.
 
 ### Importing & Exporting RIS and CSL-JSON
-Publishers (ACM, Springer, ScienceDirect, IEEE), Zotero, Mendeley, EndNote, and Crossref all export citations as RIS (`.ris`) or CSL-JSON (`.json`). `dider bibfile import` converts every record to a BibTeX entry and appends it exactly the way `dider bibfile add` does:
+Publishers (ACM, Springer, ScienceDirect, IEEE), Zotero, Mendeley, EndNote, and Crossref all export citations as RIS (`.ris`) or CSL-JSON (`.json`). `dider bib import` converts every record to a BibTeX entry and appends it exactly the way `dider bib add` does:
 
 ```bash
 # Import an RIS file into your configured main bibliography:
-dider bibfile import citations.ris
+dider bib import citations.ris
 
 # Import a Zotero or Crossref CSL-JSON file into a project bibliography:
-dider bibfile import library.json -f paper.bib
+dider bib import library.json -f paper.bib
 
 # Skip network auto-enrichment of the imported entries:
-dider bibfile import citations.ris -f paper.bib --no-enrich
+dider bib import citations.ris -f paper.bib --no-enrich
 
 # Preview the converted entries on stdout without any configuration:
-dider --nocfg bibfile import citations.ris --no-enrich
+dider --nocfg bib import citations.ris --no-enrich
 ```
 
 - **Format detection**: The format is recognized from the content (`TY  - ` lines or a JSON array/object), not the file extension.
 - **Clean BibTeX**: Keys follow `SPECS.md`; accents and symbols become LaTeX (`Erdős` -> `Erd{\H{o}}s`), `&`, `%`, `#`, `_` are escaped, `^`, `~` and a lone `\` become `\textasciicircum{}`, `\textasciitilde{}` and `\textbackslash{}`, balanced `$...$` is kept as math while an odd `$` becomes `\$`, RIS `N1` notes become `note`, months become `jan`..`dec`, page ranges use `--`, hyphenated surnames are written `Har{-}Peled`, and corporate authors stay braced (`{World Health Organization}`). Journal and booktitle names matching `shortcuts.bib` are written as their `@string` macros.
-- **Safe appending**: The target's existing text, `@string` definitions, `@preamble`, and comments are left byte-for-byte untouched; new entries are appended. A record whose DOI or title is already present (in the target or earlier in the same file) is reported and skipped; a *different* work whose generated key is taken receives a collision suffix (`hk-sckmk-05a`). This deliberately differs from `bibfile add`, which skips an entry whose key alone is taken: a bulk import must not drop a distinct paper because two generated keys coincide.
+- **Safe appending**: The target's existing text, `@string` definitions, `@preamble`, and comments are left byte-for-byte untouched; new entries are appended. A record whose DOI or title is already present (in the target or earlier in the same file) is reported and skipped; a *different* work whose generated key is taken receives a collision suffix (`hk-sckmk-05a`). This deliberately differs from `bib add`, which skips an entry whose key alone is taken: a bulk import must not drop a distinct paper because two generated keys coincide.
 - **Publisher quirks**: BOM and CRLF line ends, wrapped `AB` lines, missing final `ER`, `T1`/`A1`/`Y1` synonyms, `2019/05/12/` dates, DOIs given as `https://doi.org/...` links, journal in `JO` (ScienceDirect) or `T2` (Zotero), and CSL numbers given as strings or numbers are all accepted. In RIS, a name without a comma is one indivisible name, as Zotero reads it.
 
-`dider bibfile export` goes the other way. The `.bib` file is only read; output goes to stdout or `-o`:
+`dider bib export` goes the other way. The `.bib` file is only read; output goes to stdout or `-o`:
 
 ```bash
 # CSL-JSON for pandoc --citeproc or Zotero:
-dider bibfile export paper.bib --format csl-json -o paper.json
+dider bib export paper.bib --format csl-json -o paper.json
 
 # RIS for EndNote, Mendeley, or Zotero:
-dider bibfile export paper.bib --format ris -o paper.ris
+dider bib export paper.bib --format ris -o paper.ris
 ```
 
 - **Macros expanded**: `journal = DCG` and concatenations such as `LNCS # " 1234"` are written as their values, using the file's own `@string` definitions first, then `shortcuts.bib`, then the month names. Undefined macros are exported by name with a warning. Padding inside a definition is kept, so `@string{pre = {Proc. }}` concatenated as `pre # SODA` reads `Proc. ...`.
@@ -252,23 +249,23 @@ dider bibfile export paper.bib --format ris -o paper.ris
 - **Crossref inheritance**: An entry with `crossref` inherits missing fields (booktitle, year, publisher, editors) from its parent.
 
 ### Cleaning Up, Healing Macros & Normalizing Syntax (`fix`)
-When compiling with `biber` or `bibtex`, undefined venue macros generate warnings (e.g., `warning: undefined macro "IPL"`). `dider bibfile fix` inspects your `.bib` file, discovers referenced but undeclared macros, and imports their definitions from your configured `shortcuts.bib` or `main_bib`:
+When compiling with `biber` or `bibtex`, undefined venue macros generate warnings (e.g., `warning: undefined macro "IPL"`). `dider clean fix` inspects your `.bib` file, discovers referenced but undeclared macros, and imports their definitions from your configured `shortcuts.bib` or `main_bib`:
 
 ```bash
 # Heal undefined macros and normalize syntax in place:
-dider bibfile fix paper.bib -i
+dider clean fix paper.bib -i
 
 # Preview repairs to stdout without modifying file:
-dider bibfile fix paper.bib --dry-run
+dider clean fix paper.bib
 
 # Prune deprecated crawler metadata fields (biburl, bibsource, timestamp):
-dider bibfile fix paper.bib -i --strip-junk-fields
+dider clean fix paper.bib -i --strip-junk-fields
 ```
 
-**What `dider bibfile fix` does**:
+**What `dider clean fix` does**:
 - Moves `%` comments from inside entries to just above the entry (BibTeX has no comments inside entries). Comments directly above an entry stay with it.
 - Drops a field repeated inside one entry; BibTeX uses the first value. A repeat with a different value is kept as a `% dider: dropped repeated field ...` comment and reported.
-- Merges duplicate entries: identical entries, entries with the same DOI, and entries with the same title and type whose authors agree (both entries must name authors; entries without authors must both name the same editors and year). Merging is deliberately paranoid: nothing is merged when a core field disagrees: author or editor surnames in order, title, year, volume, number, pages, or the edition the venue names (a year or ordinal in the journal or booktitle, `@string` macros expanded, so `SODA_1999` and `SODA_2000` differ, and `SODA_1999` vs `Proc. 11th ...` cannot be compared). Such pairs are reported as suspected duplicates and both entries are kept. When a pair involves a DOI, its record is looked up (through dider's cache; only the DOIs of possible duplicates, typically a few dozen) and the pair merges only if the record fits both entries; otherwise the report says which entry the DOI belongs to, e.g. `DOI 10.1145/316188.316223 is "Routing with a clue": fits [bah-rwc-99], not [h-twpa-99-conf]`. Without network access the offline rules decide. Merging loses nothing: keywords are combined, and a value the kept entry overrides is kept as a comment above it (`% dider: merged [old-key] had note = {manuscript}`). Publisher update notices (`dider_update`, e.g. a retraction) of the removed entry are united with the kept entry's when recorded for its DOI, and otherwise kept as such a comment. Each merge lists the fields filled in and the differing fields where the kept entry's value won. Removed keys are kept as `% former-key:` lines, which `dider latex fix-keys-one` uses to rewrite `\cite` commands.
+- Merges duplicate entries: identical entries, entries with the same DOI, and entries with the same title and type whose authors agree (both entries must name authors; entries without authors must both name the same editors and year). Merging is deliberately paranoid: nothing is merged when a core field disagrees: author or editor surnames in order, title, year, volume, number, pages, or the edition the venue names (a year or ordinal in the journal or booktitle, `@string` macros expanded, so `SODA_1999` and `SODA_2000` differ, and `SODA_1999` vs `Proc. 11th ...` cannot be compared). Such pairs are reported as suspected duplicates and both entries are kept. When a pair involves a DOI, its record is looked up (through dider's cache; only the DOIs of possible duplicates, typically a few dozen) and the pair merges only if the record fits both entries; otherwise the report says which entry the DOI belongs to, e.g. `DOI 10.1145/316188.316223 is "Routing with a clue": fits [bah-rwc-99], not [h-twpa-99-conf]`. Without network access the offline rules decide. Merging loses nothing: keywords are combined, and a value the kept entry overrides is kept as a comment above it (`% dider: merged [old-key] had note = {manuscript}`). Publisher update notices (`dider_update`, e.g. a retraction) of the removed entry are united with the kept entry's when recorded for its DOI, and otherwise kept as such a comment. Each merge lists the fields filled in and the differing fields where the kept entry's value won. Removed keys are kept as `% former-key:` lines, which `dider latex rekey --tex-only` uses to rewrite `\cite` commands.
 - Keeps every `@string` definition, used or not, at the top, each after the macros its value uses. Conflicting redefinitions, cycles and undefined macros are reported.
 - Moves `crossref` targets after the entries that cite them (BibTeX requires this) and reports targets missing from the file.
 - Converts Unicode to standard LaTeX so the file works with classic BibTeX and pdfLaTeX: accented letters become braced accents (`ő` → `{\H{o}}`, `é` → `{\'e}`), dashes and quotes become `--`, `---`, ` `` ` and `''`, and Greek letters and math symbols become math (`α` → `$\alpha$`, or `\alpha` inside `$...$`). Existing accents not in braces (`Erd\H{o}s`) get braces (`Erd{\H{o}}s`) so BibTeX sorts them correctly and does not lowercase them in titles. Math not in braces gets braces too (`$\Delta$` → `{$\Delta$}`; `\(M\)` becomes `{$M$}`), because BibTeX lowercases titles without knowing about math and would print `$\delta$`; a value with an odd number of `$` or with `$$` (display math, usually two math parts written together) is left alone and reported. `url`, `doi`, `eprint` and `file` fields are left as they are; characters with no LaTeX form (e.g. CJK) are kept and reported.
@@ -287,38 +284,38 @@ dider bibfile fix paper.bib -i --strip-junk-fields
 - Upgrades legacy parenthesized entry delimiters (`@article(...)` -> `@article{...}`).
 
 ### Manual Citation Verification (`verify`)
-Not all valid scholarship is indexed on Crossref or DBLP. Personal communications, private notes, course materials, internal technical reports, and archival manuscripts cannot be verified by automated APIs. `dider bibfile verify` enables researchers to formally attest to these sources:
+Not all valid scholarship is indexed on Crossref or DBLP. Personal communications, private notes, course materials, internal technical reports, and archival manuscripts cannot be verified by automated APIs. `dider clean verify` enables researchers to formally attest to these sources:
 
 ```bash
 # Mark a citation key as manually verified:
-dider bibfile verify sister-in-law-note -f paper.bib --note "Personal communication"
+dider clean verify sister-in-law-note -f paper.bib --note "Personal communication"
 
 # Verify multiple keys in master bibliography:
-dider bibfile verify lecture-notes-2024 memo-october
+dider clean verify lecture-notes-2024 memo-october
 ```
 
 **Attestation Semantics**:
 - Stamps the entry with `dider_audit = {MANUAL}` and `dider_en = {YYYY-MM-DD}`.
 - Optionally records rationale in `dider_note = {...}`.
 - Rewrites the file in canonical dider layout but keeps all content (`@string`, `@preamble`, comments, former-key lines, and every other field, including `biburl`/`timestamp`), saves the previous version to `<file>.bak` (for `dider undo`), and does not rewrite the file when nothing changed. Unknown keys are reported and make the command fail after the known keys are stamped.
-- **Audit Integration**: `dider audit` honors `dider_audit = {MANUAL}` for unindexed sources, bypassing external API lookups and keeping the citation in Section 1 (Verified).
-- **The Guardrail**: If an entry declared as manual also contains a DOI that is demonstrably fabricated (404), `dider audit` overrides the manual claim and flags it as a hallucination.
+- **Audit Integration**: `dider clean audit` honors `dider_audit = {MANUAL}` for unindexed sources, bypassing external API lookups and keeping the citation in Section 1 (Verified).
+- **The Guardrail**: If an entry declared as manual also contains a DOI that is demonstrably fabricated (404), `dider clean audit` overrides the manual claim and flags it as a hallucination.
 
 ### Merging Bibliographies with Deduplication & Hallucination Protection
-When integrating entries from collaborators or external drafts, merging can introduce duplicate keys, conflicting metadata, or AI-generated hallucinations. `dider bibfile merge` reconciles entries while guarding your master collection:
+When integrating entries from collaborators or external drafts, merging can introduce duplicate keys, conflicting metadata, or AI-generated hallucinations. `dider bib merge` reconciles entries while guarding your master collection:
 
 ```bash
 # Merge incoming entries into your master bibliography:
-dider bibfile merge coauthor_refs.bib
+dider bib merge coauthor_refs.bib
 
 # Merge incoming entries into an explicit target file:
-dider bibfile merge coauthor_refs.bib -f project.bib
+dider bib merge coauthor_refs.bib -f project.bib
 
 # Strict mode: Only merge entries verified by registry consensus or human attestation:
-dider bibfile merge unvetted_notes.bib -f ~/papers/bib/geometry.bib --verified-only
+dider bib merge unvetted_notes.bib -f ~/papers/bib/geometry.bib --verified-only
 
 # Override: Allow merging explicitly unverified entries:
-dider bibfile merge scratch.bib -f project.bib --allow-unverified
+dider bib merge scratch.bib -f project.bib --allow-unverified
 ```
 
 **Merge & Safety Behavior**:
@@ -327,33 +324,30 @@ dider bibfile merge scratch.bib -f project.bib --allow-unverified
 - **Duplicate Preservation**: If citation keys or DOIs match, richer records fill missing fields without downgrading verified target data.
 
 ### Strict Structural & Syntax Validation (Linting)
-Run `dider bibfile lint` to enforce clean syntax and catch structural defects before passing files to LaTeX or Biber:
+Run `dider clean lint` to enforce clean syntax and catch structural defects before passing files to LaTeX or Biber:
 
 ```bash
 # Lint a bibliography file:
-dider bibfile lint paper.bib
-
-# Or via the bibfile hierarchy:
-dider bibfile lint paper.bib
+dider clean lint paper.bib
 
 # Findings as JSON for CI; exit status 1 on errors, as without --json:
-dider bibfile lint paper.bib --json
+dider clean lint paper.bib --json
 ```
 
-What `dider bibfile lint` checks:
+What `dider clean lint` checks:
 - Balanced braces `{}` and quotes `""`.
 - Presence of mandatory fields (`author`, `title`, `year`/`date`).
 - Non-empty citation keys.
 - Duplicate citation keys within the database (BibTeX ignores case, so `Smith20` and `smith20` collide).
 - `%` comments inside entries, repeated fields, and stray `@` between entries, which BibTeX cannot read.
-- Duplicate entries that `dider bibfile fix` would merge, and suspected duplicates it would only report.
+- Duplicate entries that `dider clean fix` would merge, and suspected duplicates it would only report.
 - `@string` definitions that use macros defined further down, depend on each other in a cycle, or are redefined with a different value.
 - `crossref` targets that are missing or placed before the entries citing them, and empty fields.
 - Unbalanced `$` and `$$` in a field.
-- Names and acronyms in titles that `dider bibfile fix` would brace. `lint` uses only the title-word cache and the system word list; it never goes online.
+- Names and acronyms in titles that `dider clean fix` would brace. `lint` uses only the title-word cache and the system word list; it never goes online.
 - Hyphenated surnames not yet written `Har{-}Peled`.
 - `journal` or `booktitle` values with at most one letter (`J`): a placeholder or a cut-off value, not a venue name.
-- Unicode characters, and accents or math not in braces, which `dider bibfile fix` converts to standard LaTeX, and characters with no LaTeX form.
+- Unicode characters, and accents or math not in braces, which `dider clean fix` converts to standard LaTeX, and characters with no LaTeX form.
 - Identification of explicit journal/booktitle strings that should be normalized to `@string` shortcuts.
 
 Every other command reads files with comments inside entries or repeated fields too (BibTeX keeps the first value of a repeated field) and prints a one-line note when it did.
@@ -363,44 +357,44 @@ Every other command reads files with comments inside entries or repeated fields 
 ## 4. Formatting & Citation Key Standardization
 
 ### Reformatting Entries to Canonical Layout
-Messy indentation and arbitrary field ordering make Git diffs difficult to read. `dider bibfile format file` applies canonical layout:
+Messy indentation and arbitrary field ordering make Git diffs difficult to read. `dider clean format` applies canonical layout:
 - 2-space indentation.
 - Column-15 field-value alignment.
 - Canonical field ordering (`author`, `title`, `year`, `booktitle`/`journal`, `volume`, `number`, `pages`, `doi`, `url`, `note`).
 
 ```bash
 # Preview formatted BibTeX to stdout:
-dider bibfile format file paper.bib
+dider clean format paper.bib
 
 # Reformat the file in place:
-dider bibfile format file paper.bib -i
+dider clean format paper.bib -i
 ```
 
 ### Standardizing Citation Keys (`SPECS.md`)
 Collaborative bibliographies often end up with inconsistent key conventions (`vaswani2017`, `Vaswani_2017_Attention`, `DBLP:conf/nips/VaswaniSPUJGKP17`).
 
-`dider bibfile format keys` standardizes every key deterministically:
+`dider clean format --rekey` standardizes every key deterministically:
 
 ```bash
 # Standardize all citation keys in place according to SPECS.md:
-dider bibfile format keys paper.bib -i
+dider clean format --rekey paper.bib -i
 
 # Standardize keys using a specific convention:
-dider bibfile format keys paper.bib -i -s bbt
+dider clean format --rekey paper.bib -i --key-style bbt
 ```
 
 **The Rename Mapping (`% former-key:` comments)**:
-When rewriting keys in place, `dider` records each old key as a `% former-key: <old>` comment directly above the renamed entry. [`dider latex fix-keys-one`](#re-keying-a-paper-and-its-cite-tags-fix-keys-fix-keys-one) reads these comments to update all `\cite{...}` commands across your LaTeX documents automatically. Every run that renames keys lists the renames (`old -> new`, up to ten) and points to `dider latex fix-keys-one`; when the bibliography itself goes to standard output, that list goes to standard error.
+When rewriting keys in place, `dider` records each old key as a `% former-key: <old>` comment directly above the renamed entry. [`dider latex rekey --tex-only`](#re-keying-a-paper-and-its-cite-tags-rekey) reads these comments to update all `\cite{...}` commands across your LaTeX documents automatically. Every run that renames keys lists the renames (`old -> new`, up to ten) and points to `dider latex rekey --tex-only`; when the bibliography itself goes to standard output, that list goes to standard error.
 
 ### Configuring Custom Key Formats
 If your team uses a custom citation key template, you can pass it via `-s`:
 
 ```bash
 # Use author-year style:
-dider bibfile format keys paper.bib -i -s author_year
+dider clean format --rekey paper.bib -i --key-style author_year
 
 # Use Alpha style (e.g., [VSP+17]):
-dider bibfile format keys paper.bib -i -s alpha
+dider clean format --rekey paper.bib -i --key-style alpha
 ```
 
 ---
@@ -411,7 +405,7 @@ dider bibfile format keys paper.bib -i -s alpha
 Many BibTeX entries downloaded from Google Scholar or legacy sources lack DOIs, journal volumes, and page ranges. `dider` enriches them through a robust 3-tier pipeline:
 
 1. **Tier 1: Direct Academic APIs**:
-   Queries DBLP (the local database first, if installed), Crossref, arXiv DataCite, OpenAlex, and the other selected APIs concurrently for each entry. The results are merged in a fixed provider order (Crossref, DBLP, OpenAlex, Semantic Scholar, arXiv, Open Library, zbMATH), so the result never depends on which API answers first. An API that fails or times out only contributes no candidates; it does not hold back or cancel the others. Open Library is asked only when the other APIs found no match, unless the entry is a `@book` or `openlibrary` is listed in `--sources`. Per-host rate limits, the HTTP cache, offline mode, retries, and `--nocfg` apply as before. `--threads` sets how many entries are enriched at the same time.
+   Queries DBLP (the local database first, if installed), Crossref, arXiv DataCite, OpenAlex, and the other selected APIs concurrently for each entry. The results are merged in a fixed provider order (Crossref, DBLP, OpenAlex, Semantic Scholar, arXiv, Open Library, zbMATH), so the result never depends on which API answers first. An API that fails or times out only contributes no candidates; it does not hold back or cancel the others. Open Library is asked only when the other APIs found no match, unless the entry is a `@book` or `openlibrary` is listed in `--providers`. Per-host rate limits, the HTTP cache, offline mode, retries, and `--nocfg` apply as before. `--threads` sets how many entries are enriched at the same time.
 2. **Tier 2: Web Search Discovery**:
    If direct APIs yield no exact match, `dider` runs web searches (via DuckDuckGo, Serper, or Brave) to find candidate publisher landing pages and extracts candidate DOIs.
 3. **Tier 3: AI Reasoning & Ground-Truth Verification**:
@@ -419,23 +413,23 @@ Many BibTeX entries downloaded from Google Scholar or legacy sources lack DOIs, 
 
 ### Enriching Missing Fields (DOIs, URLs, Pages)
 
-`dider enrich <file.bib>` is a canonical shorthand for `dider enrich metadata <file.bib>`. It queries academic APIs (DBLP, Crossref, arXiv, OpenAlex) to automatically discover and fill in missing DOIs, URLs, publication venues, page numbers, and volume/issue numbers:
+`dider clean enrich <file.bib>` is a canonical shorthand for `dider clean enrich <file.bib>`. It queries academic APIs (DBLP, Crossref, arXiv, OpenAlex) to automatically discover and fill in missing DOIs, URLs, publication venues, page numbers, and volume/issue numbers:
 
 ```bash
 # Enrich a bibliography in place using direct shorthand:
-dider enrich paper.bib -i
+dider clean enrich paper.bib -i
 
 # Inspect enriched bibliography on stdout (preview without modifying input file):
-dider enrich paper.bib
+dider clean enrich paper.bib
 
 # Enrich a bibliography in place using all available tiers:
-dider enrich metadata paper.bib -i
+dider clean enrich paper.bib -i
 
 # Save enriched entries to a separate file:
-dider enrich paper.bib -o paper_enriched.bib
+dider clean enrich paper.bib -o paper_enriched.bib
 
 # Allocate more concurrent worker threads for large bibliographies:
-dider enrich paper.bib -i --threads 16
+dider clean enrich paper.bib -i --threads 16
 ```
 
 ### Unresolved Alternatives (`<field>_alt`)
@@ -456,40 +450,40 @@ When enrichment is unsure, it keeps the entry's own value and records the other 
 - **When**: a source disagrees with a value the entry already has, accepted sources disagree with each other, a candidate scored within 0.10 below `--min-score` (and shares an author surname), or the entry's DOI resolves to a record that nearly matches it. In that last case the DOI is kept (not moved to `doi_wrong`) and the record's differing values, such as its title, become alternatives. DOIs that do not resolve (HTTP 404), malformed DOIs, and records far below the threshold are still moved to `doi_wrong`. While a nearly matching DOI is kept, a match that does not carry the same DOI fills no missing fields (it may be another version of the work); its values only become alternatives. A discovered DOI that fails verification (HTTP 404 or a record of another work) is dropped together with its candidate, other candidates' DOIs that do not resolve are never recorded as `doi_alt`, and a candidate whose DOI cannot be checked (doi.org unreachable) is left for a later run. If doi.org cannot be reached to verify a discovered DOI, nothing is recorded, so a later run retries.
 - **Fields**: `doi`, `title`, `year`, `volume`, `pages` (`title` and `year` only when the entry has one). Venue names are not compared, because sources spell the same venue in many ways. Fields holding an `@string` macro reference are never compared or replaced (not even with `--overwrite`).
 - **Convention**: one value per field: `<field>_alt`, then `<field>_alt2` and `<field>_alt3` (at most three, numbered consecutively). One `%% dider-enrich: <name> from <sources>` comment line above the entry names the sources of each alternative.
-- **Not conflicts**: values equal to the entry's own value, after normalizing DOI case, page dashes, a lone first page, and title case and markup. A preprint, conference paper, journal article, or book version of the same work is a different record, not a conflict; use `dider enrich versions` for those. The record of the entry's own DOI is always compared, whatever its type or authors.
+- **Not conflicts**: values equal to the entry's own value, after normalizing DOI case, page dashes, a lone first page, and title case and markup. A preprint, conference paper, journal article, or book version of the same work is a different record, not a conflict; use `dider clean versions` for those. The record of the entry's own DOI is always compared, whatever its type or authors.
 - **Stamping**: an entry that only gained alternatives is still stamped `dider_en`, like any enriched entry.
 - **Idempotent**: rerunning (for example with `--force-enrich`) merges with existing alternatives without duplicating fields or comments, and drops alternatives that now equal the entry's value.
-- **Resolving them**: there is no interactive step. Keep or replace the base value by hand, then delete the `*_alt` field; the stale comment line goes away the next time `dider` rewrites the alternatives. `dider bibfile lint` lists entries with alternatives as `[INFO]` lines (they are not errors). BibTeX ignores unknown fields, so the file compiles meanwhile. `bibfile format` places each `*_alt` field right after its base field; `latex extract`, `bibfile merge` and duplicate merging keep them, uniting the alternatives of merged entries (`bibfile merge` unites them even from an unverified duplicate whose other fields it skips, but not from one marked as a hallucination).
+- **Resolving them**: there is no interactive step. Keep or replace the base value by hand, then delete the `*_alt` field; the stale comment line goes away the next time `dider` rewrites the alternatives. `dider clean lint` lists entries with alternatives as `[INFO]` lines (they are not errors). BibTeX ignores unknown fields, so the file compiles meanwhile. `clean format` places each `*_alt` field right after its base field; `latex extract`, `bib merge` and duplicate merging keep them, uniting the alternatives of merged entries (`bib merge` unites them even from an unverified duplicate whose other fields it skips, but not from one marked as a hallucination).
 
 ### Selective & Offline Enrichment Tiers
 If working offline or in a restricted CI environment, restrict enrichment to specific tiers:
 
 ```bash
 # Pure deterministic mode: Run Tier 1 (direct APIs) only:
-dider enrich metadata paper.bib -i --tiers 1
+dider clean enrich paper.bib -i --tiers 1
 
 # Run Tiers 1 and 2 (APIs + Web Search), bypassing AI:
-dider enrich metadata paper.bib -i --tiers 1,2
+dider clean enrich paper.bib -i --tiers 1,2
 
 # Force re-enrichment on entries previously stamped with dider_en:
-dider enrich metadata paper.bib -i --force-enrich
+dider clean enrich paper.bib -i --force-enrich
 ```
 
 ### Discovering Companion Publication Versions (arXiv, Conference, Journal)
 It is common to cite a conference paper and later wish to cite its extended journal version, or to have an arXiv preprint entry and want to discover its peer-reviewed conference or journal publication.
 
-`dider enrich versions` scans entries in your `.bib` file, queries DBLP and Crossref for other published manifestations, and generates the companion entries:
+`dider clean versions` scans entries in your `.bib` file, queries DBLP and Crossref for other published manifestations, and generates the companion entries:
 
 ```bash
 # Preview discovered companion versions for entries in paper.bib:
-dider enrich versions paper.bib
+dider clean versions paper.bib
 
 # Append companion versions directly into paper.bib:
-dider enrich versions paper.bib -i
+dider clean versions paper.bib -i
 
 # Append companion versions to another file (created if missing; existing
 # entries, @string macros and comments are kept):
-dider enrich versions paper.bib -o companions.bib
+dider clean versions paper.bib -o companions.bib
 ```
 
 Versions already present in the target (same DOI or arXiv id) are not added again.
@@ -501,13 +495,13 @@ Given a `.bib` file, `dider` can download the corresponding full-text PDFs for e
 
 ```bash
 # Download PDFs into a target directory:
-dider enrich download paper.bib ~/papers/pdf/
+dider pdf fetch paper.bib ~/papers/pdf/
 
 # Increase concurrency and adjust network timeout:
-dider enrich download paper.bib ~/papers/pdf/ --threads 8 --timeout 30
+dider pdf fetch paper.bib ~/papers/pdf/ --threads 8 --timeout 30
 
 # Overwrite existing PDF files:
-dider enrich download paper.bib ~/papers/pdf/ --overwrite
+dider pdf fetch paper.bib ~/papers/pdf/ --overwrite
 ```
 
 **Resolver Pipeline**:
@@ -553,18 +547,18 @@ dider latex extract paper.tex
 dider latex extract paper.tex -o minimal.bib
 ```
 
-#### Compiling with `bibfile extract`
-`dider bibfile extract` provides an all-in-one extraction and build workflow:
+#### Compiling with `latex extract`
+`dider bib extract` provides an all-in-one extraction and build workflow:
 
 ```bash
 # Extracts cited entries to paper.bib and builds the PDF with latexmk:
-dider bibfile extract paper.tex
+dider latex extract paper.tex
 
 # Pull from multiple source bibliographies into a target .bib:
-dider bibfile extract paper.tex -s master.bib -s coauthor.bib -o final.bib
+dider latex extract paper.tex --source master.bib --source coauthor.bib -o final.bib
 
 # Extract without triggering latexmk:
-dider bibfile extract paper.tex --no-compile
+dider latex extract paper.tex
 ```
 
 `latexmk` is invoked with your host configuration honored (its `latexmkrc` files
@@ -579,41 +573,41 @@ If you already have a project bibliography that has accumulated unused entries o
 
 ```bash
 # Prune paper.bib to retain ONLY entries cited in paper.tex:
-dider bibfile extract paper.tex --prune
+dider latex extract paper.tex --prune
 ```
 
 *(Safety Guardrail: `dider` refuses to prune your configured `main_bib` to protect your primary library from accidental data loss).*
 
-### Re-keying a Paper and Its `\cite{}` Tags (`fix-keys`, `fix-keys-one`)
-`dider latex fix-keys` standardizes a paper's citation keys in one step: it re-keys the paper's bibliography and rewrites the `\cite` commands to match.
+### Re-keying a Paper and Its `\cite{}` Tags (`rekey`)
+`dider latex rekey` standardizes a paper's citation keys in one step: it re-keys the paper's bibliography and rewrites the `\cite` commands to match.
 
 ```bash
 # Re-key the .bib files of paper.tex and update every \cite in it and its \input files:
-dider latex fix-keys paper.tex
+dider latex rekey paper.tex
 
 # Preview the old -> new key mapping and the files that would change; write nothing:
-dider latex fix-keys paper.tex -c
+dider latex rekey paper.tex -c
 
 # Re-key explicit bibliography files with another key style:
-dider latex fix-keys paper.tex -b refs.bib -b extra.bib -s bbt
+dider latex rekey paper.tex -b refs.bib -b extra.bib --key-style bbt
 ```
 
 - **Which `.bib` files:** the ones named by `\bibliography{...}` or `\addbibresource{...}` in the document or in the files it `\input`s, or those given with `-b` (repeatable). Discovery only looks inside the document's directory, and it never picks the globally configured main bibliography; pass that with `-b` to re-key it on purpose. If no bibliography is found, the command stops and asks for `-b`.
-- **Re-keying:** each file is re-keyed exactly as `dider bibfile format keys -i` does, with the same key style (`-s` overrides the configured one). Old keys are kept as `% former-key:` comments; `@string` definitions (used or not, including redefinitions), `@preamble`s, comments, and bare macro references such as `journal = IPL` are kept.
+- **Re-keying:** each file is re-keyed exactly as `dider clean format --rekey -i` does, with the same key style (`-s` overrides the configured one). Old keys are kept as `% former-key:` comments; `@string` definitions (used or not, including redefinitions), `@preamble`s, comments, and bare macro references such as `journal = IPL` are kept.
 - **Citations:** every citation command (`\cite`, `\citep`, `\parencite`, `\cites`, ...) in the document and its `\input` files is rewritten in one pass, so a key that moved from one entry to another in this run is handled correctly. Older `% former-key:` records still apply to stale citations, unless that key now belongs to another entry.
 - **Several `.bib` files:** if two files would end up with the same key for different entries, or the same key in two files would get two different new keys, the command stops and changes nothing. It also stops when two entries of one file share a key, since no single `\cite` rewrite would be correct (BibTeX cites the first of them).
 - **All or nothing:** every new file is computed and staged first, then swapped in together; if any step fails, no file is changed (backups included). Once all files are in place, each changed file's previous version is saved to `<file>.bak` (if that fails, the files stay rewritten and the error says so), so `dider undo <file>` reverts it; `--no-backup` skips this.
 - **Idempotent:** running it again changes nothing.
 
-A `.bib` file shared by several papers is re-keyed for all of them. The other papers can then pick up the new keys from the `% former-key:` comments with `fix-keys-one`, which rewrites `\cite` commands only and never changes the bibliography. It is also the second step after `dider bibfile format keys -i`:
+A `.bib` file shared by several papers is re-keyed for all of them. The other papers can then pick up the new keys from the `% former-key:` comments with `latex rekey --tex-only`, which rewrites `\cite` commands only and never changes the bibliography. It is also the second step after `dider clean format --rekey -i`:
 
 ```bash
 # Update the \cite commands of another paper that uses the re-keyed file:
-dider latex fix-keys-one other.tex -b ../shared/refs.bib
+dider latex rekey --tex-only other.tex -b ../shared/refs.bib
 
 # Two-step variant: re-key a bibliography, then update one paper:
-dider bibfile format keys refs.bib -i
-dider latex fix-keys-one paper.tex
+dider clean format --rekey refs.bib -i
+dider latex rekey --tex-only paper.tex
 ```
 
 Both commands handle multi-key citation tags (e.g. `\cite{knuth84,lamport94}`) cleanly, updating each key independently.
@@ -623,8 +617,8 @@ Both commands handle multi-key citation tags (e.g. `\cite{knuth84,lamport94}`) c
 
 1. **Citations**: every `\cite` key across `\input`/`\include` files is looked up in the bibliography, as `dider latex check` does. With `-b`, that file is used. Without `-b`, the paper's own bibliography is used: the existing `.bib` files the document declares in `\bibliography{...}` or `\addbibresource{...}` (following `\input`), all of them together. Only when the document declares none does preflight fall back to the bibliography `dider latex extract` reads: the global `main_bib`, else the project `main_bib`. `\nocite{*}` cites every entry of the bibliography, as in BibTeX. With `-b` or the paper's own declared bibliography, entries that nothing cites (and that no cited entry needs as a crossref parent) are listed as unused.
 2. **Extracted bibliography**: the minimal `.bib` of the cited entries, their crossref/xdata parents, every `@preamble`, and only the `@string` macros they reference (transitively, every redefinition kept), as `dider latex extract` builds it, without enrichment.
-3. **Lint**: the `dider bibfile lint` rules applied to that extracted `.bib`.
-4. **Registry audit**: the `dider audit` verification of the extracted entries against DBLP, Crossref, arXiv, OpenAlex, and the other registries. It needs the network; `--no-audit` skips it. Under `--nocfg`, AI verification and the local DBLP are not used. It also checks each verified DOI for publisher update notices, as `dider audit` does (one Crossref works lookup per DOI), and reports notices an earlier `dider audit` recorded in `dider_update` for the entry's current DOI (also when the audit is skipped). When registries cannot be reached, the affected entries are reported as unverified with a note, and the run does not fail.
+3. **Lint**: the `dider clean lint` rules applied to that extracted `.bib`.
+4. **Registry audit**: the `dider clean audit` verification of the extracted entries against DBLP, Crossref, arXiv, OpenAlex, and the other registries. It needs the network; `--no-audit` skips it. Under `--nocfg`, AI verification and the local DBLP are not used. It also checks each verified DOI for publisher update notices, as `dider clean audit` does (one Crossref works lookup per DOI), and reports notices an earlier `dider clean audit` recorded in `dider_update` for the entry's current DOI (also when the audit is skipped). When registries cannot be reached, the affected entries are reported as unverified with a note, and the run does not fail.
 
 ```bash
 # Check against the paper's own bibliography (the .bib files it declares); nothing is written:
@@ -651,19 +645,19 @@ Drop a downloaded PDF paper into `dider` to generate formatted BibTeX entries:
 ```bash
 # Extract BibTeX metadata from a digital PDF paper:
 # By default, discovers and outputs ALL publication versions (arXiv, Conference, Journal):
-dider bibfile pdf paper.pdf
+dider pdf cite paper.pdf
 
 # Append all discovered publication versions directly to a bibliography file:
-dider bibfile pdf paper.pdf -o references.bib
+dider pdf cite paper.pdf -o references.bib
 
 # Emit only the single best publication version:
-dider bibfile pdf paper.pdf --single
+dider pdf cite paper.pdf --single
 
 # Interactively choose which publication version to keep:
-dider bibfile pdf paper.pdf --versions
+dider pdf cite paper.pdf --versions
 
 # Run OCR for scanned PDFs without embedded text:
-dider bibfile pdf scan.pdf --no-ai
+dider --no-ai pdf cite scan.pdf
 ```
 
 **Multi-Version Publication Discovery (Default)**:
@@ -675,54 +669,54 @@ A single paper often exists in multiple manifestations:
 
 When multiple versions exist, `dider` generates entries for each manifestation, suffixes their keys for clean disambiguation, and attaches the local PDF path `file = {paper.pdf}` to each entry.
 
-Entries printed to the terminal are automatically styled with syntax highlighting (using `bat`/`batcat` if installed, or native high-contrast ANSI colors). When redirected to a file or pipe (`dider bibfile pdf paper.pdf > out.bib`), clean uncolored BibTeX is emitted.
+Entries printed to the terminal are automatically styled with syntax highlighting (using `bat`/`batcat` if installed, or native high-contrast ANSI colors). When redirected to a file or pipe (`dider pdf cite paper.pdf > out.bib`), clean uncolored BibTeX is emitted.
 
 ### Extracting Cited References from a Paper PDF (`refs`)
 Extract the entire bibliography of a published PDF paper:
 
 ```bash
 # Extract references from paper.pdf into paper_refs.bib:
-dider bibfile refs paper.pdf
+dider pdf refs paper.pdf
 
 # Match citations against local source bibliography first (reusing existing keys & metadata):
-dider bibfile refs paper.pdf -s ~/texmf/bib/master.bib
+dider pdf refs paper.pdf --source ~/texmf/bib/master.bib
 
 # Sync novel verified references and updates into configured main_bib:
-dider bibfile refs paper.pdf --main
+dider pdf refs paper.pdf --main
 
 # Output entries directly to stdout:
-dider bibfile refs paper.pdf -o -
+dider pdf refs paper.pdf -o -
 
 # Parse offline using local heuristics without querying external APIs:
-dider bibfile refs paper.pdf --offline
+dider --offline pdf refs paper.pdf
 ```
 
 ### Auditing Entire Bibliographies for AI Hallucinations (`audit`)
-AI tools and large language models frequently invent believable-sounding but non-existent academic references ("citation hallucination"). You can audit any existing `.bib` file directly using `dider audit`:
+AI tools and large language models frequently invent believable-sounding but non-existent academic references ("citation hallucination"). You can audit any existing `.bib` file directly using `dider clean audit`:
 
 ```bash
 # Audit a bibliography file in place (creates .bak safety copy):
-dider audit manuscript.bib
+dider clean audit manuscript.bib -i
 
 # Preview audit report without modifying the file:
-dider audit manuscript.bib --dry-run
+dider clean audit manuscript.bib
 
 # Force fresh queries bypassing local network caches:
-dider --refresh-cache audit manuscript.bib
+dider --cache refresh clean audit manuscript.bib
 
 # Machine-readable report on stdout; the file is written exactly as without --json:
-dider audit manuscript.bib --json
+dider clean audit manuscript.bib -i --json
 ```
 
 **4-Block Triage Output**:
-`dider audit` validates each citation against Crossref, DBLP, arXiv, OpenAlex, Semantic Scholar, and Google Gemini AI, organizing entries into 4 canonical blocks:
+`dider clean audit` validates each citation against Crossref, DBLP, arXiv, OpenAlex, Semantic Scholar, and Google Gemini AI, organizing entries into 4 canonical blocks:
 1. **Section 1: Verified & Canonical Entries**: Authenticated by authoritative registry consensus or attested as human-verified (`dider_audit = {MANUAL}`).
 2. **Section 2: Historical Works**: Pre-1950 scholarship lacking modern digital DOIs.
-3. **Section 3: Unverified Entries**: Contemporary citations without registry matches (candidates for `dider bibfile verify` if legitimate personal/archival notes).
+3. **Section 3: Unverified Entries**: Contemporary citations without registry matches (candidates for `dider clean verify` if legitimate personal/archival notes).
 4. **Section 4: AI Hallucinations & Fabrications**: Dangerous citations with fabricated DOIs (HTTP 404 on doi.org) or severe semantic title/author mismatches, highlighted with safety warning banners.
 
 **Retractions, Withdrawals & Corrections**:
-For every verified entry with a DOI, `dider audit` reads the Crossref works record (`api.crossref.org/works/<doi>`), whose `updated-by` list also carries the Retraction Watch database. Notices are reported in a dedicated **Publisher Update Notices** section of the terminal report and annotated in the file:
+For every verified entry with a DOI, `dider clean audit` reads the Crossref works record (`api.crossref.org/works/<doi>`), whose `updated-by` list also carries the Retraction Watch database. Notices are reported in a dedicated **Publisher Update Notices** section of the terminal report and annotated in the file:
 - **Serious**: retraction, partial retraction, withdrawal, removal, expression of concern.
 - **Informational**: correction, corrigendum, erratum, addendum, reinstatement, and DOIs that are themselves a notice (`update-to`).
 
@@ -746,18 +740,29 @@ The entry stays in its triage section; a `%% dider-audit:` banner is written abo
 }
 ```
 
-The final `for:` item names the DOI whose Crossref record the notices were read from. Re-running is idempotent: only lines starting with `%% dider-audit:` are regenerated, and a fresh Crossref answer rewrites or removes `dider_update`. When the entry still has the recorded DOI but no fresh answer arrives (offline, rate limited, `-s` without `crossref`, or the entry not verified this run), the recorded notices are kept and marked as carried over from an earlier audit. A `dider_update` recorded for a different DOI, or kept on an entry that no longer has a DOI, is stale and removed. Verified DOIs whose Crossref lookup failed are counted in the report ("not checked for publisher notices ... re-run the audit later"), so a failed check is never mistaken for a clean one. The lookup costs one request per distinct DOI; it is shared with the Crossref resolver (a record already returned by a Crossref search during the run is reused) and stored in the network cache (`dider --refresh-cache audit ...` re-checks). DataCite DOIs (arXiv `10.48550/`, Zenodo `10.5281/`) are skipped. `dider audit --reset` removes all `dider_*` fields and banners.
+The final `for:` item names the DOI whose Crossref record the notices were read from. Re-running is idempotent: only lines starting with `%% dider-audit:` are regenerated, and a fresh Crossref answer rewrites or removes `dider_update`. When the entry still has the recorded DOI but no fresh answer arrives (offline, rate limited, `-s` without `crossref`, or the entry not verified this run), the recorded notices are kept and marked as carried over from an earlier audit. A `dider_update` recorded for a different DOI, or kept on an entry that no longer has a DOI, is stale and removed. Verified DOIs whose Crossref lookup failed are counted in the report ("not checked for publisher notices ... re-run the audit later"), so a failed check is never mistaken for a clean one. The lookup costs one request per distinct DOI; it is shared with the Crossref resolver (a record already returned by a Crossref search during the run is reused) and stored in the network cache (`dider --cache refresh clean audit ...` re-checks). DataCite DOIs (arXiv `10.48550/`, Zenodo `10.5281/`) are skipped. `dider clean audit --reset` removes all `dider_*` fields and banners.
 
 ### Auditing Reference Authenticity from PDFs (`refs --audit`)
 You can also audit references extracted directly from a paper PDF:
 
 ```bash
-dider bibfile refs submitted_manuscript.pdf --audit
+dider pdf refs submitted_manuscript.pdf --audit
 ```
 
 ---
 
 ## 8. CLI Ergonomics & Productivity Shortcuts
+
+### Interactive TUI (`dider tui`)
+Run `dider tui` (or bare `dider` in an interactive terminal) to browse workflows and options without memorizing flags:
+
+```bash
+dider tui
+```
+
+- **Tab 1 — Local Paper & Tasks**: Scans the current directory for `.tex` (prioritizing `\documentclass` files), `.bib` (prioritizing declared `\bibliography`/`\addbibresource` files), `.pdf`, and `.bak` files, pre-filling local-paper tasks (preflight, audit, check, extract, fix, enrich, format, rekey, lint, versions, undo).
+- **Tab 2 — All Commands**: Introspects `clap` definitions directly so every command and flag is discoverable with live `/` filtering.
+- Always shows the exact shell-quoted `dider ...` command before running, suspends the TUI cleanly while it executes, and re-scans the directory when you return.
 
 ### Interactive Usage Examples (`-E`)
 Every command and subcommand in `dider` provides copy-pasteable examples through the `-E` flag:
@@ -767,21 +772,21 @@ Every command and subcommand in `dider` provides copy-pasteable examples through
 dider -E
 
 # Group-level examples:
-dider bibfile -E
-dider enrich -E
+dider bib -E
+dider clean -E
 dider latex -E
 
 # Subcommand-targeted examples:
-dider bibfile add -E
-dider bibfile import -E
-dider bibfile export -E
-dider bibfile format keys -E
-dider enrich download -E
+dider bib add -E
+dider bib import -E
+dider bib export -E
+dider clean format --rekey -E
+dider pdf fetch -E
 dider latex check -E
 ```
 
 ### Undoing In-Place Rewrites (`undo`)
-Every command that rewrites an existing file (in place, or as its `-o` output) first saves the previous version to `<file>.bak` beside it, replacing any older backup: `dider audit`, `bibfile add` (DOI/URL or `key`), `bibfile export -o`, `bibfile extract`, `bibfile import`, `bibfile fix -i`, `bibfile merge`, `bibfile pdf`, `bibfile refs` (existing output file and `--main` sync), `bibfile verify`, `bibfile format file -i`, `bibfile format keys -i`, `enrich -i`, `enrich versions -i`, `latex extract` (for an overwritten output file), `latex fix-keys` (every changed `.bib` and `.tex` file), `latex fix-keys-one` (the `.tex` file), and `latex preflight -o`. `dider undo` reverts that last write:
+Every command that rewrites an existing file (in place, or as its `-o` output) first saves the previous version to `<file>.bak` beside it, replacing any older backup: `dider clean audit -i`, `bib add`, `bib pull`, `bib export -o`, `bib import`, `bib merge`, `clean fix -i`, `clean format -i`, `clean enrich -i`, `clean versions -i`, `clean verify`, `pdf cite`, `pdf refs` (existing output file and `--main` sync), `latex extract`, `latex rekey` (every changed `.bib` and `.tex` file), `latex rekey --tex-only` (the `.tex` file), and `latex preflight -o`. `dider undo` reverts that last write:
 
 ```bash
 # Swap paper.bib with paper.bib.bak (the replaced version moves into paper.bib.bak):
@@ -797,7 +802,7 @@ dider undo paper.bib
 - If both hold the same bytes, `undo` says so and changes nothing.
 - Without a backup, `undo` reports the expected `.bak` path and exits non-zero.
 - Only one level is kept: `<file>.bak` holds the state before the most recent write (a rewrite that changes nothing keeps it). After an `undo`, the next write replaces the backup, so the undone version is no longer reachable.
-- `bibfile extract` backs up once per run, after the run succeeds, so one `undo` reverts the whole run even though the pipeline may write the target several times.
+- `latex extract` backs up once per run, after the run succeeds, so one `undo` reverts the whole run even though the pipeline may write the target several times.
 - A run with `--no-backup` leaves `<file>.bak` untouched, so a later `undo` skips that run and reverts to the version before the earlier backed-up write.
 
 ### Selecting the Parser Engine
@@ -809,28 +814,28 @@ Switch engines on any command using `--parser` or via the `DIDER_PARSER` environ
 
 ```bash
 # Use nom parser engine:
-dider --parser nom bibfile format file paper.bib -i
+dider --parser nom clean format paper.bib -i
 
 # Use biblatex parser engine:
-dider --parser biblatex bibfile lint paper.bib
+dider --parser biblatex clean lint paper.bib
 
 # Or set globally:
 export DIDER_PARSER=nom
 ```
 
 ### Machine-Readable JSON Output (`--json`)
-Four reporting commands accept `--json`: `dider audit`, `dider bibfile lint`, `dider bibfile stats`, and `dider latex check`. With it the command prints exactly one pretty-printed JSON document on stdout; warnings and progress lines stay on stderr, and the human text report is not printed. The exit status is the same as without `--json`, so CI scripts can both test the status and parse the details:
+Four reporting commands accept `--json`: `dider clean audit`, `dider clean lint`, `dider bib stats`, and `dider latex check`. With it the command prints exactly one pretty-printed JSON document on stdout; warnings and progress lines stay on stderr, and the human text report is not printed. The exit status is the same as without `--json`, so CI scripts can both test the status and parse the details:
 
 ```bash
-dider bibfile lint refs.bib --json | jq '.errors | length'
-dider bibfile stats -f refs.bib --json | jq .with_doi
+dider clean lint refs.bib --json | jq '.errors | length'
+dider bib stats -f refs.bib --json | jq .with_doi
 dider latex check paper.tex --bib refs.bib --json | jq -r '.missing[]'
-dider audit refs.bib --dry-run --json > audit.json
+dider clean audit refs.bib --json > audit.json
 ```
 
 When a command fails before it has a report (file not found, unparsable file, `main_bib` not configured), stdout stays empty and the error goes to stderr with a non-zero status. Field names below are stable; new fields may be added.
 
-**`dider bibfile lint --json`** (exit status 1 when `errors` is non-empty):
+**`dider clean lint --json`** (exit status 1 when `errors` is non-empty):
 
 | Field | Type | Meaning |
 |-------|------|---------|
@@ -840,7 +845,7 @@ When a command fails before it has a report (file not found, unparsable file, `m
 | `warnings` | array of strings | Each warning, worded as in the text report |
 | `infos` | array of strings | Entries with unresolved `*_alt` alternatives (the `[INFO]` lines); never affect `ok` |
 
-**`dider bibfile stats --json`**:
+**`dider bib stats --json`**:
 
 | Field | Type | Meaning |
 |-------|------|---------|
@@ -860,7 +865,7 @@ When a command fails before it has a report (file not found, unparsable file, `m
 | `missing` | array of strings | Cited keys absent from the bibliography, sorted |
 | `ok` | bool | `true` when `missing` is empty |
 
-**`dider audit --json`**: the audited bibliography is written exactly as without `--json` (in place with a `.bak`, to `-o <file>`, or not at all with `--dry-run`); only the report changes. With `--dry-run --json` no BibTeX preview is printed.
+**`dider clean audit --json`**: the audited bibliography is written exactly as without `--json` (in place with a `.bak`, to `-o <file>`, or not at all with `-i`); only the report changes. With `--dry-run --json` no BibTeX preview is printed.
 
 | Field | Type | Meaning |
 |-------|------|---------|
