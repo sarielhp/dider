@@ -110,7 +110,6 @@ async fn test_bibfile_extract_output_directory_fails_without_writing() {
 }
 
 #[tokio::test]
-#[ignore = "design question: `latex extract -o paper.tex` currently overwrites the manuscript (backed up to .bak) instead of refusing to name the document itself, as preflight -o does; decide whether extract should guard its input .tex the same way"]
 async fn test_latex_extract_refuses_to_overwrite_the_tex_file_itself() {
     let _guard = TEST_MUTEX.lock().await;
     let temp_dir = tempfile::tempdir().unwrap();
@@ -128,5 +127,45 @@ async fn test_latex_extract_refuses_to_overwrite_the_tex_file_itself() {
     )
     .await;
     assert!(res.is_err());
+    assert!(
+        res.unwrap_err()
+            .to_string()
+            .contains("Refusing to overwrite the LaTeX file")
+    );
+    assert_eq!(std::fs::read_to_string(&tex).unwrap(), tex_text);
+}
+
+#[tokio::test]
+async fn test_run_extract_refuses_direct_and_indirect_tex_overwrite() {
+    let _guard = TEST_MUTEX.lock().await;
+    let temp_dir = tempfile::tempdir().unwrap();
+    let (_main_bib, _env_guard) = setup_test_config_and_bib(temp_dir.path(), THREE_ENTRY_BIB);
+    let tex = temp_dir.path().join("paper.tex");
+    let tex_text = "\\documentclass{article}\\begin{document}\\cite{a}\\end{document}";
+    std::fs::write(&tex, tex_text).unwrap();
+    let opts = ExtractOptions {
+        no_compile: true,
+        no_enrich: true,
+        offline: true,
+        no_ai: true,
+        ..ExtractOptions::default()
+    };
+    let indirect = temp_dir.path().join("sub").join("..").join("paper.tex");
+    let dotted = temp_dir.path().join(".").join("paper.tex");
+    for candidate in [&tex, &indirect, &dotted] {
+        let err = run_extract(
+            tex.to_str().unwrap(),
+            &[],
+            Some(candidate.to_str().unwrap()),
+            opts,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("Refusing to overwrite the LaTeX file"),
+            "{err}"
+        );
+    }
     assert_eq!(std::fs::read_to_string(&tex).unwrap(), tex_text);
 }

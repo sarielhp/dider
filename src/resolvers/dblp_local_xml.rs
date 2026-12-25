@@ -18,10 +18,10 @@ struct DblpRawEntry {
     booktitle: Option<String>,
     venue: Option<String>,
     publisher: Option<String>,
-    isbn: Option<String>,
-    doi: Option<String>,
-    ee: Option<String>,
-    url: Option<String>,
+    isbns: Vec<String>,
+    dois: Vec<String>,
+    ees: Vec<String>,
+    urls: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,14 +170,18 @@ fn finalize_raw_entry(raw: DblpRawEntry) -> DblpRow {
         .or(raw.venue)
         .unwrap_or_default();
     let doi = raw
-        .doi
+        .dois
+        .iter()
+        .find_map(|d| crate::pdf_extractor::extract_doi(d))
         .or_else(|| {
-            raw.ee
-                .as_deref()
-                .and_then(crate::pdf_extractor::extract_doi)
+            raw.ees
+                .iter()
+                .find_map(|ee| crate::pdf_extractor::extract_doi(ee))
         })
+        .or_else(|| raw.dois.into_iter().next())
         .unwrap_or_default();
-    let url = resolve_entry_url(raw.url, raw.ee);
+    let url = resolve_entry_url(raw.urls.into_iter().next(), raw.ees.into_iter().next());
+    let isbn = raw.isbns.into_iter().next().unwrap_or_default();
 
     DblpRow {
         key: raw.key,
@@ -189,7 +193,7 @@ fn finalize_raw_entry(raw: DblpRawEntry) -> DblpRow {
         doi,
         url,
         publisher: raw.publisher.unwrap_or_default(),
-        isbn: raw.isbn.unwrap_or_default(),
+        isbn,
     }
 }
 
@@ -205,33 +209,45 @@ fn resolve_entry_url(url: Option<String>, ee: Option<String>) -> String {
     }
 }
 
-fn handle_field_text(
-    entry: &mut DblpRawEntry,
-    kind: FieldKind,
-    author_buf: &mut String,
-    text: &str,
-) {
-    let target = match kind {
-        FieldKind::Author => return author_buf.push_str(text),
-        FieldKind::Title => &mut entry.title,
-        FieldKind::Year => entry.year.get_or_insert_with(String::new),
-        FieldKind::Journal => entry.journal.get_or_insert_with(String::new),
-        FieldKind::Booktitle => entry.booktitle.get_or_insert_with(String::new),
-        FieldKind::Venue => entry.venue.get_or_insert_with(String::new),
-        FieldKind::Publisher => entry.publisher.get_or_insert_with(String::new),
-        FieldKind::Isbn => entry.isbn.get_or_insert_with(String::new),
-        FieldKind::Doi => entry.doi.get_or_insert_with(String::new),
-        FieldKind::Ee => entry.ee.get_or_insert_with(String::new),
-        FieldKind::Url => entry.url.get_or_insert_with(String::new),
-    };
-    target.push_str(text);
+fn commit_field_value(entry: &mut DblpRawEntry, kind: FieldKind, raw_text: &str) {
+    let trimmed = raw_text.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    match kind {
+        FieldKind::Author => entry.authors.push(trimmed.to_string()),
+        FieldKind::Title => {
+            if entry.title.is_empty() {
+                entry.title = raw_text.to_string();
+            }
+        }
+        FieldKind::Year => {
+            entry.year.get_or_insert_with(|| trimmed.to_string());
+        }
+        FieldKind::Journal => {
+            entry.journal.get_or_insert_with(|| trimmed.to_string());
+        }
+        FieldKind::Booktitle => {
+            entry.booktitle.get_or_insert_with(|| trimmed.to_string());
+        }
+        FieldKind::Venue => {
+            entry.venue.get_or_insert_with(|| trimmed.to_string());
+        }
+        FieldKind::Publisher => {
+            entry.publisher.get_or_insert_with(|| trimmed.to_string());
+        }
+        FieldKind::Isbn => entry.isbns.push(trimmed.to_string()),
+        FieldKind::Doi => entry.dois.push(trimmed.to_string()),
+        FieldKind::Ee => entry.ees.push(trimmed.to_string()),
+        FieldKind::Url => entry.urls.push(trimmed.to_string()),
+    }
 }
 
 struct ParseState {
     current_entry: Option<DblpRawEntry>,
     current_field: Option<FieldKind>,
     field_depth: usize,
-    author_buf: String,
+    field_buf: String,
     batch: Vec<DblpRow>,
     total_indexed: usize,
 }
@@ -242,7 +258,7 @@ impl ParseState {
             current_entry: None,
             current_field: None,
             field_depth: 0,
-            author_buf: String::new(),
+            field_buf: String::new(),
             batch: Vec::with_capacity(50_000),
             total_indexed: 0,
         }
@@ -303,9 +319,7 @@ fn handle_xml_start(e: &quick_xml::events::BytesStart, state: &mut ParseState) {
     } else if let Some(kind) = match_field_kind(e.name().as_ref().as_bytes()) {
         state.current_field = Some(kind);
         state.field_depth = 1;
-        if kind == FieldKind::Author {
-            state.author_buf.clear();
-        }
+        state.field_buf.clear();
     } else if state.current_field.is_some() {
         state.field_depth += 1;
     }
@@ -316,17 +330,14 @@ fn handle_xml_end(
     state: &mut ParseState,
     conn: &mut Connection,
 ) -> anyhow::Result<bool> {
-    if state.current_field.is_some() {
+    if let Some(kind) = state.current_field {
         if state.field_depth > 1 {
             state.field_depth -= 1;
         } else {
-            if state.current_field == Some(FieldKind::Author)
-                && !state.author_buf.trim().is_empty()
-                && let Some(ref mut entry) = state.current_entry
-            {
-                entry.authors.push(state.author_buf.trim().to_string());
-                state.author_buf.clear();
+            if let Some(ref mut entry) = state.current_entry {
+                commit_field_value(entry, kind, &state.field_buf);
             }
+            state.field_buf.clear();
             state.current_field = None;
             state.field_depth = 0;
         }
@@ -349,10 +360,10 @@ fn handle_xml_end(
 }
 
 fn handle_xml_text(bytes: &[u8], state: &mut ParseState) {
-    if let (Some(kind), Some(entry)) = (state.current_field, state.current_entry.as_mut()) {
+    if state.current_field.is_some() && state.current_entry.is_some() {
         let raw = String::from_utf8_lossy(bytes);
         let decoded = decode_xml_entities(&raw);
-        handle_field_text(entry, kind, &mut state.author_buf, &decoded);
+        state.field_buf.push_str(&decoded);
     }
 }
 

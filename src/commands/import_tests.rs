@@ -277,7 +277,6 @@ async fn import_into_unparseable_target_fails_without_writing() {
 }
 
 #[tokio::test]
-#[ignore = "design question: `bibfile import in.ris -f in.ris` appends BibTeX entries to the RIS input itself (entries are read first, so nothing is lost, and a .bak is kept); decide whether naming the input as the target should be refused like the main_bib guards"]
 async fn import_refuses_to_append_to_its_own_input_file() {
     let dir = tempfile::tempdir().unwrap();
     let _mutex = crate::config::TEST_ENV_MUTEX.lock().await;
@@ -287,6 +286,11 @@ async fn import_refuses_to_append_to_its_own_input_file() {
     std::fs::write(&input, ris).unwrap();
     let res = run(input.to_str().unwrap(), Some(input.to_str().unwrap()), true).await;
     assert!(res.is_err());
+    assert!(
+        res.unwrap_err()
+            .to_string()
+            .contains("Refusing to overwrite the input file")
+    );
     assert_eq!(std::fs::read_to_string(&input).unwrap(), ris);
 }
 

@@ -471,10 +471,6 @@ async fn design_question_doi_year_or_version_mismatch() {
 }
 
 #[tokio::test]
-#[ignore = "design_question: identical title but zero author overlap currently \
-            verifies the DOI (author mismatch only vetoes below sim 0.85, and \
-            an existing retraction-marker test relies on that). Should disjoint \
-            authors alone block identifier verification?"]
 async fn design_question_doi_exact_title_disjoint_authors() {
     let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let mut entry = BibEntry::new("doe2020", "article");

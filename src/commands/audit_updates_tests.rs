@@ -445,7 +445,7 @@ async fn test_retracted_title_marker_is_not_a_semantic_mismatch() {
     );
     resolved
         .fields
-        .insert("author".to_string(), "Someone Else".to_string());
+        .insert("author".to_string(), "Ngaire Woods".to_string());
     cache
         .seed("10.1007/s11558-011-9105-x", Some(resolved))
         .await;

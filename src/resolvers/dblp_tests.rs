@@ -126,3 +126,25 @@ async fn test_dblp_candidate_resolution_with_realistic_latency() {
     assert_eq!(cand.authors.len(), 3);
     assert!(!is_dblp_circuit_open());
 }
+
+#[test]
+fn test_dblp_resolver_extracts_doi_from_ee_array() {
+    let json = serde_json::json!({
+        "title": "Literate Programming.",
+        "authors": { "author": "Donald E. Knuth" },
+        "year": "1984",
+        "type": "Journal Articles",
+        "venue": "Comput. J.",
+        "ee": [
+            "https://www.wikidata.org/entity/Q1",
+            "https://doi.org/10.1093/comjnl/27.2.97"
+        ]
+    });
+
+    let cand = DblpResolver::build_candidate(&json).expect("should build candidate");
+    assert_eq!(cand.doi.as_deref(), Some("10.1093/comjnl/27.2.97"));
+    assert_eq!(
+        cand.url.as_deref(),
+        Some("https://www.wikidata.org/entity/Q1")
+    );
+}

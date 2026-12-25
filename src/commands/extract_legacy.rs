@@ -26,6 +26,12 @@ pub(crate) async fn run_legacy(
     }
 
     let out_path = PathBuf::from(out.as_deref().unwrap_or(LEGACY_DEFAULT_OUTPUT));
+    if super::sources::same_path(&out_path, tex_path) {
+        anyhow::bail!(
+            "Refusing to overwrite the LaTeX file {} with -o; choose another file",
+            tex_path.display()
+        );
+    }
     if is_target_main_bib(&out_path)? {
         anyhow::bail!(
             "Refusing to overwrite the configured main bibliography: {}",

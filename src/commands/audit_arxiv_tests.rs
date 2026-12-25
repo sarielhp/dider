@@ -216,9 +216,6 @@ async fn test_audit_old_style_arxiv_id_verifies_via_doi_fallback() {
 }
 
 #[tokio::test]
-#[ignore = "design_question: when both a DOI and an arXiv eprint are declared, \
-            audit verifies only the DOI. Should a bogus eprint next to a good \
-            DOI quarantine the entry (and which identifier is demoted)?"]
 async fn design_question_good_doi_with_bogus_eprint() {
     let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let mut entry = BibEntry::new("dual2020", "article");
@@ -244,11 +241,26 @@ async fn design_question_good_doi_with_bogus_eprint() {
         "desired: the bogus eprint is reported, got {:?}",
         audited.status
     );
+    assert_eq!(
+        audited.entry.fields.get("doi").map(String::as_str),
+        Some("10.1000/dual"),
+        "valid DOI must not be demoted for a bogus eprint"
+    );
+    assert!(!audited.entry.fields.contains_key("doi_wrong"));
+    assert_eq!(
+        audited.entry.fields.get("eprint_wrong").map(String::as_str),
+        Some("9999.99999")
+    );
+    assert!(!audited.entry.fields.contains_key("eprint"));
+    let reaudited = audit_single_entry(audited.entry, &unreachable_client(), &[], &cache).await;
+    assert!(
+        matches!(reaudited.status, AuditStatus::Hallucination(_)),
+        "re-audit must reproduce hallucination, got {:?}",
+        reaudited.status
+    );
 }
 
 #[tokio::test]
-#[ignore = "design_question: a MANUAL entry's eprint is never checked (only its \
-            DOI is). Should the manual guardrail extend to arXiv IDs?"]
 async fn design_question_manual_entry_with_bogus_eprint() {
     let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let mut entry = BibEntry::new("manual2020", "misc");
@@ -269,5 +281,118 @@ async fn design_question_manual_entry_with_bogus_eprint() {
         matches!(audited.status, AuditStatus::Hallucination(_)),
         "desired: bogus eprint overrides the manual claim, got {:?}",
         audited.status
+    );
+    assert_eq!(
+        audited.entry.fields.get("eprint_wrong").map(String::as_str),
+        Some("9999.99999")
+    );
+}
+
+#[tokio::test]
+async fn test_good_doi_with_mismatched_valid_syntax_eprint_keeps_doi() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let mut entry = BibEntry::new("dual-mismatch", "article");
+    entry
+        .fields
+        .insert("title".to_string(), "Exact Same Title".to_string());
+    entry
+        .fields
+        .insert("author".to_string(), "Jane Doe".to_string());
+    entry
+        .fields
+        .insert("doi".to_string(), "10.1000/dual".to_string());
+    entry
+        .fields
+        .insert("eprint".to_string(), "2401.01234".to_string());
+    entry
+        .fields
+        .insert("archiveprefix".to_string(), "arXiv".to_string());
+    let cache = cache_with_resolved_doi("10.1000/dual", "Exact Same Title", "Jane Doe").await;
+    let mut wrong_arxiv = BibEntry::new("other", "misc");
+    wrong_arxiv
+        .fields
+        .insert("title".to_string(), "Unrelated Soil Paper".to_string());
+    wrong_arxiv
+        .fields
+        .insert("author".to_string(), "John Smith".to_string());
+    cache
+        .seed("10.48550/arXiv.2401.01234", Some(wrong_arxiv))
+        .await;
+    let audited = audit_single_entry(entry, &unreachable_client(), &[], &cache).await;
+    assert!(matches!(
+        audited.status,
+        AuditStatus::Hallucination(HallucinationReason::SemanticMismatch { .. })
+    ));
+    assert_eq!(
+        audited.entry.fields.get("doi").map(String::as_str),
+        Some("10.1000/dual")
+    );
+    assert_eq!(
+        audited.entry.fields.get("eprint_wrong").map(String::as_str),
+        Some("2401.01234")
+    );
+}
+
+#[tokio::test]
+async fn test_good_doi_with_unreachable_valid_syntax_eprint_stays_verified() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let mut entry = BibEntry::new("dual-offline", "article");
+    entry
+        .fields
+        .insert("title".to_string(), "Exact Same Title".to_string());
+    entry
+        .fields
+        .insert("author".to_string(), "Jane Doe".to_string());
+    entry
+        .fields
+        .insert("doi".to_string(), "10.1000/dual".to_string());
+    entry
+        .fields
+        .insert("eprint".to_string(), "2401.01234".to_string());
+    entry
+        .fields
+        .insert("archiveprefix".to_string(), "arXiv".to_string());
+    let cache = cache_with_resolved_doi("10.1000/dual", "Exact Same Title", "Jane Doe").await;
+    let audited = audit_single_entry(entry, &unreachable_client(), &[], &cache).await;
+    assert!(
+        matches!(audited.status, AuditStatus::Verified { .. }),
+        "{:?}",
+        audited.status
+    );
+    assert_eq!(
+        audited.entry.fields.get("eprint").map(String::as_str),
+        Some("2401.01234")
+    );
+}
+
+#[tokio::test]
+async fn test_good_doi_with_non_arxiv_eprinttype_is_ignored() {
+    let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
+    let mut entry = BibEntry::new("dual-jstor", "article");
+    entry
+        .fields
+        .insert("title".to_string(), "Exact Same Title".to_string());
+    entry
+        .fields
+        .insert("author".to_string(), "Jane Doe".to_string());
+    entry
+        .fields
+        .insert("doi".to_string(), "10.1000/dual".to_string());
+    entry
+        .fields
+        .insert("eprint".to_string(), "23456789".to_string());
+    entry
+        .fields
+        .insert("eprinttype".to_string(), "jstor".to_string());
+    let cache = cache_with_resolved_doi("10.1000/dual", "Exact Same Title", "Jane Doe").await;
+    let audited = audit_single_entry(entry, &unreachable_client(), &[], &cache).await;
+    assert!(
+        matches!(audited.status, AuditStatus::Verified { .. }),
+        "{:?}",
+        audited.status
+    );
+    assert_eq!(
+        audited.entry.fields.get("eprint").map(String::as_str),
+        Some("23456789")
     );
 }

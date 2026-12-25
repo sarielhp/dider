@@ -135,12 +135,12 @@ async fn test_audit_malformed_doi_rerun_is_byte_idempotent() {
     let mut args = audit_args(&bib, None);
     args.no_backup = true;
     args.providers = Some(String::new());
-    run(args.clone()).await.unwrap();
+    assert!(run(args.clone()).await.is_err());
     let first = std::fs::read_to_string(&bib).unwrap();
     assert!(first.contains("[HALLUCINATION: FABRICATED DOI]"), "{first}");
     assert!(first.contains("doi_wrong"), "{first}");
     assert!(!first.contains("doi ="), "{first}");
-    run(args).await.unwrap();
+    assert!(run(args).await.is_err());
     let second = std::fs::read_to_string(&bib).unwrap();
     assert_eq!(second, first, "second audit must not change a byte");
     assert_eq!(second.matches("[HALLUCINATION: FABRICATED DOI]").count(), 1);
@@ -163,9 +163,6 @@ async fn test_audit_dry_run_leaves_file_and_backup_untouched() {
 }
 
 #[tokio::test]
-#[ignore = "design_question: a completed audit exits 0 even with hallucinations; \
-            only the JSON sameness is documented (unlike preflight, which \
-            documents a non-zero FAIL status). Should hallucinations fail?"]
 async fn design_question_audit_exits_nonzero_on_hallucination() {
     let _guard = crate::config::TEST_ENV_MUTEX.lock().await;
     let cfg_dir = tempfile::tempdir().unwrap();

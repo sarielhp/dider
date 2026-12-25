@@ -215,7 +215,16 @@ fn write_or_print_results(
         }
         Destination::DryRun
     };
-    report::emit_report(args, outcome, &destination)
+    report::emit_report(args, outcome, &destination)?;
+    let hallucinations = outcome
+        .items
+        .iter()
+        .filter(|item| matches!(item.status, AuditStatus::Hallucination(_)))
+        .count();
+    if hallucinations > 0 {
+        anyhow::bail!("{hallucinations} citation hallucination(s) detected");
+    }
+    Ok(())
 }
 
 #[path = "audit_report.rs"]

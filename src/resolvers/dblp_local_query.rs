@@ -99,6 +99,54 @@ fn to_opt(s: String) -> Option<String> {
     if s.is_empty() { None } else { Some(s) }
 }
 
+fn sanitize_db_doi(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    crate::pdf_extractor::extract_doi(trimmed)
+}
+
+fn starts_with_http_scheme(bytes: &[u8]) -> bool {
+    bytes
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"https://"))
+        || bytes
+            .get(..7)
+            .is_some_and(|p| p.eq_ignore_ascii_case(b"http://"))
+}
+
+fn sanitize_db_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let bytes = trimmed.as_bytes();
+    let start = if bytes
+        .get(..8)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"https://"))
+    {
+        8
+    } else if bytes
+        .get(..7)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"http://"))
+    {
+        7
+    } else {
+        return Some(trimmed.to_string());
+    };
+    let mut i = start;
+    while i < bytes.len() {
+        if starts_with_http_scheme(&bytes[i..])
+            && !matches!(bytes[i - 1], b'/' | b'?' | b'=' | b'&')
+        {
+            return Some(trimmed[..i].trim_end().to_string());
+        }
+        i += 1;
+    }
+    Some(trimmed.to_string())
+}
+
 fn map_db_row_to_candidate(row: &rusqlite::Row) -> Candidate {
     let title: String = row.get(1).unwrap_or_default();
     let authors_str: String = row.get(2).unwrap_or_default();
@@ -132,8 +180,8 @@ fn map_db_row_to_candidate(row: &rusqlite::Row) -> Candidate {
         title: Some(title),
         authors,
         year: to_opt(year),
-        doi: to_opt(doi),
-        url: to_opt(url),
+        doi: sanitize_db_doi(&doi),
+        url: sanitize_db_url(&url),
         pages: None,
         volume: None,
         publisher: to_opt(publisher),

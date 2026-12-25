@@ -62,6 +62,12 @@ pub async fn run_extract(
     }
 
     let target_path = resolve_target_bib(tex_path, target_bib, opts.is_global)?;
+    if same_path(&target_path, tex_path) {
+        anyhow::bail!(
+            "Refusing to overwrite the LaTeX file {} with -o; choose another file",
+            tex_path.display()
+        );
+    }
     if opts.prune && is_target_main_bib(&target_path)? {
         anyhow::bail!(
             "Refusing to prune main bibliography: {}",
@@ -166,7 +172,9 @@ use pipeline::{
 mod sources;
 #[cfg(test)]
 use sources::is_protected_bib;
-pub(crate) use sources::{absolute_or_canonical, configured_source_bib, load_or_init_target_bib};
+pub(crate) use sources::{
+    absolute_or_canonical, configured_source_bib, load_or_init_target_bib, same_path,
+};
 pub use sources::{is_target_main_bib, load_sources};
 
 #[path = "extract_sync.rs"]

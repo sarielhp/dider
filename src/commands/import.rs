@@ -16,7 +16,16 @@ use std::collections::HashSet;
 use std::path::Path;
 
 pub async fn run(input: &str, target_file: Option<&str>, no_enrich: bool) -> anyhow::Result<()> {
-    let mut entries = read_entries(Path::new(input))?;
+    let input_path = Path::new(input);
+    let target_bib_path = crate::commands::add::append_target(target_file);
+    if !target_bib_path.is_empty()
+        && crate::commands::extract::same_path(Path::new(&target_bib_path), input_path)
+    {
+        anyhow::bail!(
+            "Refusing to overwrite the input file {input} with -f; choose a BibTeX target file"
+        );
+    }
+    let mut entries = read_entries(input_path)?;
     let config = Config::load();
     if !no_enrich && config.auto_enrich {
         enrich_new_entries(&mut entries, target_file, &config).await;

@@ -662,3 +662,132 @@ async fn test_download_and_index_rejects_md5_mismatch_and_keeps_database() {
         "no dump left behind"
     );
 }
+
+#[test]
+fn test_xml_repeated_ee_isbn_url_publisher_do_not_concatenate() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
+    let xml = r#"<dblp>
+<article key="journals/cj/Knuth84">
+<author>Donald E. Knuth</author>
+<title>Literate Programming.</title>
+<journal>Comput. J.</journal>
+<year>1984</year>
+<ee>https://doi.org/10.1093/comjnl/27.2.97</ee>
+<ee>https://www.wikidata.org/entity/Q56050793</ee>
+<isbn>978-0-201-89683-1</isbn>
+<isbn>978-0-201-89684-8</isbn>
+<publisher>Oxford University Press</publisher>
+<publisher>Second Publisher</publisher>
+<url>db/journals/cj/cj27.html#Knuth84</url>
+<url>db/journals/cj/other.html</url>
+</article>
+<article key="journals/cj/Reversed85">
+<author>Alice Example</author>
+<title>Wikidata First Entry.</title>
+<journal>Comput. J.</journal>
+<year>1985</year>
+<ee>https://www.wikidata.org/entity/Q12345</ee>
+<ee>https://doi.org/10.1000/wikidata-first</ee>
+</article>
+</dblp>"#;
+
+    let temp_dir = tempfile::tempdir().unwrap();
+    let db_path = temp_dir.path().join("multi.db");
+    let mut conn = open_or_create_db(&db_path).unwrap();
+    assert_eq!(
+        index_xml_stream(std::io::Cursor::new(xml), &mut conn).unwrap(),
+        2
+    );
+
+    let knuth = query_local_dblp(&db_path, "Literate Programming", Some("Knuth"), 5).unwrap();
+    assert_eq!(knuth.len(), 1);
+    assert_eq!(knuth[0].doi.as_deref(), Some("10.1093/comjnl/27.2.97"));
+    assert_eq!(
+        knuth[0].url.as_deref(),
+        Some("https://dblp.org/db/journals/cj/cj27.html#Knuth84")
+    );
+    assert_eq!(knuth[0].isbn.as_deref(), Some("978-0-201-89683-1"));
+    assert_eq!(
+        knuth[0].publisher.as_deref(),
+        Some("Oxford University Press")
+    );
+
+    let rev = query_local_dblp(&db_path, "Wikidata First Entry", None, 5).unwrap();
+    assert_eq!(rev.len(), 1);
+    assert_eq!(rev[0].doi.as_deref(), Some("10.1000/wikidata-first"));
+    assert_eq!(
+        rev[0].url.as_deref(),
+        Some("https://www.wikidata.org/entity/Q12345")
+    );
+}
+
+#[test]
+fn test_query_sanitizes_prepoisoned_doi_and_url_preserving_wayback() {
+    let _guard = crate::config::TEST_ENV_MUTEX.blocking_lock();
+    let temp_dir = tempfile::tempdir().unwrap();
+    let db_path = temp_dir.path().join("poisoned.db");
+    let conn = open_or_create_db(&db_path).unwrap();
+    conn.execute(
+        "INSERT INTO dblp_entries (key, title, authors, year, venue, entry_type, doi, url, publisher, isbn)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, '', '')",
+        rusqlite::params![
+            "journals/cj/Knuth84",
+            "Literate Programming",
+            "Donald E. Knuth",
+            "1984",
+            "Comput. J.",
+            "article",
+            "10.1093/comjnl/27.2.97https://www.wikidata.org/entity/Q56050793",
+            "https://doi.org/10.1093/comjnl/27.2.97https://www.wikidata.org/entity/Q56050793"
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO dblp_fts (key, title, authors) VALUES (?1, ?2, ?3)",
+        rusqlite::params![
+            "journals/cj/Knuth84",
+            "Literate Programming",
+            "Donald E. Knuth"
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO dblp_entries (key, title, authors, year, venue, entry_type, doi, url, publisher, isbn)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, '', ?7, '', '')",
+        rusqlite::params![
+            "misc/wayback/2020",
+            "Archived Preprint Paper",
+            "Bob Archive",
+            "2020",
+            "Archive",
+            "article",
+            "https://web.archive.org/web/2020/https://example.org/p"
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO dblp_fts (key, title, authors) VALUES (?1, ?2, ?3)",
+        rusqlite::params![
+            "misc/wayback/2020",
+            "Archived Preprint Paper",
+            "Bob Archive"
+        ],
+    )
+    .unwrap();
+    drop(conn);
+
+    let knuth = query_local_dblp(&db_path, "Literate Programming", Some("Knuth"), 5).unwrap();
+    assert_eq!(knuth.len(), 1);
+    assert_eq!(knuth[0].doi.as_deref(), Some("10.1093/comjnl/27.2.97"));
+    assert_eq!(
+        knuth[0].url.as_deref(),
+        Some("https://doi.org/10.1093/comjnl/27.2.97")
+    );
+
+    let wb = query_local_dblp(&db_path, "Archived Preprint Paper", None, 5).unwrap();
+    assert_eq!(wb.len(), 1);
+    assert_eq!(
+        wb[0].url.as_deref(),
+        Some("https://web.archive.org/web/2020/https://example.org/p")
+    );
+}

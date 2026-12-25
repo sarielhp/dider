@@ -160,7 +160,7 @@ pub(crate) async fn audit_single_entry(
         .or(url_doi.as_ref())
         .or_else(|| entry.fields.get("doi_wrong"))
         .cloned();
-    let (status, consensus_cand) = if let Some(doi) = declared_doi {
+    let (mut status, consensus_cand) = if let Some(doi) = declared_doi {
         (
             verify_declared_doi(
                 client,
@@ -173,14 +173,10 @@ pub(crate) async fn audit_single_entry(
             .await,
             None,
         )
-    } else if let Some(arxiv_id) = entry
-        .fields
-        .get("eprint")
-        .or_else(|| entry.fields.get("arxiv"))
-    {
+    } else if let Some(arxiv_id) = extract_arxiv_eprint(&entry).map(str::to_string) {
         (
             verify_declared_arxiv(
-                arxiv_id,
+                &arxiv_id,
                 &cited_title,
                 client,
                 doi_cache,
@@ -193,6 +189,20 @@ pub(crate) async fn audit_single_entry(
     } else {
         verify_by_consensus(client, &entry, sources).await
     };
+
+    if matches!(status, AuditStatus::Verified { .. })
+        && let Some(arxiv_id) = extract_arxiv_eprint(&entry).map(str::to_string)
+        && let Some(mismatch) = verify_secondary_arxiv(
+            &arxiv_id,
+            &cited_title,
+            client,
+            doi_cache,
+            author.as_deref(),
+        )
+        .await
+    {
+        status = mismatch;
+    }
 
     if let Some(cand) = consensus_cand {
         apply_consensus_fixes(&mut entry, &cand);
@@ -252,6 +262,23 @@ async fn audit_manually_verified_entry(
         }
     }
 
+    if let Some(arxiv_id) = extract_arxiv_eprint(&entry).map(str::to_string)
+        && let Some(status) =
+            verify_secondary_arxiv(&arxiv_id, cited_title, client, doi_cache, author).await
+    {
+        let banner = match &status {
+            AuditStatus::Hallucination(reason) => Some(format_hallucination_banner(reason, &entry)),
+            _ => None,
+        };
+        cleanup_audit_entry_fields(&mut entry, &status, url_doi);
+        return AuditedItem {
+            entry,
+            status,
+            banner,
+            updates: UpdateCheck::default(),
+        };
+    }
+
     let status = AuditStatus::Verified {
         source: "manual".to_string(),
         resolved_title: cited_title.to_string(),
@@ -308,15 +335,24 @@ pub(crate) fn cleanup_audit_entry_fields(
                 entry.fields.remove("url");
             }
         }
-        AuditStatus::Hallucination(_) => {
-            if let Some(bad_doi) = entry.fields.remove("doi") {
-                entry.fields.insert("doi_wrong".to_string(), bad_doi);
-            } else if let Some(doi_from_url) = url_doi {
-                entry
-                    .fields
-                    .insert("doi_wrong".to_string(), doi_from_url.to_string());
+        AuditStatus::Hallucination(reason) => {
+            if is_arxiv_hallucination(reason) {
+                if let Some(bad_eprint) = entry.fields.remove("eprint") {
+                    entry.fields.insert("eprint_wrong".to_string(), bad_eprint);
+                }
+                if let Some(bad_arxiv) = entry.fields.remove("arxiv") {
+                    entry.fields.insert("arxiv_wrong".to_string(), bad_arxiv);
+                }
+            } else {
+                if let Some(bad_doi) = entry.fields.remove("doi") {
+                    entry.fields.insert("doi_wrong".to_string(), bad_doi);
+                } else if let Some(doi_from_url) = url_doi {
+                    entry
+                        .fields
+                        .insert("doi_wrong".to_string(), doi_from_url.to_string());
+                }
+                delete_doi_url_if_present(entry);
             }
-            delete_doi_url_if_present(entry);
         }
         AuditStatus::Unverified { .. } => {
             if entry.fields.contains_key("doi_wrong") && !entry.fields.contains_key("doi") {
@@ -324,6 +360,14 @@ pub(crate) fn cleanup_audit_entry_fields(
             }
         }
     }
+}
+
+fn is_arxiv_hallucination(reason: &HallucinationReason) -> bool {
+    matches!(
+        reason,
+        HallucinationReason::SemanticMismatch { identifier, .. }
+            if identifier.starts_with("arXiv:")
+    )
 }
 
 fn delete_doi_url_if_present(entry: &mut BibEntry) {
@@ -350,11 +394,9 @@ pub(crate) const ARXIV_ID_NOT_FOUND_REASON: &str = "ARXIV_ID_NOT_FOUND";
 pub(crate) const INSUFFICIENT_EVIDENCE_REASON: &str = "INSUFFICIENT_EVIDENCE";
 
 /// Verdict for an identifier (DOI or arXiv ID) that resolved to `resolved`.
-/// A semantic mismatch is a near-unrelated title, or cited and resolved
-/// authors sharing no surname while the titles are also not near-identical
-/// (an author disagreement alone does not override an exact title match;
-/// see the `design_question_` test for the disjoint-authors question).
-/// Missing titles on either side are insufficient evidence, not a mismatch.
+/// A semantic mismatch is a near-unrelated title or cited and resolved authors
+/// sharing no surname. Missing titles on either side are insufficient evidence,
+/// not a mismatch.
 fn identifier_status(
     identifier: String,
     cited_title: &str,
@@ -372,7 +414,7 @@ fn identifier_status(
     let sim = audit_title_similarity(&resolved_title, cited_title);
     let author_mismatch =
         check_author_mismatch(author, resolved.fields.get("author").map(|s| s.as_str()));
-    if sim < 0.50 || (author_mismatch && sim < 0.85) {
+    if sim < 0.50 || author_mismatch {
         AuditStatus::Hallucination(HallucinationReason::SemanticMismatch {
             identifier,
             cited_title: cited_title.to_string(),
@@ -588,4 +630,128 @@ async fn verify_declared_arxiv(
         };
     }
     status
+}
+
+fn non_empty_field<'a>(entry: &'a BibEntry, name: &str) -> Option<&'a str> {
+    entry
+        .fields
+        .get(name)
+        .map(String::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn extract_arxiv_eprint(entry: &BibEntry) -> Option<&str> {
+    if let Some(id) =
+        non_empty_field(entry, "arxiv").or_else(|| non_empty_field(entry, "arxiv_wrong"))
+    {
+        return Some(id);
+    }
+    let eprint =
+        non_empty_field(entry, "eprint").or_else(|| non_empty_field(entry, "eprint_wrong"))?;
+    let prefix =
+        non_empty_field(entry, "archiveprefix").or_else(|| non_empty_field(entry, "eprinttype"));
+    if let Some(p) = prefix
+        && !p.eq_ignore_ascii_case("arxiv")
+    {
+        return None;
+    }
+    Some(eprint)
+}
+
+fn is_valid_arxiv_id_syntax(clean_id: &str) -> bool {
+    let base = strip_arxiv_version(clean_id.trim());
+    if let Some((prefix, suffix)) = base.split_once('.')
+        && prefix.len() == 4
+        && prefix.bytes().all(|b| b.is_ascii_digit())
+        && matches!(suffix.len(), 4 | 5)
+        && suffix.bytes().all(|b| b.is_ascii_digit())
+    {
+        let yy: u8 = prefix[..2].parse().unwrap_or(0);
+        let mm: u8 = prefix[2..].parse().unwrap_or(0);
+        return (7..=99).contains(&yy) && (1..=12).contains(&mm);
+    }
+    let Some((archive, suffix)) = base.split_once('/') else {
+        return false;
+    };
+    if suffix.len() != 7 || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let mm: u8 = suffix[2..4].parse().unwrap_or(0);
+    if !(1..=12).contains(&mm) {
+        return false;
+    }
+    let mut parts = archive.split('.');
+    let main_ok = parts
+        .next()
+        .is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_lowercase() || b == b'-'));
+    let sub_ok = match parts.next() {
+        None => true,
+        Some(s) => !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphabetic() || b == b'-'),
+    };
+    main_ok && sub_ok && parts.next().is_none()
+}
+
+fn arxiv_mismatch(clean_id: &str, cited_title: &str, detail: &str) -> AuditStatus {
+    AuditStatus::Hallucination(HallucinationReason::SemanticMismatch {
+        identifier: format!("arXiv:{clean_id}"),
+        cited_title: cited_title.to_string(),
+        resolved_title: detail.to_string(),
+        resolved_venue: Some("arXiv".to_string()),
+    })
+}
+
+/// Checks an arXiv eprint attached to an entry that was already verified by
+/// DOI or marked `MANUAL`. Returns `Some(Hallucination)` only on malformed
+/// syntax, a semantic mismatch, or definitive not-found from both arXiv and
+/// DataCite; unreachable registries never trigger a false positive.
+async fn verify_secondary_arxiv(
+    arxiv_id: &str,
+    cited_title: &str,
+    client: &reqwest::Client,
+    doi_cache: &DoiCache,
+    author: Option<&str>,
+) -> Option<AuditStatus> {
+    let clean_id = normalize_arxiv_id(arxiv_id);
+    if !is_valid_arxiv_id_syntax(&clean_id) {
+        return Some(arxiv_mismatch(
+            &clean_id,
+            cited_title,
+            "malformed arXiv identifier",
+        ));
+    }
+    let identifier = format!("arXiv:{clean_id}");
+    let mut unreachable = false;
+    match Fetcher::fetch_arxiv_with_client(client, &clean_id).await {
+        Ok(Some(entry)) => {
+            let status = identifier_status(
+                identifier,
+                cited_title,
+                author,
+                &entry,
+                Some("arXiv preprint".to_string()),
+                "arxiv",
+            );
+            return matches!(status, AuditStatus::Hallucination(_)).then_some(status);
+        }
+        Ok(None) => {}
+        Err(_) => unreachable = true,
+    }
+    let arxiv_doi = format!("10.48550/arXiv.{}", strip_arxiv_version(&clean_id));
+    match doi_cache.lookup(client, &arxiv_doi).await {
+        DoiLookup::Found(entry) => {
+            let status = identifier_status(
+                identifier,
+                cited_title,
+                author,
+                &entry,
+                Some("arXiv preprint".to_string()),
+                "arxiv",
+            );
+            return matches!(status, AuditStatus::Hallucination(_)).then_some(status);
+        }
+        DoiLookup::NotFound | DoiLookup::Malformed => {}
+        DoiLookup::Unreachable => unreachable = true,
+    }
+    (!unreachable).then(|| arxiv_mismatch(&clean_id, cited_title, "arXiv identifier not found"))
 }

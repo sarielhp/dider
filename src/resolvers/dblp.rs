@@ -108,20 +108,16 @@ impl DblpResolver {
             .get("url")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
-        let ee_url = info
-            .get("ee")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
+        let ee_urls = Self::extract_ee_urls(info.get("ee"));
 
         let mut doi = info
             .get("doi")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
-        if doi.is_none()
-            && let Some(ee) = ee_url.as_deref()
-            && let Some(extracted) = crate::pdf_extractor::extract_doi(ee)
-        {
-            doi = Some(extracted);
+        if doi.is_none() {
+            doi = ee_urls
+                .iter()
+                .find_map(|ee| crate::pdf_extractor::extract_doi(ee));
         }
 
         let publisher = info
@@ -139,7 +135,7 @@ impl DblpResolver {
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string()),
             doi,
-            url: dblp_url.or(ee_url),
+            url: dblp_url.or_else(|| ee_urls.into_iter().next()),
             journal: if is_journal { venue.clone() } else { None },
             booktitle: if !is_journal && !is_book { venue } else { None },
             volume: info
@@ -154,6 +150,20 @@ impl DblpResolver {
             isbn,
             entry_type: raw_type.map(|s| s.to_string()),
         })
+    }
+
+    fn extract_ee_urls(val: Option<&Value>) -> Vec<String> {
+        match val {
+            Some(Value::String(s)) if !s.trim().is_empty() => vec![s.trim().to_string()],
+            Some(Value::Array(arr)) => arr
+                .iter()
+                .filter_map(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .collect(),
+            _ => Vec::new(),
+        }
     }
 
     fn extract_isbn(info: &Value) -> Option<String> {

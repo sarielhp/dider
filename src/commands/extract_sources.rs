@@ -30,6 +30,15 @@ pub(crate) fn is_protected_bib(target_path: &Path, config: &Config) -> anyhow::R
         .any(|p| p == target_abs))
 }
 
+/// Whether `a` and `b` refer to the same file path (relative spellings, `..`
+/// segments through missing directories, and symlinks included).
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
+    let Ok(current_dir) = std::env::current_dir() else {
+        return a == b;
+    };
+    absolute_or_canonical(a, &current_dir) == absolute_or_canonical(b, &current_dir)
+}
+
 /// Resolves `path` against `current_dir` for comparison purposes: existing
 /// prefixes (symlinks included) are canonicalized, a dangling final symlink
 /// is followed lexically, and any missing tail — including `..` spellings
