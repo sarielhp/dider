@@ -2,6 +2,7 @@
 
 require 'date'
 require 'digest'
+require 'etc'
 require 'fileutils'
 require 'json'
 require 'open3'
@@ -422,10 +423,11 @@ module Tooling
       raise "installation target must be absolute: #{destination}" unless destination.start_with?('/')
       raise "installation target is a directory: #{destination}" if File.directory?(destination)
 
-      if File.symlink?(destination)
-        valid_link = link && File.realpath(destination) == File.expand_path(source)
-        raise "installation target is an unrelated symlink: #{destination}" unless valid_link
-      end
+      next unless File.symlink?(destination)
+
+      valid_link = (link && File.realpath(destination) == File.expand_path(source)) ||
+                   (!link && arch_symlink?(destination) && bin_installer_for(destination))
+      raise "installation target is an unrelated symlink: #{destination}" unless valid_link
     end
     script('build')
     selected.each { |source, destination| install_artifact(source, destination, link) }
@@ -444,17 +446,48 @@ module Tooling
       raise "installed link mismatch: #{destination}" unless File.realpath(destination) == built
     end
     install_copy(built, destination) unless link
-    raise "installed artifact mismatch: #{destination}" unless expected == Digest::SHA256.file(destination).hexdigest
-    raise "installed permissions mismatch: #{destination}" unless File.stat(built).mode == File.stat(destination).mode
+    actual = link ? destination : arch_installed_path(destination)
+    raise "installed artifact mismatch: #{destination}" unless expected == Digest::SHA256.file(actual).hexdigest
+
+    mode_ok = actual == destination ? File.stat(built).mode == File.stat(actual).mode : File.executable?(actual)
+    raise "installed permissions mismatch: #{destination}" unless mode_ok
   end
 
   def install_copy(built, destination)
+    installer = bin_installer_for(destination)
+    if installer
+      ok = system(installer, '--dir', File.dirname(destination), '--name', File.basename(destination), built)
+      raise "install_bin failed: #{destination}" unless ok
+
+      return
+    end
+
     dir = File.dirname(destination)
     staging = File.join(dir, ".#{File.basename(destination)}.install.#{Process.pid}.#{SecureRandom.hex(6)}")
     FileUtils.cp(built, staging, preserve: true)
     File.rename(staging, destination)
   ensure
     FileUtils.rm_f(staging) if staging && File.exist?(staging)
+  end
+
+  def bin_installer_for(destination)
+    installer = File.expand_path('~/bin/install_bin')
+    dispatcher = File.join(File.dirname(destination), '_arch_exec')
+    return installer if File.executable?(installer) && File.exist?(dispatcher)
+
+    nil
+  end
+
+  def arch_symlink?(destination)
+    File.symlink?(destination) && File.readlink(destination) == '_arch_exec'
+  end
+
+  def arch_installed_path(destination)
+    return destination unless arch_symlink?(destination)
+
+    uname = Etc.uname
+    platform = "#{uname[:sysname].downcase}-#{uname[:machine]}"
+    File.join(File.dirname(destination), 'arch', platform, File.basename(destination))
   end
 
   def release(message, install_requested)
